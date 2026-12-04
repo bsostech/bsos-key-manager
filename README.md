@@ -1,3 +1,10 @@
+<a href="https://www.bsos.co">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bsos-logo-dark.svg">
+    <img alt="BSOS" src="docs/assets/bsos-logo-light.svg" width="200">
+  </picture>
+</a>
+
 English | [繁體中文](README.zh-TW.md)
 
 # BSOS Key Manager
@@ -107,6 +114,10 @@ Branding (name, logo, colors) lives in `frontend/src/brand/<brand>/` and is chos
 Bug reports and pull requests are welcome. Start with [`CONTRIBUTING.md`](CONTRIBUTING.md). Wording, code and interface conventions, how to verify a change, and what is expected when you contribute with AI tools are in [`AGENTS.md`](AGENTS.md).
 
 Do not open a public issue for a security vulnerability; report it privately as described in [`SECURITY.md`](SECURITY.md).
+
+## About BSOS
+
+BSOS Key Manager is developed and maintained by [BSOS](https://www.bsos.co): Trusted Web3 Infrastructure for Stablecoin Payments and Asset Tokenization. This repository holds the core of the service. For commercial features, help with deploying it in production, or custom development, email contact@bsos.co.
 
 ## License
 
