@@ -1,3 +1,10 @@
+<a href="https://www.bsos.co">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bsos-logo-dark.svg">
+    <img alt="BSOS" src="docs/assets/bsos-logo-light.svg" width="200">
+  </picture>
+</a>
+
 [English](README.md) | 繁體中文
 
 # BSOS Key Manager
@@ -105,6 +112,10 @@ cd backend
 歡迎回報問題與送 pull request，流程見 [`CONTRIBUTING.md`](CONTRIBUTING.md)。用語、程式慣例、介面慣例、怎麼驗證，以及用 AI 工具貢獻時的要求，都寫在 [`AGENTS.md`](AGENTS.md)，動手前請先讀。
 
 發現資安漏洞請不要開公開的 issue，照 [`SECURITY.md`](SECURITY.md) 私下回報。
+
+## 關於 BSOS
+
+BSOS Key Manager 由 [BSOS](https://www.bsos.co) 開發與維護；BSOS 提供穩定幣支付與資產代幣化的合規 Web3 基礎建設。這個 repo 開源的是服務的核心功能；需要商業版功能、正式環境的部署協助或客製開發，請寫信到 contact@bsos.co。
 
 ## 授權
 
