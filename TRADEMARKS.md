@@ -4,7 +4,7 @@
 
 The code in this repository is licensed under the [Apache License 2.0](LICENSE). The license covers the code, not the names and logos: section 6 of the license does not grant permission to use the trade names, trademarks, service marks or product names of the Licensor, except as required for reasonable and customary use in describing the origin of the Work and reproducing the content of the `NOTICE` file.
 
-"BSOS", "BSOS Key Manager" and the BSOS logo (including the image files in `frontend/src/brand/bsos/`) are trademarks of BSOS.
+"BSOS", "BSOS Key Manager" and the BSOS logo (including the image files in `frontend/src/brand/bsos/` and `docs/assets/bsos-logo-*.svg`) are trademarks of BSOS.
 
 ## What you can do
 
@@ -28,7 +28,7 @@ For permission or questions, email contact@bsos.co.
 
 這個 repo 的程式以 [Apache License 2.0](LICENSE) 授權。授權涵蓋的是程式，不包含名稱與標誌：依授權條款第 6 條，本授權不授予使用授權人的商號、商標、服務標章或產品名稱的權利，但為說明作品來源與重製 `NOTICE` 檔內容所需的合理、慣常使用不在此限。
 
-「BSOS」「BSOS Key Manager」與 BSOS 的標誌（包含 `frontend/src/brand/bsos/` 裡的圖檔）是 BSOS 的商標。
+「BSOS」「BSOS Key Manager」與 BSOS 的標誌（包含 `frontend/src/brand/bsos/` 裡的圖檔與 `docs/assets/bsos-logo-*.svg`）是 BSOS 的商標。
 
 ## 可以做的事
 

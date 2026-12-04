@@ -102,6 +102,26 @@ With a real backend the account is still `admin`, and the first sign-in uses the
 
 Branding (name, logo, colors) lives in `frontend/src/brand/<brand>/` and is chosen at build time with `VITE_BRAND`; the default is `bsos`. The build that talks to the backend contains no demo-mode code, and the build checks this itself.
 
+## About BSOS
+
+<a href="https://www.bsos.co">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bsos-logo-dark.svg">
+    <img alt="BSOS" src="docs/assets/bsos-logo-light.svg" width="160">
+  </picture>
+</a>
+
+BSOS Key Manager is developed and maintained by [BSOS](https://www.bsos.co). This repository provides the core edition. BSOS also offers a commercial edition with additional enterprise features.
+
+Please contact us for:
+
+- Commercial edition features and licensing
+- Adoption and deployment of the open-source edition
+- Custom development for your environment and requirements
+- Technical support and managed operations
+
+We work with clients in Taiwan and internationally. Contact: [contact@bsos.co](mailto:contact@bsos.co).
+
 ## Contributing
 
 Bug reports and pull requests are welcome. Start with [`CONTRIBUTING.md`](CONTRIBUTING.md). Wording, code and interface conventions, how to verify a change, and what is expected when you contribute with AI tools are in [`AGENTS.md`](AGENTS.md).

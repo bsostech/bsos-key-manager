@@ -100,6 +100,26 @@ cd backend
 
 品牌（名稱、標誌、配色）放在 `frontend/src/brand/<品牌>/`，建置時用 `VITE_BRAND` 選，預設是 `bsos`。接後端的建置產物不含示範模式的程式，建置時會自己檢查。
 
+## 關於 BSOS
+
+<a href="https://www.bsos.co">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bsos-logo-dark.svg">
+    <img alt="BSOS" src="docs/assets/bsos-logo-light.svg" width="160">
+  </picture>
+</a>
+
+BSOS Key Manager 由 [BSOS](https://www.bsos.co) 開發與維護。本 repo 提供的是基礎功能版本；BSOS 另提供商業版，包含更多企業級功能。
+
+如有以下需求，歡迎與我們聯繫：
+
+- 商業版功能與授權
+- 開源版本的導入與部署
+- 依貴單位環境與需求進行客製開發
+- 技術支援與維運服務
+
+我們服務台灣與海外的客戶。聯絡方式：[contact@bsos.co](mailto:contact@bsos.co)。
+
 ## 參與貢獻
 
 歡迎回報問題與送 pull request，流程見 [`CONTRIBUTING.md`](CONTRIBUTING.md)。用語、程式慣例、介面慣例、怎麼驗證，以及用 AI 工具貢獻時的要求，都寫在 [`AGENTS.md`](AGENTS.md)，動手前請先讀。
