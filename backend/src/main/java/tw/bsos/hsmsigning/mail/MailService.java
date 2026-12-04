@@ -1,0 +1,177 @@
+package tw.bsos.hsmsigning.mail;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import tw.bsos.hsmsigning.api.Ids;
+import tw.bsos.hsmsigning.mail.MailStore.InstitutionInfo;
+import tw.bsos.hsmsigning.mail.MailStore.Template;
+
+/**
+ * 產生通知信：依目前的範本與收件人設定，把主旨、內文、收件人算好存進 mail_message；不寄出。
+ * 該種信停用、或收件人是空的（沒勾客戶技術聯絡人、也沒指定信箱）時不產生。產生時更新「最近寄送」。
+ * <ul>
+ *   <li>{@link #generate}：事件觸發，跟著呼叫端的交易走：業務操作回滾，信也不會留下。</li>
+ *   <li>{@link #generateOnce}：排程用，自己一個交易，以 dedupe_key 擋掉重複（排程重跑、服務重啟）。</li>
+ * </ul>
+ */
+@Service
+public class MailService {
+    private static final Logger LOG = LoggerFactory.getLogger(MailService.class);
+    private static final ZoneId TAIPEI = ZoneId.of("Asia/Taipei");
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(TAIPEI);
+    private static final Pattern FIELD = Pattern.compile("\\{\\{\\s*([^}]+?)\\s*\\}\\}");
+    static final int SUBJECT_MAX = 300;
+    static final int SUBJECT_MAX_BYTES = 900;
+    private static final int ELLIPSIS_UTF8_BYTES = "…".getBytes(StandardCharsets.UTF_8).length;
+
+    private final MailStore store;
+    private final Clock clock;
+    private final TransactionTemplate tx;
+
+    MailService(MailStore store, Clock clock, TransactionTemplate tx) {
+        this.store = store;
+        this.clock = clock;
+        this.tx = tx;
+    }
+
+    /** 事件觸發：values 放該種信的欄位（客戶名稱、客戶編號、聯絡人由客戶資料自動帶入）。回傳有沒有產生。 */
+    public boolean generate(MailType type, String institutionId, Map<String, String> values) {
+        String id = Ids.newId("mail");
+        return create(type, institutionId, id, id, values);
+    }
+
+    public boolean generateOnce(MailType type, String institutionId, String dedupeKey, Map<String, String> values) {
+        try {
+            return Boolean.TRUE.equals(tx.execute(s -> create(type, institutionId, Ids.newId("mail"), dedupeKey, values)));
+        } catch (DuplicateKeyException e) {
+            return false;
+        }
+    }
+
+    public static String taipeiTime(Instant at) {
+        return TIME.format(at);
+    }
+
+    public static String formatFingerprint(String hex) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < hex.length(); i += 2) {
+            if (i > 0) b.append(':');
+            b.append(hex, i, Math.min(i + 2, hex.length()));
+        }
+        return b.toString();
+    }
+
+    public static List<String> unknownFields(MailType type, String... texts) {
+        Set<String> unknown = new LinkedHashSet<>();
+        for (String text : texts) {
+            Matcher m = FIELD.matcher(text);
+            while (m.find()) if (!type.placeholders().contains(m.group(1))) unknown.add(m.group(1));
+        }
+        return new ArrayList<>(unknown);
+    }
+
+    void seedTemplates() {
+        for (MailType type : MailType.values()) {
+            try {
+                store.seed(type);
+            } catch (DuplicateKeyException e) {
+                LOG.info("通知信範本已由另一個實例建立：{}", type.id());
+            }
+        }
+    }
+
+    private boolean create(MailType type, String institutionId, String id, String dedupeKey, Map<String, String> values) {
+        Template t = findOrSeedTemplate(type);
+        InstitutionInfo inst = institutionId == null ? null : store.institution(institutionId);
+        if (institutionId != null && inst == null) throw new IllegalStateException("找不到客戶：" + institutionId);
+
+        Map<String, String> all = fields(type, inst, values);
+        if (!t.enabled()) {
+            LOG.info("通知信已停用，不產生：{}", type.id());
+            return false;
+        }
+        List<String> to = recipientsOf(t, inst);
+        if (to.isEmpty()) {
+            LOG.info("通知信沒有收件人，不產生：{}", type.id());
+            return false;
+        }
+        store.insertMessage(id, type.id(), institutionId, dedupeKey,
+            subject(render(t.subject(), all)), render(t.body(), all), clock.instant(), to);
+        return true;
+    }
+
+    private Template findOrSeedTemplate(MailType type) {
+        Template t = store.find(type.id());
+        if (t != null) return t;
+        store.seed(type);
+        return store.find(type.id());
+    }
+
+    private Map<String, String> fields(MailType type, InstitutionInfo inst, Map<String, String> values) {
+        Map<String, String> all = new LinkedHashMap<>();
+        if (inst != null) {
+            all.put("客戶名稱", inst.name());
+            all.put("客戶編號", inst.code());
+            all.put("聯絡人", inst.contactName());
+        }
+        all.keySet().retainAll(type.placeholders());
+        for (String key : values.keySet()) {
+            if (!type.placeholders().contains(key)) throw new IllegalArgumentException(type.id() + " 沒有欄位 " + key);
+        }
+        all.putAll(values);
+        for (String key : type.placeholders()) {
+            if (!all.containsKey(key)) throw new IllegalArgumentException(type.id() + " 缺少欄位 " + key);
+        }
+        return all;
+    }
+
+    private List<String> recipientsOf(Template t, InstitutionInfo inst) {
+        Map<String, String> byLower = new LinkedHashMap<>();
+        if (t.toInstitutionContact() && inst != null) byLower.putIfAbsent(inst.contactEmail().toLowerCase(), inst.contactEmail());
+        for (String email : store.recipients(t.id())) byLower.putIfAbsent(email.toLowerCase(), email);
+        return new ArrayList<>(byLower.values());
+    }
+
+    static String render(String template, Map<String, String> values) {
+        return FIELD.matcher(template).replaceAll(m -> {
+            String v = values.get(m.group(1));
+            return Matcher.quoteReplacement(v == null ? m.group() : v);
+        });
+    }
+
+    /** 主旨是單行：代入的值裡若有換行（例如停用原因）換成空白；過長截斷，兩個資料庫的欄位都放得下（300 字、SQL Server 以 UTF-8 位元組算 900）。 */
+    static String subject(String rendered) {
+        String line = rendered.replaceAll("\\s*[\\r\\n]+\\s*", " ").strip();
+        if (line.codePointCount(0, line.length()) <= SUBJECT_MAX && line.getBytes(StandardCharsets.UTF_8).length <= SUBJECT_MAX_BYTES) return line;
+        StringBuilder out = new StringBuilder();
+        int chars = 0, bytes = ELLIPSIS_UTF8_BYTES;
+        for (int i = 0; i < line.length(); ) {
+            int cp = line.codePointAt(i);
+            int size = new String(Character.toChars(cp)).getBytes(StandardCharsets.UTF_8).length;
+            if (chars + 1 >= SUBJECT_MAX || bytes + size > SUBJECT_MAX_BYTES) break;
+            out.appendCodePoint(cp);
+            chars++;
+            bytes += size;
+            i += Character.charCount(cp);
+        }
+        return out.append('…').toString();
+    }
+}

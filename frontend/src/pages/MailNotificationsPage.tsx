@@ -1,0 +1,286 @@
+import { useMemo, useRef, useState } from 'react'
+import { ShieldWarning } from '@phosphor-icons/react'
+import { toast } from 'sonner'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
+import { Badge } from '@/components/shared/Badge'
+import { Field, FieldGrid, FormField, Section } from '@/components/shared/Detail'
+import { PageHeader } from '@/components/shared/PageHeader'
+import { fmtDateTime, isValidEmail } from '@/lib/format'
+import { PasswordError, restoreMailDefault, updateMailNotification } from '@/api'
+import { renderTemplate } from '@/lib/mail-preview'
+import { useOnOpen } from '@/lib/use-on-open'
+import { useStore } from '@/api'
+import type { AdminSession, MailNotification } from '@/mock/types'
+
+/** 會牽涉到某家客戶的信件才提供「寄給客戶技術聯絡人」選項；HSM 異常是內部事務。 */
+const INSTITUTION_RELATED = new Set(['institution-created', 'activation-done', 'address-changed', 'cert-changed', 'cert-expiring', 'key-revoked', 'institution-status', 'call-anomaly'])
+
+const hasNoRecipients = (m: MailNotification) => !m.toInstitutionContact && m.recipients.length === 0
+
+export function MailNotificationsPage({ session }: { session: AdminSession }) {
+  const { mailNotifications, institutions } = useStore()
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [editing, setEditing] = useState<'recipients' | 'content' | null>(null)
+  const selected = mailNotifications.find((m) => m.id === selectedId) ?? null
+  const activeInstitutions = useMemo(() => institutions.filter((i) => i.status === 'active').length, [institutions])
+
+  function recipientsText(m: MailNotification) {
+    const parts: string[] = []
+    if (m.toInstitutionContact) parts.push('相關客戶技術聯絡人')
+    parts.push(...m.recipients)
+    return parts.length ? parts.join('、') : '（尚未設定）'
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <PageHeader title="郵件通知管理" />
+      <div className="-mx-3 overflow-auto">
+        <table className="data-table">
+          <thead>
+            <tr><th>信件</th><th>寄送時機</th><th>收件人</th><th>狀態</th><th>最近寄送</th></tr>
+          </thead>
+          <tbody>
+            {mailNotifications.map((m) => (
+              <tr key={m.id} data-clickable="true" data-selected={selectedId === m.id} onClick={() => setSelectedId(m.id)}>
+                <td className="font-medium whitespace-nowrap">{m.name}</td>
+                {/* 窄螢幕不讓這欄被擠成一兩個字一行；放不下時整張表左右捲動 */}
+                <td className="max-md:min-w-48 text-[color:var(--text-secondary)]">{m.trigger}</td>
+                <td className={hasNoRecipients(m) && m.enabled ? 'text-[color:var(--warning-text)]' : 'text-[color:var(--text-secondary)]'}>
+                  {hasNoRecipients(m) && m.enabled ? (
+                    <span className="inline-flex items-center gap-2">{recipientsText(m)}<Badge tone="warning">不會寄出</Badge></span>
+                  ) : recipientsText(m)}
+                </td>
+                <td>{m.enabled ? <Badge tone="success">啟用</Badge> : <Badge tone="neutral">停用</Badge>}</td>
+                <td className="whitespace-nowrap text-[color:var(--text-secondary)]">{fmtDateTime(m.lastSentAt)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <Dialog open={!!selected} onOpenChange={(o) => { if (!o) setSelectedId(null) }}>
+        <DialogContent className="flex max-h-[calc(100dvh-4rem)] flex-col gap-0 p-0 sm:max-w-2xl">
+          <DialogHeader className="border-b px-6 py-5">
+            <DialogTitle>郵件通知</DialogTitle>
+            <DialogDescription className="sr-only">檢視與修改通知信</DialogDescription>
+          </DialogHeader>
+          {selected && (
+            <>
+              <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-6">
+                <Section title="信件">
+                  <FieldGrid cols={2}>
+                    <Field label="名稱">{selected.name}</Field>
+                    <Field label="狀態">{selected.enabled ? <Badge tone="success">啟用</Badge> : <Badge tone="neutral">停用</Badge>}</Field>
+                    <Field label="寄送時機" span>{selected.trigger}</Field>
+                    <Field label="用途" span>{selected.description}</Field>
+                    <Field label="最近寄送">{fmtDateTime(selected.lastSentAt)}</Field>
+                    <Field label="最近修改">{fmtDateTime(selected.updatedAt)}</Field>
+                  </FieldGrid>
+                </Section>
+                <Section title="收件人" actions={<Button size="sm" variant="outline" onClick={() => setEditing('recipients')}>編輯</Button>}>
+                  <div className="flex flex-col gap-2">
+                    {selected.toInstitutionContact && (
+                      <div className="text-[13px]">該事件相關客戶的技術聯絡人（目前 {activeInstitutions} 家啟用中）</div>
+                    )}
+                    {selected.recipients.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {selected.recipients.map((r) => <Badge key={r} tone="neutral" className="font-mono font-normal">{r}</Badge>)}
+                      </div>
+                    )}
+                    {hasNoRecipients(selected) && (selected.enabled ? (
+                      <div className="flex items-start gap-2 rounded-md bg-[var(--warning-bg)] px-3 py-2.5 text-[13px] text-[color:var(--warning-text)]">
+                        <ShieldWarning size={18} weight="fill" className="mt-0.5 shrink-0" />
+                        <span>尚未設定收件人，這封信不會寄出。請按「編輯」補上收件人。</span>
+                      </div>
+                    ) : (
+                      <div className="text-[13px] text-[color:var(--warning-text)]">尚未設定收件人。</div>
+                    ))}
+                  </div>
+                </Section>
+                <Section title="信件內容" actions={<Button size="sm" variant="outline" onClick={() => setEditing('content')}>編輯內容</Button>}>
+                  <div className="flex flex-col gap-3">
+                    <Field label="主旨">{renderTemplate(selected.subject)}</Field>
+                    <Field label="內文"><div className="rounded-md bg-[var(--surface-muted)] px-3.5 py-3 text-[13px] leading-relaxed whitespace-pre-wrap">{renderTemplate(selected.body)}</div></Field>
+                    <p className="text-xs text-[color:var(--text-muted)]">以範例值帶入預覽；實際寄出時代入該事件的客戶名稱、時間等欄位。</p>
+                  </div>
+                </Section>
+              </div>
+              <DialogFooter className="mx-0 mb-0 items-center px-6 py-4 sm:justify-between">
+                <Button
+                  size="lg"
+                  variant={selected.enabled ? 'danger' : 'outline'}
+                  onClick={async () => {
+                    try {
+                      await updateMailNotification(session, selected.id, { enabled: !selected.enabled })
+                      toast.success(selected.enabled ? '已停用這封通知' : '已啟用這封通知')
+                    } catch (e) {
+                      toast.error(e instanceof PasswordError ? e.message : '更新失敗，請稍後再試')
+                    }
+                  }}
+                >
+                  {selected.enabled ? '停用通知' : '啟用通知'}
+                </Button>
+                <Button size="lg" variant="outline" onClick={() => setSelectedId(null)}>關閉</Button>
+              </DialogFooter>
+              <EditRecipientsDialog open={editing === 'recipients'} onOpenChange={(o) => !o && setEditing(null)} session={session} mail={selected} />
+              <EditContentDialog open={editing === 'content'} onOpenChange={(o) => !o && setEditing(null)} session={session} mail={selected} />
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}
+
+function EditRecipientsDialog({ open, onOpenChange, session, mail }: { open: boolean; onOpenChange: (o: boolean) => void; session: AdminSession; mail: MailNotification }) {
+  const [toContact, setToContact] = useState(true)
+  const [text, setText] = useState('')
+  const [error, setError] = useState('')
+  useOnOpen(open, () => { setToContact(mail.toInstitutionContact); setText(mail.recipients.join('\n')); setError('') })
+  const toInstitutionContact = INSTITUTION_RELATED.has(mail.id) && toContact
+  const recipients = Array.from(new Set(text.split(/[\n,，、;]+/).map((s) => s.trim()).filter(Boolean)))
+  // 和後端的比對一樣：收件人不看順序
+  const unchanged = toInstitutionContact === mail.toInstitutionContact && [...recipients].sort().join('\n') === [...mail.recipients].sort().join('\n')
+
+  async function save() {
+    const invalid = recipients.filter((s) => !isValidEmail(s))
+    if (invalid.length) { setError(`格式不正確：${invalid.join('、')}`); return }
+    try {
+      await updateMailNotification(session, mail.id, { toInstitutionContact, recipients })
+    } catch (e) {
+      setError(e instanceof PasswordError ? e.message : '更新失敗，請稍後再試')
+      return
+    }
+    toast.success('已更新收件人')
+    onOpenChange(false)
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>設定收件人</DialogTitle>
+          <DialogDescription className="sr-only">修改這封通知信的收件人</DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-4">
+          <p className="text-[13px] text-[color:var(--text-secondary)]">{mail.name}・{mail.trigger}</p>
+          {INSTITUTION_RELATED.has(mail.id) ? (
+            <label className="flex cursor-pointer items-start gap-2 text-[13px]">
+              <input type="checkbox" className="mt-0.5 size-4 accent-[var(--brand-accent)]" checked={toContact} onChange={(e) => setToContact(e.target.checked)} />
+              <span>寄給該事件相關客戶的技術聯絡人<span className="block text-xs text-[color:var(--text-muted)]">聯絡人以客戶資料中的「聯絡 Email」為準。</span></span>
+            </label>
+          ) : (
+            <p className="text-xs text-[color:var(--text-muted)]">這封信只給內部人員，不會寄給客戶。</p>
+          )}
+          <FormField label="其他收件人" hint="可輸入多筆 Email，一行一筆 Email。" error={error || undefined}>
+            <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} className="font-mono" placeholder={'audit@bank.example\nops-custody@bank.example'} />
+          </FormField>
+        </div>
+        <DialogFooter>
+          <Button size="lg" variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
+          <Button size="lg" onClick={save} disabled={unchanged}>儲存</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function EditContentDialog({ open, onOpenChange, session, mail }: { open: boolean; onOpenChange: (o: boolean) => void; session: AdminSession; mail: MailNotification }) {
+  const [subject, setSubject] = useState('')
+  const [body, setBody] = useState('')
+  const [preview, setPreview] = useState(false)
+  const [error, setError] = useState('')
+  const subjectRef = useRef<HTMLInputElement>(null)
+  const bodyRef = useRef<HTMLTextAreaElement>(null)
+  // 代入欄位插在最後點過的那一欄；兩欄都還沒點過（剛開啟、剛從預覽回來）就接在內文最後
+  const target = useRef<'subject' | 'body' | null>(null)
+  useOnOpen(open, () => { setSubject(mail.subject); setBody(mail.body); setPreview(false); setError(''); target.current = null })
+  const unchanged = subject.trim() === mail.subject && body === mail.body
+
+  function insert(key: string) {
+    const token = `{{${key}}}`
+    if (!target.current) { setBody((b) => b + token); return }
+    const [el, value, setValue] = target.current === 'subject' ? [subjectRef.current, subject, setSubject] as const : [bodyRef.current, body, setBody] as const
+    if (!el) return
+    const start = el.selectionStart ?? value.length
+    const end = el.selectionEnd ?? value.length
+    setValue(value.slice(0, start) + token + value.slice(end))
+    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(start + token.length, start + token.length) })
+  }
+
+  // 直接還原並儲存（預設內容在後端），完成就關閉，和「儲存」一樣
+  async function restore() {
+    try {
+      await restoreMailDefault(session, mail.id)
+    } catch (e) {
+      setError(e instanceof PasswordError ? e.message : '還原失敗，請稍後再試')
+      return
+    }
+    toast.success('已還原預設內容')
+    onOpenChange(false)
+  }
+
+  async function save() {
+    if (!subject.trim()) { setError('主旨不可空白'); return }
+    if (!body.trim()) { setError('內文不可空白'); return }
+    const used = Array.from(`${subject}\n${body}`.matchAll(/\{\{\s*([^}]+?)\s*\}\}/g), (m) => m[1])
+    const unknown = used.filter((k) => !mail.placeholders.includes(k))
+    if (unknown.length) { setError(`含不支援的欄位：${Array.from(new Set(unknown)).map((k) => `{{${k}}}`).join('、')}`); return }
+    try {
+      await updateMailNotification(session, mail.id, { subject: subject.trim(), body })
+    } catch (e) {
+      setError(e instanceof PasswordError ? e.message : '更新失敗，請稍後再試')
+      return
+    }
+    toast.success('已更新信件內容')
+    onOpenChange(false)
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[calc(100dvh-3rem)] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>編輯信件內容</DialogTitle>
+          <DialogDescription className="sr-only">修改主旨與內文</DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-4">
+          <p className="text-[13px] text-[color:var(--text-secondary)]">{mail.name}・{mail.trigger}</p>
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-[color:var(--text-secondary)]">
+            <span>可代入的欄位（點一下插入游標處）：</span>
+            {mail.placeholders.map((k) => (
+              <button key={k} type="button" disabled={preview} onClick={() => insert(k)} className="rounded-full border bg-card px-2 py-0.5 font-mono text-[12px] text-foreground hover:bg-muted disabled:pointer-events-none disabled:opacity-50">{`{{${k}}}`}</button>
+            ))}
+          </div>
+          {preview ? (
+            <div className="flex flex-col gap-3 rounded-lg border bg-[var(--surface-muted)] px-4 py-3">
+              <Field label="主旨">{renderTemplate(subject)}</Field>
+              <Field label="內文"><div className="text-[13px] leading-relaxed whitespace-pre-wrap">{renderTemplate(body)}</div></Field>
+            </div>
+          ) : (
+            <>
+              <FormField label="主旨" required>
+                <Input ref={subjectRef} value={subject} onChange={(e) => setSubject(e.target.value)} onFocus={() => { target.current = 'subject' }} />
+              </FormField>
+              <FormField label="內文" required error={error || undefined}>
+                <Textarea ref={bodyRef} value={body} onChange={(e) => setBody(e.target.value)} onFocus={() => { target.current = 'body' }} rows={12} className="text-[13px] leading-relaxed md:text-[13px]" />
+              </FormField>
+            </>
+          )}
+        </div>
+        <DialogFooter className="sm:justify-between">
+          <div className="flex gap-2">
+            <Button size="lg" variant="outline" onClick={restore}>還原預設並儲存</Button>
+            <Button size="lg" variant="outline" onClick={() => { setPreview((p) => !p); target.current = null }}>{preview ? '回到編輯' : '預覽'}</Button>
+          </div>
+          <div className="flex gap-2">
+            <Button size="lg" variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
+            <Button size="lg" onClick={save} disabled={unchanged}>儲存</Button>
+          </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}

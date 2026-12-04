@@ -1,0 +1,54 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security issues: do not use this form. See SECURITY.md for how to report them privately.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Backend (customer API, admin API)
+        - Admin console
+        - Gateway configuration
+        - Deployment (Docker Compose, CA scripts, host scripts)
+        - Documentation
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: BSOS Key Manager version or commit
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Database (PostgreSQL or SQL Server) and its version, HSM model or none, Docker or Podman, operating system, browser if it is a console issue.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant backend or gateway log lines. Remove API keys, activation codes, passwords, certificates' private keys and internal addresses first.
+      render: text

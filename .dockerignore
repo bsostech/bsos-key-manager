@@ -1,0 +1,12 @@
+# 只有 migrate 映像檔用 repo 根目錄當 context：只送它需要的檔案，不送 .git、deploy/local/.state（CA 私鑰與祕密）
+*
+!backend/src/main/resources/db/migration
+!deploy/migrate
+# 後端與後台頁面的映像檔從根目錄帶入的授權檔（--build-context repo=.）
+!NOTICE
+!LICENSE
+!third_party/NOTICES-backend.txt
+!third_party/NOTICES-frontend.txt
+!third_party/fonts
+!third_party/licenses/shadcn-LICENSE.txt
+**/.omc

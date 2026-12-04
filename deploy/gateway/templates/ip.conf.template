@@ -1,0 +1,23 @@
+# 用 IP 連（一定有）：模擬內網沒有 DNS 的情況。伺服器憑證用 server-ca 發的 server-ip.crt（SAN 列主機 IP）。
+# 啟動時由映像檔代入 HSM_ 開頭的環境變數，寫到 /etc/nginx/conf.d/。
+
+# 主機 443：沒帶 SNI 或 SNI 不認得的連線都進這裡，當客戶 API
+server {
+    listen 8443 ssl default_server;
+    ssl_certificate /etc/nginx/tls/server-ip.crt;
+    ssl_certificate_key /etc/nginx/tls/server-ip.key;
+    include /etc/nginx/snippets/api.conf;
+}
+
+# 主機 8443：後台
+server {
+    listen 9443 ssl default_server;
+    ssl_certificate /etc/nginx/tls/server-ip.crt;
+    ssl_certificate_key /etc/nginx/tls/server-ip.key;
+
+    # Host 白名單：只接受「主機 IP:埠」，其他回 421
+    if ($http_host != "${HSM_ADMIN_HOST}") {
+        return 421;
+    }
+    include /etc/nginx/snippets/admin.conf;
+}

@@ -1,0 +1,12 @@
+# 容器不准連雲端的中繼資料伺服器：主機在雲端時，連得到就能拿主機身分的權杖。
+# 主機自己的流量走 output 不走 forward，不受影響。所有容器（compose 的、certbot 的、任何網段）的流量都經過 forward，
+# 不分來源一律擋；Docker 與 Podman 都適用。先刪再建，重跑結果相同。
+# 只擋 IPv4 的 169.254.169.254。容器網路有開 IPv6、平台又提供 IPv6 的中繼資料位址時，要自己加一條 ip6 daddr 的規則。
+table inet hsm_metadata
+delete table inet hsm_metadata
+table inet hsm_metadata {
+  chain forward {
+    type filter hook forward priority -10; policy accept;
+    ip daddr 169.254.169.254 counter drop
+  }
+}

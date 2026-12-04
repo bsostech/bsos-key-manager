@@ -1,0 +1,30 @@
+package tw.bsos.hsmsigning;
+
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+import tw.bsos.hsmsigning.support.PostgresDb;
+import tw.bsos.hsmsigning.support.TestClockConfig;
+import tw.bsos.hsmsigning.support.TestHsmConfig;
+import tw.bsos.hsmsigning.support.TestDb;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@Import({TestClockConfig.class, TestHsmConfig.class})
+class PostgresqlSignLockTest extends AbstractSignLockTest {
+    static final TestDb DB = new PostgresDb();
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) {
+        DB.register(registry);
+        gatewayProperties(registry);
+    }
+
+    @Override
+    TestDb db() {
+        return DB;
+    }
+}

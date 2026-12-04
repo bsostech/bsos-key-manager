@@ -1,0 +1,692 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>簽名服務 機構 API 文件</title>
+<style>
+/* 版面：左側固定目錄＋右側單欄技術文件；品牌色只用在方法徽章、作用中目錄與重點框。 */
+:root {
+  --bg: #FBFAF8;
+  --surface: #FFFFFF;
+  --surface-2: #F3F2EE;
+  --fg: #2B2B2B;
+  --fg-2: #6A6A66;
+  --fg-3: #9A9A94;
+  --line: #E4E3DE;
+  --line-2: #CFCEC7;
+  --ink: #3A3A3A;
+  --get: #2E7D5B; --get-bg: #E8F4EE;
+  --warn-bg: #FAF0DC; --warn-fg: #8A5B0E;
+  --danger: #B5423D;
+  --code-bg: #F3F2EE;
+  --font-body: 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1B1B19; --surface: #232321; --surface-2: #2B2B28; --fg: #ECEAE4; --fg-2: #B1AFA7; --fg-3: #7E7D76;
+    --line: #35352F; --line-2: #4A4942; --ink: #ECEAE4;
+    --get: #7CC9A3; --get-bg: #1F3A2E;
+    --warn-bg: #3A2F16; --warn-fg: #F0C27A; --danger: #E57F79; --code-bg: #1F1F1D;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #1B1B19; --surface: #232321; --surface-2: #2B2B28; --fg: #ECEAE4; --fg-2: #B1AFA7; --fg-3: #7E7D76;
+  --line: #35352F; --line-2: #4A4942; --ink: #ECEAE4;
+  --get: #7CC9A3; --get-bg: #1F3A2E;
+  --warn-bg: #3A2F16; --warn-fg: #F0C27A; --danger: #E57F79; --code-bg: #1F1F1D;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.75; font-variant-numeric: tabular-nums; }
+a { color: var(--brand-strong); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+code, pre, kbd { font-family: var(--font-mono); }
+code { font-size: 0.88em; background: var(--code-bg); padding: 0.1em 0.4em; border-radius: 4px; }
+pre { margin: 0; background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; font-size: 12.5px; line-height: 1.6; overflow-x: auto; }
+pre code { background: none; padding: 0; font-size: inherit; }
+h1, h2, h3, h4 { line-height: 1.3; text-wrap: balance; margin: 0; }
+h1 { font-size: 28px; font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 21px; font-weight: 700; padding-top: 8px; }
+h3 { font-size: 16.5px; font-weight: 700; }
+h4 { font-size: 14px; font-weight: 700; color: var(--fg-2); text-transform: uppercase; letter-spacing: 0.04em; }
+p { margin: 0; }
+ul, ol { margin: 0; padding-left: 1.4em; }
+li + li { margin-top: 4px; }
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+th { font-weight: 500; color: var(--fg-2); background: var(--surface-2); white-space: nowrap; }
+td code { white-space: nowrap; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.table-wrap table { min-width: 560px; }
+.table-wrap th:first-child, .table-wrap td:first-child { padding-left: 14px; }
+
+.layout { display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: 100dvh; }
+.toc { position: sticky; top: env(safe-area-inset-top, 0px); align-self: start; height: calc(100dvh - env(safe-area-inset-top, 0px)); overflow-y: auto; border-right: 1px solid var(--line); background: var(--surface); padding-block: 24px 32px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: 16px; display: flex; flex-direction: column; gap: 18px; }
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand img { flex: none; width: auto; height: 34px; }
+.brand .name { font-weight: 700; font-size: 15px; color: var(--ink); line-height: 1.2; }
+.brand .sub { font-size: 11.5px; color: var(--fg-3); }
+.toc nav { display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; }
+.toc nav a { color: var(--fg-2); padding: 5px 10px; border-radius: 6px; display: block; }
+.toc nav a:hover { background: var(--surface-2); text-decoration: none; color: var(--fg); }
+.toc nav a.sub { padding-left: 22px; font-size: 13px; }
+.toc nav a.active { background: var(--brand-tint); color: var(--brand-strong); font-weight: 500; }
+.toc .group { font-size: 11px; letter-spacing: 0.06em; color: var(--fg-3); text-transform: uppercase; padding: 10px 10px 2px; }
+
+.content { padding-block: 40px 80px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.content > .inner { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 56px; }
+section { display: flex; flex-direction: column; gap: 18px; scroll-margin-top: 24px; }
+/* 全文統一寬度：段落、清單、提示框、步驟與表格都對齊內容欄寬 */
+section > p, section > ul, section > ol { max-width: none; }
+.meta { display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 13px; color: var(--fg-2); }
+.meta b { color: var(--fg); font-weight: 500; }
+.lead { font-size: 16px; color: var(--fg-2); }
+.callout { border-left: 3px solid var(--brand); background: var(--brand-tint); padding: 12px 16px; border-radius: 0 8px 8px 0; font-size: 14px; }
+.callout.warn { border-color: var(--warn-fg); background: var(--warn-bg); color: var(--warn-fg); }
+.callout b { font-weight: 700; }
+.steps { counter-reset: step; display: grid; gap: 12px; padding: 0; list-style: none; }
+.steps li { display: grid; grid-template-columns: 28px 1fr; gap: 12px; align-items: start; }
+.steps li::before { counter-increment: step; content: counter(step); display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--ink); color: var(--bg); font-size: 12.5px; font-weight: 700; margin-top: 2px; }
+.endpoint { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow: hidden; }
+.endpoint > header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 14px 18px; border-bottom: 1px solid var(--line); background: var(--surface-2); }
+.endpoint > header h3 { font-family: var(--font-mono); font-size: 15px; font-weight: 500; }
+.endpoint > header .desc { flex-basis: 100%; font-size: 13.5px; color: var(--fg-2); }
+.endpoint > .body { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 14px; }
+.method { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 4px; font-family: var(--font-mono); font-size: 11.5px; font-weight: 500; letter-spacing: 0.04em; }
+.method.get { color: var(--get); background: var(--get-bg); }
+.method.post { color: var(--post); background: var(--post-bg); }
+.pill { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 4px; font-size: 11.5px; background: var(--surface-2); color: var(--fg-2); white-space: nowrap; }
+.pill.req { background: var(--post-bg); color: var(--post); }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+.two > * { min-width: 0; }
+.label { font-size: 12px; font-weight: 500; color: var(--fg-3); letter-spacing: 0.05em; text-transform: uppercase; margin-bottom: 6px; }
+.flow { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.flow .box { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; background: var(--surface); font-size: 13.5px; min-width: 0; }
+.flow .box b { display: block; font-size: 12px; color: var(--brand-strong); letter-spacing: 0.04em; margin-bottom: 4px; }
+.footer { font-size: 12.5px; color: var(--fg-3); border-top: 1px solid var(--line); padding-top: 20px; }
+@media (max-width: 900px) {
+  .layout { grid-template-columns: 1fr; }
+  .toc { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  .toc nav { display: none; }
+  .toc details { font-size: 13.5px; }
+  .toc details summary { cursor: pointer; color: var(--fg-2); }
+  .toc details nav { display: flex; margin-top: 8px; }
+  .content { padding-block: 28px 64px; }
+  .content > .inner { gap: 40px; }
+  h1 { font-size: 24px; }
+}
+@media (min-width: 901px) { .toc details { display: contents; } .toc details summary { display: none; } }
+</style>
+<link rel="stylesheet" href="brand.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="toc">
+    <div class="brand">
+      <img src="brand-logo.svg" alt="">
+      <div><div class="name">簽名服務</div><div class="sub">機構 API 文件 v0.0.1</div></div>
+    </div>
+    <details open>
+      <summary>目錄</summary>
+      <nav aria-label="目錄">
+        <a href="#overview">服務概述</a>
+        <a href="#quickstart">快速開始</a>
+        <a href="#auth">連線與認證</a>
+        <a href="#conventions">共通規格</a>
+        <a href="#errors">錯誤碼</a>
+        <div class="group">API 參考</div>
+        <a class="sub" href="#activate">POST /v1/activate</a>
+        <a class="sub" href="#ping">GET /v1/ping</a>
+        <a class="sub" href="#addresses">GET /v1/addresses</a>
+        <a class="sub" href="#sign">POST /v1/sign</a>
+        <a class="sub" href="#sign-requests">GET /v1/sign-requests</a>
+        <a class="sub" href="#sign-request">GET /v1/sign-requests/{id}</a>
+        <a class="sub" href="#api-keys">GET /v1/api-keys</a>
+        <a class="sub" href="#rotate">POST /v1/api-keys/rotate</a>
+        <a class="sub" href="#revoke">POST /v1/api-keys/{id}/revoke</a>
+        <a class="sub" href="#suspend">POST /v1/suspend</a>
+        <div class="group">指引</div>
+        <a href="#digest">摘要與簽章組裝</a>
+        <a href="#sign-lock">簽核鎖</a>
+        <a href="#key-lifecycle">API Key 生命週期</a>
+        <a href="#idempotency">冪等與重試</a>
+        <a href="#security">安全建議</a>
+        <a href="#changelog">版本紀錄</a>
+      </nav>
+    </details>
+  </aside>
+
+  <main class="content">
+    <div class="inner">
+
+      <section id="top">
+        <h1>簽名服務 機構 API 文件</h1>
+        <div class="meta"><span>版本 <b>v0.0.1</b></span><span>對象 <b>機構的系統整合人員</b></span><span>格式 <b>REST／JSON</b></span></div>
+        <p class="lead">本服務以硬體安全模組（HSM）代為保管貴公司的區塊鏈私鑰。貴公司的系統透過本 API 查詢地址、送出摘要（digest）取得簽章，並自行管理金鑰；私鑰從不離開 HSM，本服務也看不到貴公司要簽的內容。</p>
+      </section>
+
+      <section id="overview">
+        <h2>服務概述</h2>
+        <div class="two">
+          <div>
+            <div class="label">本服務提供</div>
+            <ul>
+              <li>以 HSM 內貴公司專屬的金鑰，對 32 bytes 摘要（digest）做 secp256k1 簽名</li>
+              <li>查詢貴公司名下的簽名地址與公鑰</li>
+              <li>查詢歷史簽名紀錄，重新取得先前的簽章</li>
+              <li>以啟用碼自行換取 API Key；自助輪替與撤銷金鑰；懷疑外洩時可自助凍結整戶</li>
+            </ul>
+          </div>
+          <div>
+            <div class="label">本服務不做</div>
+            <ul>
+              <li>不看內容：只收摘要（digest，以太坊工具中亦稱 message hash 或 signing hash），交易、訊息的組裝與驗證在貴公司端完成</li>
+              <li>不廣播交易：簽章組回交易後由貴公司自行送上鏈</li>
+              <li>不查詢鏈上狀態：nonce、gas 估算由貴公司的節點提供</li>
+              <li>不自行產生或變更地址、不變更 IP 白名單：請洽服務窗口於後台處理（每家一個簽名地址）</li>
+              <li>不匯出私鑰、不保存金鑰明文：任何情況下本服務都無法取得</li>
+            </ul>
+          </div>
+        </div>
+        <div class="callout">每個機構的金鑰在 HSM 內各自獨立產生，不與其他機構共用。簽出的每一筆簽名都留存簽名紀錄（時間、地址、摘要、客戶單號（reference）、結果），作為雙方對帳與稽核依據；被擋下或失敗的請求留不留紀錄，見「連線與認證」與 <a href="#sign">POST /v1/sign</a> 的說明；建議在 <code>reference</code> 帶入貴公司系統的單號。</div>
+      </section>
+
+      <section id="quickstart">
+        <h2>快速開始</h2>
+        <ol class="steps">
+          <li><div><b>提供資料給服務窗口。</b>公司基本資料、技術聯絡人、貴公司呼叫 API 的對外 IP，以及<b>客戶端憑證</b>（由本服務 PKI 核發，或由貴公司自己的憑證機構核發後請服務窗口登記；不接受自簽憑證，見下方「客戶端憑證」）。建立機構後，會由服務窗口以約定的安全管道交付一組一次性<b>啟用碼</b>（<code>ACT-XXXX-XXXX-XXXX-XXXX</code>），72 小時內有效、只能用一次；服務窗口不會用一般 email 或即時通訊傳送啟用碼，收到這類訊息請視為可疑。</div></li>
+          <li><div><b>換取 API Key。</b>從白名單內的主機、以客戶端憑證建立 TLS 連線，呼叫 <a href="#activate">POST /v1/activate</a>，帶啟用碼與統一編號，回應中的 <code>secret</code> 就是貴公司的 API Key（<code>ak_live_</code> 開頭，48 碼，可呼叫本文件所有 API）。這是唯一一次看到明文的機會，請立即存入秘密管理系統。</div></li>
+          <li><div><b>確認連線。</b>呼叫 <a href="#ping">GET /v1/ping</a>，回應 <code>ok: true</code> 代表金鑰、機構狀態與來源 IP 都通過檢查。</div></li>
+          <li><div><b>取得簽名地址。</b>呼叫 <a href="#addresses">GET /v1/addresses</a>，記下 <code>status</code> 為 <code>active</code> 的那個地址（每家一個）。</div></li>
+          <li><div><b>計算摘要並請求簽名。</b>在貴公司端組好交易、算出 keccak256 摘要（digest），呼叫 <a href="#sign">POST /v1/sign</a> 取得 <code>r、s、v</code>。</div></li>
+          <li><div><b>組回交易並廣播。</b>把簽章放回交易序列化後以 <code>eth_sendRawTransaction</code> 送上鏈，做法見<a href="#digest">摘要與簽章組裝</a>。</div></li>
+        </ol>
+        <div>
+          <div class="label">範例：換取 API Key 後確認連線</div>
+<pre><code>curl https://sign-api.bank.example/v1/activate \
+  --cert client.pem --key client.key \
+  -H "Content-Type: application/json" \
+  -d '{ "activationCode": "ACT-7K3M-9QWE-2XRT-5BNV", "taxId": "25808527" }'
+
+{ "customerCode": "IN-0001",
+  "apiKey": { "id": "key_8f2k1m9x0b3c7d", "hint": "ak_live_2cgv…jyt5", … },
+  "secret": "ak_live_2cgv（中間略）jyt5" }
+
+curl https://sign-api.bank.example/v1/ping --cert client.pem --key client.key \
+  -H "X-API-Key: ak_live_…"
+
+{ "ok": true, "customerCode": "IN-0001", "apiKeyId": "key_8f2k1m9x0b3c7d", "serverTime": "2026-10-24T08:12:30.102Z" }</code></pre>
+        </div>
+      </section>
+
+      <section id="auth">
+        <h2>連線與認證</h2>
+        <h3>Base URL</h3>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Base URL</th><th>說明</th></tr></thead>
+          <tbody>
+            <tr><td><code>https://sign-api.bank.example</code></td><td>範例網址；實際網址由服務窗口另行書面提供</td></tr>
+          </tbody>
+        </table></div>
+        <p>所有連線一律使用 TLS 1.2 以上；本文件所有路徑皆相對於 Base URL。</p>
+
+        <h3>客戶端憑證（mTLS）</h3>
+        <p>所有連線（含 <code>POST /v1/activate</code>）都必須以貴公司的<b>客戶端憑證</b>建立 TLS 連線。憑證由本服務 PKI 核發（貴公司提供 CSR），或由貴公司自己的憑證機構（CA）核發後交服務窗口登記。使用自己的 CA 時，須一併提供該 CA 的憑證與撤銷清單（CRL），並在撤銷清單到期前提供新的；本服務不接受自簽憑證。本服務登記該憑證的 SHA-256 指紋，連線時先在 TLS 層驗證憑證，再比對指紋是否屬於貴公司。因此即使 API Key 外洩，沒有憑證的私鑰也無法呼叫。</p>
+        <ul>
+          <li>憑證私鑰請保存在貴公司的 HSM 或金鑰庫，不要放在程式碼或設定檔。</li>
+          <li>憑證換發、到期或外洩時，請洽服務窗口更換登記；更換後舊憑證立即不再被接受，本服務會產生「客戶端憑證更換」通知。本文件提到的通知都由本服務產生，如何送達貴公司由服務窗口另行說明。</li>
+          <li>未提供憑證回 <code>403 CLIENT_CERT_REQUIRED</code>，憑證與登記不符回 <code>403 CLIENT_CERT_MISMATCH</code>，已過期回 <code>403 CLIENT_CERT_EXPIRED</code>。</li>
+        </ul>
+
+        <h3>認證：X-API-Key</h3>
+        <p>除了 <code>POST /v1/activate</code>，每個請求都必須在標頭帶 <code>X-API-Key</code>。連線時先驗證客戶端憑證是否有效（未帶、已過期、非信任的憑證機構簽發或已撤銷，直接回 403，不留呼叫紀錄）。之後伺服器依序檢查：金鑰是否有效（未撤銷、未過寬限期）→ 機構是否啟用 → 憑證是否為貴公司登記的那一張 → 來源 IP 是否在白名單內。任一項不通過即回 401 或 403，且仍會留下呼叫紀錄。一把金鑰可呼叫全部 API，不分權限。</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>標頭</th><th>必填</th><th>說明</th></tr></thead>
+          <tbody>
+            <tr><td><code>X-API-Key</code></td><td>是</td><td>貴公司的 API Key 明文</td></tr>
+            <tr><td><code>Content-Type</code></td><td>POST</td><td>固定 <code>application/json</code></td></tr>
+            <tr><td><code>Idempotency-Key</code></td><td>建議</td><td>僅 <code>POST /v1/sign</code> 使用；同一鍵重送相同內容會拿到同一份結果，最長 128 字元，詳見<a href="#idempotency">冪等與重試</a></td></tr>
+          </tbody>
+        </table></div>
+        <p>每個回應都帶 <code>X-Request-Id</code>（<code>req_</code> 開頭）。向服務窗口反映問題時請附上此編號，雙方可在呼叫紀錄中直接比對。連線階段就被擋下的回應（客戶端憑證未通過的 403、瞬間上限或同時連線數過多的 429、421、本文超過 1 MB 的 413、<code>/v1/</code> 以外路徑的 404）不帶此標頭，本文也沒有 <code>requestId</code>。</p>
+
+        <h3>來源 IP 白名單</h3>
+        <ul>
+          <li>白名單由服務窗口依貴公司提供的資料登記，支援 IPv4 單一位址或 CIDR，最多 20 筆；<code>POST /v1/activate</code> 也受白名單限制。</li>
+          <li>名單外的請求一律回 <code>403 FORBIDDEN_IP</code>。名單上沒有登記任何 IP 時不檢查來源 IP。</li>
+          <li>貴公司對外 IP 變更時，請由技術聯絡人向服務窗口提出，核對身分後於後台修改；無法透過 API 自行變更。</li>
+        </ul>
+
+        <h3>速率限制</h3>
+        <p>每個機構每分鐘 600 次請求，不分用哪把 API Key，兩把輪流呼叫算同一個計數；超過回 <code>429 RATE_LIMITED</code> 並附 <code>Retry-After</code>（秒）。通過認證的回應都帶 <code>X-RateLimit-Limit</code>、<code>X-RateLimit-Remaining</code>，可用來監控剩餘額度；認證未通過的回應不帶。啟用（<code>POST /v1/activate</code>）一律不計入；自助凍結（<code>POST /v1/suspend</code>）只有被拒絕的請求（400）計入一次，額度用完時改回 <code>429</code>。這兩個端點的回應都不帶這兩個標頭（只有剛說的 429 帶）。另有瞬間上限：每張客戶端憑證每秒 20 次（瞬間最多 40 次），超過同樣回 <code>429 RATE_LIMITED</code> 並附 <code>Retry-After</code>，這種回應不帶 <code>X-RateLimit-*</code> 標頭。自助凍結不算在每張憑證的上限內，另依來源 IP 每秒 5 次（瞬間最多 10 次）計算：憑證外洩、他人以該憑證大量呼叫時，貴公司仍可從自己的 IP 凍結。另外，同一來源 IP 同時最多 20 個進行中的請求；本服務同時處理的簽名或啟用請求過多時也回 <code>429 RATE_LIMITED</code>，依 <code>Retry-After</code> 重送即可。簽名請求建議以佇列方式平均送出。</p>
+      </section>
+
+      <section id="conventions">
+        <h2>共通規格</h2>
+        <ul>
+          <li><b>編碼</b>：請求與回應皆為 UTF-8 JSON。請求本文上限 64 KB，超過回 <code>400 INVALID_REQUEST</code>；超過 1 MB 的在連線階段就被擋下，回 <code>413</code>，不是 JSON。</li>
+          <li><b>時間</b>：ISO 8601、UTC（如 <code>2026-10-24T08:12:30.102Z</code>）。回應裡秒的小數位數不固定，請以標準 ISO 8601 解析，不要假設固定三位。查詢參數的 <code>from</code>／<code>to</code> 可給日期（<code>2026-10-01</code>，以台北時間整日計）或帶時區的完整時間戳（如 <code>2026-09-30T16:00:00Z</code>）；時間戳沒帶時區回 <code>400 INVALID_REQUEST</code>。用 <code>+08:00</code> 這類寫法時，網址裡的 <code>+</code> 要編碼成 <code>%2B</code>。</li>
+          <li><b>十六進位</b>：地址、摘要（digest）、簽章皆為 <code>0x</code> 開頭小寫字串；地址與摘要比對不分大小寫。</li>
+          <li><b>分頁</b>：<code>GET /v1/sign-requests</code> 接受 <code>page</code>（預設 1）與 <code>pageSize</code>（預設 20，最大 100）；超出範圍或不是數字時不回錯誤，改用最接近的合法值或預設值，實際套用的值看回應的 <code>page</code>。回應附 <code>page: { page, pageSize, total }</code>，依時間新到舊排序。</li>
+          <li><b>識別碼</b>：客戶編號 <code>IN-0001</code>（本服務與貴公司共用的固定編號）、簽名地址 <code>adr_</code>、簽名紀錄 <code>sr_</code>、API Key <code>key_</code>、HTTP 請求 <code>req_</code>。</li>
+        </ul>
+        <div>
+          <div class="label">錯誤回應格式</div>
+<pre><code>HTTP/1.1 403 Forbidden
+X-Request-Id: req_4t2v8x1k0m9p3q
+
+{
+  "error": { "code": "FORBIDDEN_IP", "message": "來源 IP 203.0.113.130 不在本服務登記的白名單內" },
+  "requestId": "req_4t2v8x1k0m9p3q"
+}</code></pre>
+        </div>
+      </section>
+
+      <section id="errors">
+        <h2>錯誤碼</h2>
+        <p>請以 <code>error.code</code> 判斷處理邏輯，<code>message</code> 僅供人閱讀，內容可能調整。</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>HTTP</th><th>code</th><th>說明</th><th>建議處理</th></tr></thead>
+          <tbody>
+            <tr><td>400</td><td><code>INVALID_JSON</code></td><td>請求本文不是合法 JSON</td><td>修正後重送</td></tr>
+            <tr><td>400</td><td><code>INVALID_REQUEST</code></td><td>欄位缺漏或格式錯誤，message 說明細節</td><td>修正後重送，勿自動重試</td></tr>
+            <tr><td>400</td><td><code>INVALID_ACTIVATION_CODE</code></td><td>啟用碼無效、已作廢，或統一編號不符</td><td>確認輸入；仍失敗請洽服務窗口</td></tr>
+            <tr><td>400</td><td><code>INVALID_LOCK_SIGNATURE</code></td><td><code>approvals</code> 格式不正確（非 65 bytes 十六進位簽章、超過 10 個），或無法還原簽名者</td><td>檢查簽核鎖的簽法，修正後重送</td></tr>
+            <tr><td>401</td><td><code>UNAUTHORIZED</code></td><td>缺少或無效的 API Key</td><td>檢查標頭與金鑰；若金鑰遺失請洽服務窗口重新產生啟用碼</td></tr>
+            <tr><td>401</td><td><code>KEY_REVOKED</code></td><td>API Key 已撤銷</td><td>改用輪替後的新金鑰</td></tr>
+            <tr><td>401</td><td><code>KEY_EXPIRED</code></td><td>舊金鑰的寬限期已過</td><td>改用輪替後的新金鑰</td></tr>
+            <tr><td>403</td><td><code>INSTITUTION_SUSPENDED</code></td><td>機構已被停用</td><td>聯繫服務窗口</td></tr>
+            <tr><td>403</td><td><code>FORBIDDEN_IP</code></td><td>來源 IP 不在白名單內</td><td>從白名單內的主機呼叫，或請服務窗口更新白名單</td></tr>
+            <tr><td>403</td><td><code>CLIENT_CERT_REQUIRED</code></td><td>未以客戶端憑證建立連線</td><td>設定 mTLS 憑證後再呼叫</td></tr>
+            <tr><td>403</td><td><code>CLIENT_CERT_MISMATCH</code></td><td>客戶端憑證與本服務登記的不符</td><td>確認使用的是本服務登記的憑證；換發後請洽服務窗口更新登記</td></tr>
+            <tr><td>403</td><td><code>CLIENT_CERT_EXPIRED</code></td><td>客戶端憑證已過期</td><td>洽服務窗口換發並更新登記</td></tr>
+            <tr><td>403</td><td><code>LOCK_APPROVAL_INSUFFICIENT</code></td><td>地址要求簽核鎖，未附簽核鎖簽名，或有效的簽核鎖簽名未達門檻；message 註明需要與有效的個數</td><td>回到簽核流程補齊批准，並確認簽核人員的簽核鎖已向服務窗口登記；勿自動重試</td></tr>
+                        <tr><td>404</td><td><code>NOT_FOUND</code></td><td>路徑不存在</td><td>檢查方法與路徑</td></tr>
+            <tr><td>404</td><td><code>ADDRESS_NOT_FOUND</code></td><td>地址不屬於貴公司或不存在</td><td>以 GET /v1/addresses 確認</td></tr>
+            <tr><td>410</td><td><code>ADDRESS_RETIRED</code></td><td>地址已變更，不能再簽名</td><td>改用 GET /v1/addresses 中 status 為 active 的地址，並更新系統設定</td></tr>
+            <tr><td>404</td><td><code>SIGN_REQUEST_NOT_FOUND</code></td><td>簽名紀錄不存在</td><td>檢查 id</td></tr>
+            <tr><td>404</td><td><code>KEY_NOT_FOUND</code></td><td>API Key 不存在或不屬於貴公司</td><td>以 GET /v1/api-keys 確認</td></tr>
+            <tr><td>409</td><td><code>ACTIVATION_CODE_USED</code></td><td>啟用碼已被使用</td><td><b>若非貴公司所為，立即聯繫服務窗口</b>，由服務窗口撤銷金鑰並重新產生啟用碼</td></tr>
+            <tr><td>409</td><td><code>ACTIVATION_CODE_EXPIRED</code></td><td>啟用碼已過 72 小時</td><td>請服務窗口重新產生</td></tr>
+            <tr><td>409</td><td><code>IDEMPOTENCY_CONFLICT</code></td><td>相同 Idempotency-Key 但請求內容不同</td><td>換一個鍵，勿重用</td></tr>
+            <tr><td>409</td><td><code>KEY_NOT_ACTIVE</code></td><td>只有使用中的 API Key 能輪替</td><td>改用新的 API Key 輪替</td></tr>
+            <tr><td>409</td><td><code>LAST_KEY_CANNOT_REVOKE</code></td><td>不能撤銷唯一可用的 API Key；另一把還在寬限期內時，訊息為「不能撤銷唯一使用中的 API Key；寬限中的不算，請先輪替再撤銷」</td><td>先輪替再撤銷</td></tr>
+            <tr><td>409</td><td><code>KEY_ALREADY_REVOKED</code></td><td>API Key 已是撤銷狀態（寬限期已過的也算）</td><td>無需處理</td></tr>
+            <tr><td>421</td><td>（無）</td><td>連線的主機名稱與 Host 標頭不一致</td><td>用同一個網址連線，不要另外改寫 Host 標頭</td></tr>
+            <tr><td>429</td><td><code>RATE_LIMITED</code></td><td>超過速率限制，或同時處理中的請求過多</td><td>依 Retry-After 退避後重送</td></tr>
+            <tr><td>503</td><td><code>CONCURRENT_OPERATION</code></td><td>同一個機構的另一個操作，或同一個 Idempotency-Key 的另一個簽名請求，正在處理</td><td>依 Retry-After 稍後重送</td></tr>
+            <tr><td>503</td><td><code>HSM_UNAVAILABLE</code></td><td>HSM 暫時無法服務</td><td>依 Retry-After 以相同 Idempotency-Key 重送</td></tr>
+            <tr><td>500</td><td><code>INTERNAL_ERROR</code></td><td>系統內部錯誤</td><td>附 X-Request-Id 聯繫服務窗口</td></tr>
+          </tbody>
+        </table></div>
+      </section>
+
+      <!-- ===== API 參考 ===== -->
+
+      <section id="activate">
+        <h2>啟用</h2>
+        <div class="endpoint">
+          <header><span class="method post">POST</span><h3>/v1/activate</h3><span class="desc">以服務窗口交付的一次性啟用碼換取第一把 API Key。不需 X-API-Key，但來源 IP 必須在白名單內。</span></header>
+          <div class="body">
+            <div class="table-wrap"><table>
+              <thead><tr><th>欄位</th><th>必填</th><th>說明</th></tr></thead>
+              <tbody>
+                <tr><td><code>activationCode</code></td><td><span class="pill req">必填</span></td><td>服務窗口交付的啟用碼，不分大小寫，可含空白，最長 40 個字元</td></tr>
+                <tr><td><code>taxId</code></td><td><span class="pill req">必填</span></td><td>貴公司統一編號（8 碼，前後不要帶空白），用來確認啟用碼交付對象無誤</td></tr>
+              </tbody>
+            </table></div>
+<pre><code>{
+  "customerCode": "IN-0001",
+  "apiKey": { "id": "key_8f2k1m9x0b3c7d", "hint": "ak_live_2cgv…jyt5",
+              "status": "active", "createdAt": "2026-10-24T08:10:00.000Z", "createdBy": "activation", … },
+  "secret": "ak_live_2cgv（中間略）jyt5"
+}</code></pre>
+            <ul>
+              <li><code>secret</code> 只回傳這一次，本服務不保存明文，之後也無法再查。</li>
+              <li>啟用碼只能用一次；再次呼叫回 <code>409 ACTIVATION_CODE_USED</code>。若貴公司第一次啟用就收到這個錯誤，表示啟用碼已被他人使用，請立即聯繫服務窗口。</li>
+              <li>啟用碼 72 小時內有效，過期回 <code>409 ACTIVATION_CODE_EXPIRED</code>，請服務窗口重新產生。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section id="ping">
+        <h2>連線</h2>
+        <div class="endpoint">
+          <header><span class="method get">GET</span><h3>/v1/ping</h3><span class="desc">確認 API Key 有效、取得伺服器時間。適合部署後的健康檢查。</span></header>
+          <div class="body">
+<pre><code>{ "ok": true, "customerCode": "IN-0001", "apiKeyId": "key_8f2k1m9x0b3c7d", "serverTime": "2026-10-24T08:12:30.102Z" }</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <section id="addresses">
+        <h2>簽名地址</h2>
+        <div class="endpoint">
+          <header><span class="method get">GET</span><h3>/v1/addresses</h3><span class="desc">查詢貴公司的簽名地址。每家只有一個使用中（active）的地址；服務窗口替貴公司變更地址後，舊地址以 retired 保留在清單中供對照，不能再簽名。</span></header>
+          <div class="body">
+<pre><code>{
+  "data": [
+    { "id": "adr_2m8k4x0b6v1c9z", "address": "0x8c00acdc857a56a6a317ad15001dd4e33c658cab",
+      "publicKey": "0x04cf2936db7d0f2742a2…", "status": "active", "createdAt": "2026-09-05T01:48:00.000Z", "retiredAt": null,
+      "signLock": { "required": false } },
+    { "id": "adr_7c0v2p9k1m3x5n", "address": "0x347b08e8b2a1c5d9e7f6a3b2c1d0e9f8a7b6c5d4",
+      "publicKey": "0x04a1…", "status": "retired", "createdAt": "2026-08-12T02:12:00.000Z", "retiredAt": "2026-09-05T01:48:00.000Z",
+      "signLock": { "required": false } }
+  ]
+}</code></pre>
+            <ul>
+              <li>請以 <code>status: "active"</code> 的地址簽名；用 retired 地址呼叫 <code>POST /v1/sign</code> 會回 <code>410 ADDRESS_RETIRED</code>。</li>
+              <li><code>signLock</code> 是該地址的簽核鎖狀態（唯讀）。未要求時只有 <code>required: false</code>；要求時另有門檻 <code>threshold</code> 與已登記的簽核鎖位址 <code>lockAddresses</code>，簽名請求須附至少 <code>threshold</code> 個已登記簽核鎖的簽名，詳見<a href="#sign-lock">簽核鎖</a>。</li>
+              <li>需要更換地址時請洽服務窗口。<b>變更後舊地址立即停止簽名，無法再用它簽署轉帳</b>，因此請在申請變更前先把舊地址上的鏈上資產搬遷完畢；服務窗口會在執行前與貴公司確認，變更後本服務會產生「簽名地址變更」通知。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section id="sign">
+        <h2>簽名</h2>
+        <div class="endpoint">
+          <header><span class="method post">POST</span><h3>/v1/sign</h3><span class="desc">以指定地址對應的 HSM 金鑰，對 32 bytes 摘要（digest）做 secp256k1 簽名。同步回應，一般在 500 ms 內完成。</span></header>
+          <div class="body">
+            <div class="table-wrap"><table>
+              <thead><tr><th>欄位</th><th>型別</th><th>必填</th><th>說明</th></tr></thead>
+              <tbody>
+                <tr><td><code>address</code></td><td>string</td><td><span class="pill req">必填</span></td><td>要用來簽名的地址，<code>0x</code> 加 40 個十六進位字元，格式不符回 <code>400 INVALID_REQUEST</code>；須為貴公司目前使用中的地址（即使只有一個也要明確帶入，避免日後變更地址時簽錯）</td></tr>
+                <tr><td><code>hash</code></td><td>string</td><td><span class="pill req">必填</span></td><td>32 bytes 摘要（digest），<code>0x</code> 開頭 64 個十六進位字元；伺服器不加任何前綴，直接簽</td></tr>
+                <tr><td><code>reference</code></td><td>string</td><td><span class="pill">選填</span></td><td>貴公司的單號或參照，最長 64 字元；會原樣回傳並留在呼叫紀錄，供對帳</td></tr>
+                <tr><td><code>approvals</code></td><td>string[]</td><td><span class="pill">選填</span></td><td>簽核鎖簽名，最多 10 個；地址要求簽核鎖時必須附上，簽法見<a href="#sign-lock">簽核鎖</a></td></tr>
+              </tbody>
+            </table></div>
+            <div class="callout">本服務只收到摘要，無法辨識也不會檢查簽的是什麼。交易內容是否合理（收件地址、金額、合約方法）請在貴公司系統內於計算摘要前檢核完成。</div>
+            <p>以下以未要求簽核鎖的地址為例。地址要求簽核鎖時，請求須另附 <code>approvals</code>，回應的 <code>approvedBy</code> 會列出放行的簽核鎖位址，見<a href="#sign-lock">簽核鎖</a>。</p>
+<pre><code>POST /v1/sign
+X-API-Key: ak_live_…
+Idempotency-Key: ORD-20261024-0001
+Content-Type: application/json
+
+{
+  "address": "0x8c00acdc857a56a6a317ad15001dd4e33c658cab",
+  "hash": "0x3fa1c62e9b0d7a4f8c11e5d0b2a9e7f6c4d3b2a1908f7e6d5c4b3a291807f6e5",
+  "reference": "ORD-20261024-0001"
+}</code></pre>
+<pre><code>HTTP/1.1 200 OK
+X-Request-Id: req_a5d0d78beqysj0
+
+{
+  "id": "sr_5gd4m4db0ky8j6",
+  "status": "signed",
+  "address": "0x8c00acdc857a56a6a317ad15001dd4e33c658cab",
+  "hash": "0x3fa1c62e9b0d7a4f8c11e5d0b2a9e7f6c4d3b2a1908f7e6d5c4b3a291807f6e5",
+  "reference": "ORD-20261024-0001",
+  "idempotencyKey": "ORD-20261024-0001",
+  "signature": { "r": "0x7cf6…", "s": "0x7ebb…", "v": 27, "yParity": 0, "hex": "0x7cf6…1b" },
+  "approvedBy": [],
+  "errorCode": null,
+  "errorMessage": null,
+  "createdAt": "2026-10-24T08:15:12.959Z",
+  "latencyMs": 231
+}</code></pre>
+            <p><code>approvedBy</code> 列出放行這筆簽名的簽核鎖位址；地址不要求簽核鎖時為空陣列。</p>
+            <p><code>signature.hex</code> 是 65 bytes 的 <code>r ‖ s ‖ v</code>（v 為 27／28）；<code>yParity</code>（0／1）供 EIP-1559 等型別交易使用。簽名失敗時直接回錯誤。通過所有檢查、進入簽名步驟後才失敗的（<code>500 INTERNAL_ERROR</code>、<code>503 HSM_UNAVAILABLE</code>），該筆會以 <code>rejected</code> 留在簽名紀錄中；格式錯誤、地址不存在等在這之前就擋下的（400、403、404、409、410、429、<code>503 CONCURRENT_OPERATION</code>），不會留下簽名紀錄（呼叫紀錄仍有）。</p>
+          </div>
+        </div>
+
+        <div class="endpoint" id="sign-requests">
+          <header><span class="method get">GET</span><h3>/v1/sign-requests</h3><span class="desc">查詢歷史簽名紀錄，供對帳與稽核。</span></header>
+          <div class="body">
+            <div class="table-wrap"><table>
+              <thead><tr><th>查詢參數</th><th>說明</th></tr></thead>
+              <tbody>
+                <tr><td><code>from</code>、<code>to</code></td><td>時間區間</td></tr>
+                <tr><td><code>address</code></td><td>只看某一地址</td></tr>
+                <tr><td><code>status</code></td><td><code>signed</code>｜<code>rejected</code></td></tr>
+                <tr><td><code>reference</code></td><td>完全比對貴公司的參照號</td></tr>
+                <tr><td><code>page</code>、<code>pageSize</code></td><td>分頁</td></tr>
+              </tbody>
+            </table></div>
+<pre><code>{
+  "data": [
+    { "id": "sr_5gd4m4db0ky8j6", "address": "0x8c00…8cab", "hash": "0x3fa1…f6e5", "status": "signed",
+      "reference": "ORD-20261024-0001", "errorCode": null, "approvedBy": [], "createdAt": "2026-10-24T08:15:12.959Z" }
+  ],
+  "page": { "page": 1, "pageSize": 20, "total": 1 }
+}</code></pre>
+          </div>
+        </div>
+
+        <div class="endpoint" id="sign-request">
+          <header><span class="method get">GET</span><h3>/v1/sign-requests/{id}</h3><span class="desc">取得單筆簽名的完整結果，欄位與 POST /v1/sign 回應相同。網路中斷沒收到回應時，可用此 API 補取簽章。<code>rejected</code> 的紀錄沒有 <code>signature</code>，<code>errorCode</code>、<code>errorMessage</code> 有值。</span></header>
+          <div class="body"><p>紀錄不存在或不屬於貴公司時回 <code>404 SIGN_REQUEST_NOT_FOUND</code>。</p></div>
+        </div>
+      </section>
+
+      <section id="api-keys">
+        <h2>API Key</h2>
+        <div class="endpoint">
+          <header><span class="method get">GET</span><h3>/v1/api-keys</h3><span class="desc">列出貴公司的 API Key 與狀態。明文不會再出現，只顯示遮罩後的提示。</span></header>
+          <div class="body">
+<pre><code>{
+  "data": [
+    { "id": "key_9x1m4k0b7c3d2f", "hint": "ak_live_4yw6…3kvj", "status": "active",
+      "createdAt": "2026-10-22T01:30:00.000Z", "createdBy": "institution", "graceUntil": null, "revokedAt": null, "lastUsedAt": "2026-10-24T08:15:12.959Z", "current": true },
+    { "id": "key_5t2w8n6q1h4j0e", "hint": "ak_live_r8ks…tkbe", "status": "grace",
+      "createdAt": "2026-09-28T03:40:00.000Z", "createdBy": "activation", "graceUntil": "2026-10-25T01:30:00.000Z", "revokedAt": null, "lastUsedAt": "2026-10-22T01:29:41.000Z", "current": false }
+  ]
+}</code></pre>
+            <p><code>status</code>：<code>active</code> 使用中｜<code>grace</code> 寬限中（輪替後的舊金鑰）｜<code>revoked</code> 已撤銷。<code>current</code> 標示本次請求使用的是哪一把。同一時間最多兩把可用：一把使用中、一把輪替後寬限中。寬限期到期的金鑰顯示為 <code>revoked</code>，<code>revokedAt</code> 是寬限到期的時間。</p>
+          </div>
+        </div>
+
+
+        <div class="endpoint" id="rotate">
+          <header><span class="method post">POST</span><h3>/v1/api-keys/rotate</h3><span class="desc">輪替「呼叫時所用的這把」金鑰：產生新金鑰，舊金鑰進入寬限期，期間兩把都能用，方便逐台更換設定。</span></header>
+          <div class="body">
+            <div class="table-wrap"><table>
+              <thead><tr><th>欄位</th><th>必填</th><th>說明</th></tr></thead>
+              <tbody><tr><td><code>graceHours</code></td><td><span class="pill">選填</span></td><td>舊金鑰的寬限小時數，0～168，預設 24；0 表示立即撤銷（懷疑外洩時用）</td></tr></tbody>
+            </table></div>
+<pre><code>POST /v1/api-keys/rotate
+{ "graceHours": 72 }
+
+{
+  "apiKey": { "id": "key_9x1m4k0b7c3d2f", "hint": "ak_live_4yw6…3kvj", "status": "active", … },
+  "secret": "ak_live_4yw6（中間略）3kvj",
+  "previous": { "id": "key_5t2w8n6q1h4j0e", "hint": "ak_live_r8ks…tkbe", "status": "grace", "graceUntil": "2026-10-25T01:30:00.000Z", … }
+}</code></pre>
+            <ul>
+              <li><code>secret</code> 只回傳這一次，請立即寫入秘密管理系統。</li>
+              <li>寬限期一到，舊金鑰自動失效，之後的請求回 <code>401 KEY_EXPIRED</code>。</li>
+              <li>寬限期內再次輪替時，更早的那把寬限金鑰會立即撤銷，同一時間最多兩把可用。</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="endpoint" id="revoke">
+          <header><span class="method post">POST</span><h3>/v1/api-keys/{id}/revoke</h3><span class="desc">立即撤銷指定金鑰，通常用來提前結束寬限期，或處理疑似外洩。</span></header>
+          <div class="body">
+<pre><code>{ "id": "key_5t2w8n6q1h4j0e", "hint": "ak_live_r8ks…tkbe", "status": "revoked", "revokedAt": "2026-10-22T03:00:00.000Z" }</code></pre>
+            <p>不能撤銷唯一可用的金鑰（<code>409 LAST_KEY_CANNOT_REVOKE</code>），請先輪替再撤銷。另一把還在寬限期內時也不能撤銷使用中的那把：寬限中的金鑰到期就會失效，不算在內；這時輪替，原本寬限中的那把會立即撤銷。金鑰若已全數不可用，請聯繫服務窗口重新產生啟用碼。</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="suspend">
+        <h2>緊急</h2>
+        <div class="endpoint">
+          <header><span class="method post">POST</span><h3>/v1/suspend</h3><span class="desc">自助凍結：懷疑金鑰或憑證外洩時，立即停用整戶，所有金鑰與簽名都停止，不必等服務窗口上班。須經服務窗口核對身分後才能恢復；恢復時預設撤銷原有金鑰，貴公司以新啟用碼重新啟用。合法的請求不計入每分鐘 600 次的速率限制，緊急時一定打得進來；內容不合法的請求才計一次。</span></header>
+          <div class="body">
+            <div class="table-wrap"><table>
+              <thead><tr><th>欄位</th><th>必填</th><th>說明</th></tr></thead>
+              <tbody><tr><td><code>reason</code></td><td><span class="pill">選填</span></td><td>凍結原因，最長 200 字元，會留在本服務紀錄，並寫進凍結時產生的通知</td></tr></tbody>
+            </table></div>
+<pre><code>POST /v1/suspend
+{ "reason": "疑似金鑰外洩" }
+
+{ "customerCode": "IN-0001", "status": "suspended", "suspendedAt": "2026-10-24T08:40:00.000Z",
+  "message": "已凍結，所有 API 呼叫將被拒絕；請聯繫服務窗口核身後恢復" }</code></pre>
+            <ul>
+              <li>凍結後，以有效金鑰送出的所有呼叫（含再次凍結）與啟用（<code>POST /v1/activate</code>）都回 <code>403 INSTITUTION_SUSPENDED</code>；金鑰本身已撤銷或過了寬限期的，照舊回 <code>401</code>。</li>
+              <li>與撤銷金鑰的差別：撤銷只停一把金鑰，拿到金鑰的人仍可先輪替出新金鑰；凍結是整戶停止，且貴公司自己解不開，必須由服務窗口核身後恢復。</li>
+              <li>恢復時本服務預設會撤銷貴公司全部金鑰並重發啟用碼（可能外洩的金鑰不再使用），請備妥技術聯絡人接收啟用碼，並依「快速開始」重新啟用。服務窗口核身後確認金鑰沒有外洩疑慮時，可以保留原金鑰直接恢復。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== 指引 ===== -->
+
+      <section id="digest">
+        <h2>摘要與簽章組裝</h2>
+        <p>本服務簽的是貴公司算好的 32 bytes 摘要（digest），因此「怎麼算摘要」與「簽章怎麼放回去」由貴公司負責。以下以 TypeScript（viem）示範三種常見情境；其他語言請用對應的 keccak256 與 RLP 工具。</p>
+        <h3>EVM 交易（EIP-1559）</h3>
+<pre><code>import { keccak256, serializeTransaction, recoverAddress } from 'viem'
+
+const tx = {
+  chainId: 20261, type: 'eip1559', nonce: 7, gas: 65000n,
+  maxFeePerGas: 30_000_000_000n, maxPriorityFeePerGas: 1_000_000_000n,
+  to: '0x1111111111111111111111111111111111111111', value: 0n, data: '0xa9059cbb…',
+} as const
+
+// 1. 摘要＝未簽名交易序列化後的 keccak256，送給 POST /v1/sign 的 hash
+const hash = keccak256(serializeTransaction(tx))
+
+// 2. 取得 { r, s, yParity } 後組回已簽名交易
+const raw = serializeTransaction(tx, { r, s, yParity })   // eth_sendRawTransaction 用
+const txHash = keccak256(raw)
+
+// 3. 建議先驗證簽章對應的地址，再廣播
+const signer = await recoverAddress({ hash, signature: { r, s, yParity } })   // 應等於貴公司的簽名地址</code></pre>
+        <h3>EIP-712 結構化資料</h3>
+<pre><code>import { hashTypedData } from 'viem'
+const hash = hashTypedData({ domain, types, primaryType, message })   // 送給 POST /v1/sign
+// 取回 signature.hex 即為一般 EIP-712 簽章，可直接提交給合約的 permit() 等方法</code></pre>
+        <h3>EIP-191 訊息（personal_sign）</h3>
+<pre><code>import { hashMessage } from 'viem'
+const hash = hashMessage('Login to Example Portal at 2026-10-24T08:00:00Z')   // 會自動加上 "\x19Ethereum Signed Message:\n" 前綴
+// 取回 signature.hex 即為 personal_sign 結果</code></pre>
+        <div class="callout warn"><b>提醒</b>：摘要一經簽出即對該內容有效。請確保摘要只來自貴公司受控的組裝流程，不要把外部系統傳來的摘要直接轉送簽名。</div>
+      </section>
+
+      <section id="sign-lock">
+        <h2>簽核鎖</h2>
+        <p>簽核鎖是貴公司簽核人員自行保管的一把私鑰，本服務僅登記其公開位址。地址要求簽核鎖時，每一筆簽名請求須附足夠的簽核鎖簽名，本服務於簽名前逐一驗證，未達門檻即拒簽。即使貴公司的交易系統或 API Key 遭他人取得，未經簽核人員以簽核鎖批准的摘要（digest）也無法取得簽章。</p>
+        <h3>設定方式</h3>
+        <p>要求與否、門檻，以及登記哪些簽核鎖位址，均由服務窗口於本服務後台設定，API 無法修改。登記簽核鎖位址時，持有人須以該簽核鎖簽署服務窗口提供的綁定文字，以確認位址正確且確實有人持有。每次設定變更，本服務皆產生「簽核鎖設定變更」通知。目前的設定可由 <a href="#addresses">GET /v1/addresses</a> 的 <code>signLock</code> 查詢。</p>
+        <h3>簽什麼</h3>
+        <p>簽核人員以 EIP-191（<code>personal_sign</code>）簽署<b>簽名地址（20 bytes）接上摘要（32 bytes）共 52 bytes 的位元組</b>，其中簽名地址與摘要即 <code>POST /v1/sign</code> 的 <code>address</code> 與 <code>hash</code>：</p>
+<pre><code>message  = address(20 bytes) ‖ hash(32 bytes)
+signHash = keccak256("\x19Ethereum Signed Message:\n52" ‖ message)</code></pre>
+        <ul>
+          <li>簽核鎖簽名綁定摘要與簽名地址：只對這一個摘要、這一個簽名地址有效，無法挪用於其他摘要或其他地址。</li>
+          <li>message 須以位元組簽署。viem：<code>signMessage({ message: { raw: concat([address, hash]) } })</code>；ethers v6：<code>signMessage(getBytes(concat([address, hash])))</code>。若將 <code>0x…</code> 字串當成文字簽署，驗證不會通過。</li>
+          <li>不得以 <code>eth_sign</code> 直接簽署原始摘要。</li>
+          <li>同一筆有多位簽核人員時各簽一次，全部放入 <code>approvals</code>；本服務計算已登記、不重複的簽名者個數。</li>
+        </ul>
+        <p>以下以同一個簽名地址改為要求簽核鎖、門檻 2 之後為例。此時 <code>GET /v1/addresses</code> 中該地址的 <code>signLock</code> 為：</p>
+<pre><code>"signLock": { "required": true, "threshold": 2, "lockAddresses": ["0x3c44…93bc", "0x7099…79c8"] }</code></pre>
+        <p>簽名請求附上兩位簽核人員的簽名（範例裡第二個簽名以 <code>0x…</code> 省略，實際要放第二位簽核人員的完整簽名）：</p>
+<pre><code>POST /v1/sign
+X-API-Key: ak_live_…
+Idempotency-Key: ORD-20261024-0002
+Content-Type: application/json
+
+{
+  "address": "0x8c00acdc857a56a6a317ad15001dd4e33c658cab",
+  "hash": "0x0372d60ab27f89b043c1710e227d764d813900dc0fc08e4274e3da9cfbfaf142",
+  "reference": "ORD-20261024-0002",
+  "approvals": [
+    "0xbeb0f6d1d26b4defd0dd42f4c46c1554e256f1c121243b5514103f62590437c44960a3da274fdd900ce70a4a3d9dd2fbeb2c5537737da8227d39cc939450c1ce1c",
+    "0x…"
+  ]
+}</code></pre>
+        <p>驗證用範例：上例第一個簽章，以 <code>address</code> 與 <code>hash</code> 組成的 52 bytes 還原，簽名者為 <code>0x70997970c51812dc3a010c7d01b50e0d17dc79c8</code>。</p>
+        <div class="callout">簽核鎖私鑰請僅用於批准簽名，勿用於其他網站或應用程式的訊息簽署；硬體錢包上顯示的是 52 bytes 的十六進位，交易內容請於貴公司的簽核畫面核對。</div>
+      </section>
+
+      <section id="key-lifecycle">
+        <h2>API Key 生命週期</h2>
+        <div class="flow">
+          <div class="box"><b>啟用碼</b>建立機構時產生，透過安全管道交付；72 小時內有效、只能用一次。</div>
+          <div class="box"><b>第一把金鑰</b>貴公司以啟用碼換取，可呼叫全部 API；本服務不經手明文。</div>
+          <div class="box"><b>輪替</b>使用中的金鑰可輪替自己；舊金鑰進入寬限期（預設 24 小時），可提前撤銷。寬限中的舊金鑰不能輪替。</div>
+          <div class="box"><b>撤銷</b>寬限到期、主動撤銷，或服務窗口重新產生啟用碼時全部失效；撤銷不可逆。</div>
+        </div>
+        <h3>建議的輪替流程</h3>
+        <ol class="steps">
+          <li><div>以目前金鑰呼叫 <code>POST /v1/api-keys/rotate</code>，取得新金鑰並寫入秘密管理系統。</div></li>
+          <li><div>以新金鑰呼叫 <code>GET /v1/ping</code> 確認可用。</div></li>
+          <li><div>逐台更新應用程式設定；期間舊金鑰仍可用。</div></li>
+          <li><div>全部切換後，以新金鑰呼叫 <code>POST /v1/api-keys/{舊金鑰 id}/revoke</code> 提前結束寬限期。</div></li>
+        </ol>
+        <div class="callout">建議至少每 90 天輪替一次，並在人員異動或懷疑外洩時立即輪替（<code>graceHours: 0</code>）。金鑰全部遺失或啟用碼過期時，請技術聯絡人向服務窗口申請重新產生啟用碼；服務窗口會核對身分，並撤銷既有金鑰。</div>
+      </section>
+
+      <section id="idempotency">
+        <h2>冪等與重試</h2>
+        <p>重複簽同一筆摘要（digest）雖不會改變鏈上狀態，但會讓對帳多出一筆紀錄。建議 <code>POST /v1/sign</code> 一律帶 <code>Idempotency-Key</code>（例如貴公司的單號）：</p>
+        <ul>
+          <li>同一鍵、相同地址、摘要與 <code>approvals</code>：回傳原本的結果，並附 <code>replayed: true</code>，不會再次呼叫 HSM。</li>
+          <li>同一鍵、不同內容：回 <code>409 IDEMPOTENCY_CONFLICT</code>。</li>
+          <li>鍵的有效期為 7 天，之後可重用。</li>
+        </ul>
+        <h3>重試建議</h3>
+        <div class="table-wrap"><table>
+          <thead><tr><th>情況</th><th>處理</th></tr></thead>
+          <tbody>
+            <tr><td>連線逾時、沒收到回應</td><td>以相同 Idempotency-Key 重送；或以 <code>reference</code> 查 <code>GET /v1/sign-requests</code> 補取結果</td></tr>
+            <tr><td><code>503 HSM_UNAVAILABLE</code>、<code>503 CONCURRENT_OPERATION</code>、<code>429 RATE_LIMITED</code></td><td>依回應的 Retry-After（秒）等待後以相同鍵重送；仍然失敗就逐次拉長間隔，最多重試 5 次</td></tr>
+            <tr><td>4xx（除 429）</td><td>不要自動重試，修正請求內容</td></tr>
+          </tbody>
+        </table></div>
+      </section>
+
+      <section id="security">
+        <h2>安全建議</h2>
+        <ul>
+          <li><b>金鑰保管</b>：API Key 等同貴公司的簽名授權，請存放於秘密管理系統（Vault、KMS），不要寫在程式碼、設定檔或工單中。</li>
+          <li><b>請求前檢核</b>：本服務看不到簽名內容，無法替貴公司把關。請在計算摘要（digest）前於貴公司系統內驗證收件地址、金額、合約方法是否在允許範圍，並在廣播前以 <code>recoverAddress</code> 核對簽章：以貴公司送出的摘要復原出的地址必須等於貴公司的簽名地址，代表本服務簽的正是貴公司送出的摘要，中間沒有任何變動。</li>
+          <li><b>對帳</b>：每日以 <code>GET /v1/sign-requests</code> 與貴公司的交易紀錄比對摘要，任何不在貴公司紀錄中的簽名都應視為異常並立即輪替金鑰、通知服務窗口。</li>
+          <li><b>日誌</b>：保存每次呼叫的 <code>X-Request-Id</code>，方便與服務窗口比對。</li>
+          <li><b>異常通報</b>：啟用時收到 <code>ACTIVATION_CODE_USED</code>、或懷疑金鑰、憑證外洩時，先 <code>POST /v1/suspend</code> 凍結整戶（或至少 <code>rotate</code>，graceHours 0），再通知服務窗口核身恢復；恢復時預設撤銷原有金鑰，以新啟用碼重新啟用。</li>
+          <li><b>簽核鎖</b>：簽名地址可要求簽核鎖，由簽核人員以自行保管的私鑰批准每一筆摘要；交易系統或 API Key 遭他人取得時，仍無法取得簽章。需要時請洽服務窗口設定。</li>
+          <li><b>憑證保管</b>：客戶端憑證私鑰與 API Key 分開保管、分別輪替；兩者同時外洩才會失守。</li>
+        </ul>
+      </section>
+
+      <section id="changelog">
+        <h2>版本紀錄</h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>版本</th><th>內容</th></tr></thead>
+          <tbody>
+            <tr><td>v0.0.1</td><td>客戶端憑證（mTLS）、啟用碼換取金鑰、摘要（digest）簽名、簽名紀錄、API Key 輪替與撤銷、自助凍結、簽核鎖</td></tr>
+          </tbody>
+        </table></div>
+        <p class="footer">技術問題請洽服務窗口並附上 X-Request-Id。</p>
+      </section>
+
+    </div>
+  </main>
+</div>
+<script>
+// 目錄跟隨捲動位置標示作用中章節。
+(function () {
+  var links = Array.prototype.slice.call(document.querySelectorAll('.toc nav a[href^="#"]'));
+  var targets = links.map(function (a) { return document.getElementById(a.getAttribute('href').slice(1)); }).filter(Boolean);
+  if (!('IntersectionObserver' in window) || targets.length === 0) return;
+  var current = null;
+  var io = new IntersectionObserver(function (entries) {
+    entries.forEach(function (e) { if (e.isIntersecting) current = e.target.id; });
+    links.forEach(function (a) { a.classList.toggle('active', a.getAttribute('href') === '#' + current); });
+  }, { rootMargin: '-10% 0px -75% 0px', threshold: 0 });
+  targets.forEach(function (t) { io.observe(t); });
+})();
+</script>
+</body>
+</html>

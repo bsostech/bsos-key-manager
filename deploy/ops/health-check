@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""每日系統檢查（health-check 容器每天一次）：憑證與撤銷清單到期、資料磁碟用量、呼叫紀錄的分割；有設 HSM_NTP_SERVER 才多看校時。
+
+結果寫成 /opt/hsm/data/health/status.json（格式見 deploy/README.md「每日系統檢查」），後台提示列與「系統檢查異常」信讀它。
+有警告或嚴重的項目另外印到容器的日誌（預設進 journald），可經轉送出口接監控。只用 openssl、df 與 psql。
+主機稽核規則在容器裡看不到，不在這裡檢查。
+"""
+import datetime as dt
+import json
+import os
+import subprocess
+import tempfile
+
+TLS = "/opt/hsm/config/tls"
+OUT = "/opt/hsm/data/health/status.json"
+DATA = "/opt/hsm/data/health"   # 掛進來的這一塊跟資料庫在同一個儲存上
+WARN_DAYS = 30           # 到期前 30 天警告
+DISK_WARN, DISK_CRIT = 80, 90
+OFFSET_WARN = 1.0        # 與校時來源偏差超過 1 秒警告
+
+now = dt.datetime.now(dt.timezone.utc)
+
+
+def run(*cmd):
+    return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+
+
+def openssl_date(text):
+    """openssl 印的 notAfter／nextUpdate，例如 Nov 10 09:21:44 2027 GMT。"""
+    return dt.datetime.strptime(text.strip(), "%b %d %H:%M:%S %Y %Z").replace(tzinfo=dt.timezone.utc)
+
+
+def expiry_item(key, name, path, kind, required):
+    if not os.path.exists(path):
+        if not required:
+            return None
+        return {"key": key, "name": name, "level": "critical", "message": "檔案不存在"}
+    try:
+        if kind == "crl":
+            raw = run("openssl", "crl", "-in", path, "-noout", "-nextupdate").split("=", 1)[1]
+        else:
+            raw = run("openssl", "x509", "-in", path, "-noout", "-enddate").split("=", 1)[1]
+        at = openssl_date(raw)
+    except (subprocess.CalledProcessError, ValueError, IndexError):
+        return {"key": key, "name": name, "level": "critical", "message": "讀不出到期日"}
+    days = (at - now).days
+    level = "critical" if at <= now else "warning" if days < WARN_DAYS else "ok"
+    return {"key": key, "name": name, "level": level, "expiresAt": at.isoformat().replace("+00:00", "Z"), "daysLeft": days}
+
+
+def disk_item():
+    try:
+        used = int(run("df", "--output=pcent", DATA).splitlines()[-1].strip().rstrip("%"))
+    except (subprocess.CalledProcessError, ValueError):
+        return {"key": "data-disk", "name": "資料磁碟", "level": "critical", "message": "讀不出用量"}
+    level = "critical" if used >= DISK_CRIT else "warning" if used >= DISK_WARN else "ok"
+    return {"key": "data-disk", "name": "資料磁碟", "level": level, "usedPercent": used}
+
+
+def time_item():
+    """容器的時鐘就是主機的時鐘：直接問校時伺服器（SNTP），比對偏差。沒設 HSM_NTP_SERVER 就不檢查。"""
+    server = os.environ.get("HSM_NTP_SERVER")
+    if not server:
+        return None
+    import socket, struct, time
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+            sk.settimeout(5)
+            t1 = time.time()
+            sk.sendto(b"\x23" + 47 * b"\0", (server, 123))
+            data = sk.recv(48)
+            t4 = time.time()
+        secs, frac = struct.unpack("!II", data[40:48])
+        remote = secs - 2208988800 + frac / 2**32
+        offset = round(abs(remote - (t1 + t4) / 2), 3)
+    except (OSError, struct.error):
+        return {"key": "time-sync", "name": "校時", "level": "critical", "message": f"問不到校時伺服器 {server}"}
+    return {"key": "time-sync", "name": "校時", "level": "warning" if offset > OFFSET_WARN else "ok", "offsetSeconds": offset}
+
+
+def partitions_item():
+    """呼叫紀錄的分割：維護排程每天預建到四個月後；下個月沒有分割，月初所有 API 呼叫都會寫不進呼叫紀錄而失敗。"""
+    name = "呼叫紀錄的分割"
+    try:
+        os.environ["PGPASSWORD"] = open("/run/secrets/CUSTODY_READONLY_PASSWORD").read()
+        out = run("psql", "-h", os.environ["PGHOST"], "-U", "custody_readonly", "-d", "custody", "-v", "ON_ERROR_STOP=1", "-Atc",
+                  "select count(*) from pg_inherits i join pg_class c on c.oid = i.inhrelid "
+                  "where i.inhparent = 'custody.call_log'::regclass "
+                  "and to_date(substring(c.relname from 'call_log_(\\d{4}_\\d{2})$'), 'YYYY_MM') "
+                  "> date_trunc('month', clock_timestamp() at time zone 'Asia/Taipei')::date")
+        ahead = int(out.strip())
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        return {"key": "call-log-partitions", "name": name, "level": "critical", "message": "查不到分割"}
+    level = "critical" if ahead < 1 else "warning" if ahead < 2 else "ok"
+    return {"key": "call-log-partitions", "name": name, "level": level, "message": f"已預建到 {ahead} 個月後"}
+
+
+domain = bool(os.environ.get("HSM_API_DOMAIN"))
+items = [i for i in (
+    expiry_item("client-ca-crl", "撤銷清單", f"{TLS}/client-ca.crl", "crl", True),
+    expiry_item("client-ca", "客戶端憑證的 CA 憑證", f"{TLS}/client-ca.pem", "cert", True),
+    expiry_item("server-ip", "伺服器憑證（用 IP 連）", f"{TLS}/server-ip.crt", "cert", True),
+    expiry_item("server-domain", "伺服器憑證（用網域連）", f"{TLS}/server-domain.crt", "cert", domain),
+    disk_item(),
+    time_item(),
+    partitions_item(),
+) if i]
+
+os.makedirs(os.path.dirname(OUT), exist_ok=True)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(OUT), prefix=".status.")
+with os.fdopen(fd, "w") as f:
+    json.dump({"checkedAt": now.isoformat().replace("+00:00", "Z"), "items": items}, f, ensure_ascii=False, indent=2)
+os.chmod(tmp, 0o644)
+os.replace(tmp, OUT)
+
+for i in items:
+    if i["level"] != "ok":
+        detail = i.get("message") or (f"剩 {i['daysLeft']} 天" if "daysLeft" in i else json.dumps({k: v for k, v in i.items() if k not in ("key", "name", "level")}, ensure_ascii=False))
+        prio = "user.crit" if i["level"] == "critical" else "user.warning"
+        print(f"hsm-health {prio} {i['name']}：{i['level']}，{detail}", flush=True)
+
+print(f"hsm-health 檢查完成：{len(items)} 項，" + "、".join(f"{i['key']}={i['level']}" for i in items), flush=True)

@@ -1,0 +1,267 @@
+# 後台 API
+
+管理後台呼叫的 API（`/admin/`）的契約。
+
+## 共通約定
+
+- 路徑前綴 `/admin`。登入狀態在名為 `custody_admin` 的 cookie（`HttpOnly`、`Secure`、`SameSite=Strict`，路徑 `/admin`），瀏覽器自動帶，前端程式讀不到。
+- 會改變狀態的請求（`POST`、`PUT`、`PATCH`）一律要帶標頭 `X-Custody-Admin: 1`；請求若帶 `Origin`，主機必須與本站相同。不符回 `403 CSRF_REJECTED`。
+- 目前後台沒有開 CORS，擋跨站請求靠三道防線：cookie 的 `SameSite=Strict`、自訂標頭 `X-Custody-Admin`、`Origin` 檢查。自訂標頭這一道的前提是沒有 CORS。將來若為了讓前端呼叫後台而開 CORS，只准前端的那一個網址，不可設成全部允許，並回來重新檢視這段檢查。
+- 所有回應附 `Cache-Control: no-store`。
+- 錯誤格式：`{"error":{"code":"…","message":"…"},"requestId":"req_…"}`；鎖定時另有 `lockedUntil`（ISO 8601）。每個回應（成功或失敗）都帶 `X-Request-Id` 標頭（閘道自己擋下的除外：限速的 429 見下面的錯誤碼表，來源 IP 不在名單的 403 與 Host 不符的 421 見 `deploy/README.md`「閘道」），和錯誤本文的 `requestId`、服務日誌每一行前面的 `[req_…]` 是同一個；不在請求裡的日誌（啟動、排程）前面是空的 `[]`。
+- 非預期的錯誤一律回 `500 INTERNAL_ERROR`，訊息固定是「系統內部錯誤」，不帶堆疊或內部訊息，細節只進服務日誌（以 `requestId` 對照）；路徑不存在回 `404 NOT_FOUND`、方法不對回 `405 METHOD_NOT_ALLOWED`，格式相同。
+- 所有回應（後台與客戶 API）附 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Strict-Transport-Security`、`Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`。後台頁面本身的 CSP 在前端 prod 建置時加進 `index.html`；meta 不支援 `frame-ancestors`，提供頁面的閘道要另加 `X-Frame-Options` 或 CSP 標頭。
+- 登入狀態失效（`UNAUTHENTICATED`、`SESSION_EXPIRED`、`SESSION_IP_CHANGED`）的回應不清瀏覽器上的 cookie：回應可能是上一次登入留在路上的請求晚到，這時清掉的會是新登入的 cookie。失效的 cookie 留著沒有作用，下次登入會換掉；只有 `POST /admin/logout` 會清。前端收到這三種回應（與 `ACCOUNT_LOCKED`）時，也只在請求是這一次登入送出的才回到登入頁。
+- 已登入的請求每次都算一次活動，閒置 15 分鐘自動登出。不算活動的只有兩種，照樣檢查登入、來源 IP 與閒置：`GET /admin/system-health`，以及帶 `X-Custody-Background: 1` 的客戶列表讀取（`GET /admin/institutions`、`GET /admin/institutions/details`；後台停在客戶管理時每 60 秒背景重抓）。這個標頭只在這兩支 `GET` 有效，其他端點或其他方法帶了照樣算活動；它只會讓登入狀態更早失效，不需要另外授權。背景讀取遇到閒置逾時一樣回 `401 SESSION_EXPIRED`。
+
+## 端點
+
+| 端點 | 說明 |
+|---|---|
+| `POST /admin/login` | 帳號與密碼。回 `next`：`verify`（已綁定驗證器，下一步輸入 6 位數）或 `enroll`（首次登入，附 `secret` 與 `otpauth` 給驗證器 App 綁定）。同時發一個暫時的 cookie，5 分鐘內要完成下一步 |
+| `POST /admin/login/verify` | 第二道驗證：`code`（6 位數）或 `backupCode`（一組備援碼）擇一；首次綁定（`enroll`）只能用 `code`，且另帶 `newPassword`。通過就換一個新的 cookie 並回 `username`、`displayName`；首次綁定會同時作廢初始密碼，並在回應的 `rescueKit` 附救援信封明文（只回傳這一次）；用備援碼登入會回 `usedBackupCode` 與 `remainingBackup` |
+| `POST /admin/password-reset` | 忘記密碼第一步：`username` 與 `resetCode`（密碼重設碼）。對了發一個暫時的 cookie，5 分鐘內走 `POST /admin/login/verify`，帶 `code` 或 `backupCode` 加 `newPassword`；成功後密碼重設碼（與用到的備援碼）作廢，其他登入狀態全部作廢。忘記密碼不比對新密碼是否與目前相同，沒有任何回應能讓只拿到重設碼的人探測目前的密碼 |
+| `GET /admin/session` | 目前是否已登入。回 `username`、`displayName`、`idleTimeoutMinutes`，以及 `rescue`（信封現況，見下）。每次呼叫都算一次活動，閒置 15 分鐘自動登出 |
+| `GET /admin/rescue` | 信封現況：`issued`、`issuedAt`、`remainingBackup`（剩幾組備援碼）、`resetAvailable`（重設碼還在不在）、`regenerateAdvised`（用掉任何一組就為 true，後台據此提醒重新產生） |
+| `POST /admin/rescue/regenerate` | 重新產生救援信封：`password`，加 `code` 或 `backupCode` 擇一。舊的整套作廢，回新的 `rescueKit`（只回傳這一次） |
+| `POST /admin/mfa/start` | 重新綁定驗證器（換手機）第一步：`password`，加 `code` 或 `backupCode` 擇一。通過才回新的 `secret` 與 `otpauth`，還沒生效 |
+| `POST /admin/mfa/finish` | 第二步：`code` 是**新密鑰**產生的 6 位數，要在開始後 5 分鐘內完成，逾時作廢。通過才換掉驗證器，救援信封一併換新（回 `rescueKit`），其他登入狀態作廢，目前這個換新 cookie |
+| `POST /admin/logout` | 登出 |
+| `POST /admin/password` | `current`（目前密碼）與 `next`（新密碼）。成功後其他登入狀態全部作廢，目前的換新 cookie |
+
+## 密碼規則
+
+至少 12 碼、同時包含英文字母與數字、不可與目前密碼相同。不合規則回 `400 INVALID_PASSWORD`（不計入鎖定）。
+
+## 救援信封
+
+備援碼信封裝 8 組備援碼（`XXXX-XXXX`，代替驗證器），密碼重設碼信封裝 1 組密碼重設碼（`RST-XXXXX-XXXXX-XXXXX-XXXXX`，代替密碼），交給兩位非管理員分開保管，任何一個人單獨都登不進後台。明文只在產生當下回傳一次，資料庫只存 argon2id 雜湊；每一組只能用一次，輸入時不分大小寫、不必打連字號。
+
+- 首次綁定驗證器時產生第一套，操作紀錄是 `RESCUE_ISSUE`（產生救援信封）；重新產生或重新綁定驗證器時，舊的整套作廢，操作紀錄是 `RESCUE_REGENERATE`（重新產生救援信封）。
+- 用備援碼登入、用密碼重設碼重設密碼，都會留一筆操作紀錄，並讓 `regenerateAdvised` 變成 true。
+- 備援碼與重設碼的失敗，和登入失敗合併計入同一套鎖定。
+- 密碼重設碼加備援碼一起用，可以不靠管理員的手機重設密碼，這是兩位保管人合作才做得到的設計。
+- 兩封都遺失時，軟體不提供重設密碼或清除驗證器綁定的功能。
+
+## 鎖定
+
+登入密碼錯、驗證碼錯、備援碼錯、密碼重設碼錯、改密碼時目前密碼錯、高風險操作再驗密碼錯、再驗 6 位數或備援碼錯，從第一次失敗起 15 分鐘內合計 5 次就鎖定 15 分鐘（過了這 15 分鐘重新計算），並讓所有登入狀態失效。鎖定中任何登入嘗試回 `423 ACCOUNT_LOCKED`（連密碼正確也一樣），時間到自動解鎖。每次失敗都留一筆操作紀錄（結果 `failed`）。
+
+## 錯誤碼
+
+| 狀態 | 代碼 | 什麼時候 |
+|---|---|---|
+| 400 | `INVALID_REQUEST`、`INVALID_JSON` | 缺欄位（包括沒有輸入密碼，或只輸入密碼、沒有第二道驗證；都不計入鎖定）、驗證碼與備援碼同時輸入、本文不是合法 JSON |
+| 400 | `INVALID_PASSWORD` | 新密碼不符規則 |
+| 401 | `INVALID_CREDENTIALS` | 帳號或密碼錯誤 |
+| 401 | `INVALID_CODE` | 6 位數或備援碼錯誤，或這一組已經用過 |
+| 401 | `INVALID_RESET_CODE` | 密碼重設碼錯誤、已使用，或信封已換新使得這個流程失效 |
+| 401 | `PASSWORD_INVALID` | 改密碼或高風險操作時，再驗的密碼錯誤 |
+| 401 | `INITIAL_PASSWORD_EXPIRED` | 初始密碼已過期，請聯絡維運人員重新發放 |
+| 401 | `UNAUTHENTICATED`、`SESSION_EXPIRED`、`SESSION_IP_CHANGED` | 尚未登入、登入已逾時、閒置超過 15 分鐘，或連線的 IP 與登入時不同 |
+| 403 | `CSRF_REJECTED` | 缺少 `X-Custody-Admin` 標頭，或 `Origin` 與本站不符 |
+| 409 | `INVALID_STATE` | 重新綁定驗證器時，帳號還沒有綁定驗證器 |
+| 423 | `ACCOUNT_LOCKED` | 帳號鎖定中，附 `lockedUntil` |
+| 429 | `RATE_LIMITED` | 同時驗證的人數過多，附 `Retry-After` |
+| 429 | `RATE_LIMITED` | 閘道限速：同一個來源 IP 每秒 10 次（瞬間最多 30 次）、同時最多 20 個連線。由閘道直接回，附 `Retry-After: 1`，不帶 `X-Request-Id`，本文也沒有 `requestId` |
+
+## 客戶管理
+
+都要已登入；會改變資料的請求要帶 `X-Custody-Admin` 標頭。標示「要密碼」的高風險操作，請求本文要帶 `password`（目前管理員的密碼），驗錯計入同一套鎖定並留一筆操作紀錄；每個動作都會留操作紀錄（動作類別用英文代碼）。
+
+| 端點 | 要密碼 | 說明 |
+|---|---|---|
+| `GET /admin/institutions` | | 客戶列表：`displayStatus` 是 `pending`（待啟用）、`active`（啟用中）、`self-suspended`（客戶凍結）、`suspended`（已停用）；附目前的 `activeAddress`。帶 `X-Custody-Background: 1` 時不算一次活動（見「共通約定」） |
+| `GET /admin/institutions/{id}` | | 客戶詳情：資料、`clientCert`、`ipAllowlist`、`addresses`（含歷史）、`apiKeys`（只有提示碼與狀態）、`activationCodes`（只有提示碼與狀態，沒有明文）、`recentCalls`（近 7 天的呼叫統計，欄位見表格下方） |
+| `GET /admin/institutions/details?ids=<id>,<id>,…` | | 一次取多家客戶的詳情：`ids` 以逗號分隔，最多 100 家，沒帶或超過回 `400 INVALID_REQUEST`。回 `{ "data": [ … ] }`，每一項與 `GET /admin/institutions/{id}` 相同；順序照 `ids`，重複的只回一次，不存在的略過（不回 404）。只讀，不寫操作紀錄。後台載入客戶列表時用它：列表一次、批次詳情每 100 家一次（100 家以內就是兩次）。帶 `X-Custody-Background: 1` 時不算一次活動（見「共通約定」） |
+| `POST /admin/institutions` | | 新增客戶：`name`、`taxId`、`contactName`、`contactEmail`、`contactPhone`、`note`、`ipAllowlist`、`clientCert`（`fingerprint`、`expiresAt`、`subject`）。向 HSM 產生簽名私鑰、登記憑證與白名單、產生一次性啟用碼。回應是新客戶的完整詳情（與 `GET /admin/institutions/{id}` 相同），另附 `signingAddress`、`activationCode`（明文只有這一次）與 `activationExpiresAt` |
+| `PATCH /admin/institutions/{id}` | | 編輯客戶資料（不含憑證與地址）：本文要帶完整的 `name`、`taxId`、`contactName`、`contactEmail`、`contactPhone`、`note`，整筆覆蓋；沒帶的選填欄位（`contactPhone`、`note`）會被清空 |
+| `POST /admin/institutions/{id}/client-cert` | 要 | 更換憑證：`fingerprint`、`expiresAt`、`subject` |
+| `POST /admin/institutions/{id}/address` | 要 | 變更地址：`assetsMigrated` 必須為 `true`（已與客戶確認資產已搬遷）、`reason`。向 HSM 產生新私鑰，舊地址保留為歷史、之後簽名回 `410`；回應的 `addressChange` 有新舊地址 |
+| `POST /admin/institutions/{id}/activation-code` | 要 | 重新產生啟用碼：舊的 API Key 全部撤銷、未用的啟用碼作廢，客戶回到待啟用；回應附 `activationCode`（只有這一次），72 小時內有效 |
+| `PUT /admin/institutions/{id}/ip-allowlist` | 要 | 更新白名單：`ips`，IPv4 單一位址或 CIDR，最多 20 筆，空陣列表示不檢查來源 IP；沒帶 `ips` 回 `400 INVALID_REQUEST` |
+| `POST /admin/institutions/{id}/api-keys/{keyId}/revoke` | 要 | 撤銷 API Key（記為管理員撤銷） |
+| `POST /admin/institutions/{id}/suspend` | 要 | 停用客戶：`reason`（選填）；客戶所有 API 回 `INSTITUTION_SUSPENDED` |
+| `POST /admin/institutions/{id}/resume` | 要 | 恢復客戶：`reissue` 選填。客戶自助凍結的預設一併撤銷全部 API Key 並重發啟用碼，管理員停用的預設不撤銷；明確傳 `reissue` 可以覆蓋預設 |
+
+編輯客戶資料、更換憑證、變更地址、重新產生啟用碼、更新白名單、撤銷 API Key、停用、恢復這八個操作成功時，回應就是操作後的完整客戶詳情（與 `GET /admin/institutions/{id}` 相同），變更地址另附 `addressChange`，重新產生啟用碼與恢復時有重發另附 `activationCode`、`activationExpiresAt`。新增客戶的回應去掉附帶的欄位後，同樣與單筆詳情相同。
+
+`recentCalls` 是近 7 天的呼叫統計，區間是台北時間 6 天前的 00:00 到今天結束，跟呼叫紀錄以日期篩選同一區間的筆數相同：
+
+- `from`、`to`：統計區間的台北日期（`YYYY-MM-DD`），`to` 是今天、`from` 是 6 天前。
+- `total`：呼叫總數。
+- `failed`：HTTP 400 以上的筆數，跟呼叫紀錄的「失敗」篩選相同。「呼叫異常」通知信只算 500 以上，兩者不同。
+- `lastAt`：最近一次呼叫的時間，沒有呼叫為 `null`。
+
+驗證規則：
+
+- **統一編號**：8 碼且通過檢核；不能與其他客戶重複（`409 TAX_ID_IN_USE`）。
+- **Email**：符合格式，只收半形字元。
+- **聯絡電話**：選填。去掉前後空白後 7 到 30 個字，只收半形數字、加號、減號、括號、空白（U+0020）與 `#`，其中數字至少 7 個，不合回 `400 INVALID_REQUEST`。tab、換行、全形字元都不收；不換行空白（U+00A0）不算空白，夾在頭尾也不收。空字串或全是空白視同沒填，存成空值。
+- **憑證指紋**：64 碼十六進位的 SHA-256，可含冒號，大小寫不拘；不能與其他客戶重複。
+- **憑證到期日**（`clientCert.expiresAt`）：`YYYY-MM-DD`，不可早於今天（台北時間），算到當天最後一刻。它只用在後台的到期標示與到期提醒信；客戶 API 放不放行看憑證本身的效期，不看這個日期（`deploy/README.md`「閘道介接規格」）。
+
+新增客戶與變更地址是兩個系統一起動：HSM 的私鑰要在資料庫交易之外先要（慢、可能失敗），然後一個資料庫交易寫入客戶、地址、啟用碼與操作紀錄。HSM 沒有回應就整個沒做（`503 HSM_UNAVAILABLE`）；HSM 成功、資料庫失敗時，HSM 裡會留下一把沒用到的私鑰，金鑰代號是固定的（客戶編號加序號），重試時會重用同一把，不會越積越多。
+
+停用中的客戶仍可更換憑證、更新白名單、撤銷 API Key、編輯資料；重新產生啟用碼與變更地址也不擋，但停用中客戶的所有 API 都被擋下，新啟用碼要等恢復後才能用（恢復時預設會視情況再重發一組）。
+
+通知信（客戶建立、簽名地址變更、憑證更換、API Key 撤銷與啟用碼重新產生、停用與恢復）在同一個交易裡產生（見下面「郵件通知管理」）：操作成功才有信，操作回滾信也不會留下。
+
+| 狀態 | 代碼 | 什麼時候 |
+|---|---|---|
+| 400 | `ASSETS_NOT_CONFIRMED` | 變更地址沒有確認資產已搬遷 |
+| 404 | `INSTITUTION_NOT_FOUND`、`KEY_NOT_FOUND` | 客戶或 API Key 不存在（別家的 Key 當作不存在） |
+| 409 | `TAX_ID_IN_USE` | 新增或編輯客戶時，統一編號已有另一家客戶使用 |
+| 409 | `CERT_FINGERPRINT_IN_USE` | 憑證指紋已登記在另一家客戶 |
+| 409 | `HSM_KEY_ALREADY_REGISTERED` | HSM 裡這個金鑰代號的金鑰已經登記在別的簽名地址（例如資料庫還原後客戶編號重來）：不會把別人的金鑰綁給新客戶，請洽維運人員處理，不要重試 |
+| 409 | `INVALID_STATE` | 停用已停用的客戶、恢復沒被停用的客戶 |
+| 409 | `KEY_ALREADY_REVOKED` | API Key 已是撤銷狀態（寬限期已過的也算） |
+| 503 | `HSM_UNAVAILABLE` | HSM 暫時無法使用，客戶尚未建立或地址尚未變更 |
+| 503 | `CONCURRENT_OPERATION` | 同一家客戶的另一個操作正在處理，或客戶編號、金鑰代號剛好被另一個新增或變更地址使用，附 `Retry-After` |
+
+## 簽核鎖（sign-lock）
+
+簽核鎖設定掛在客戶**目前的簽名地址**上（一個地址一套）；變更簽名地址時，設定複製到新地址。
+
+客戶詳情（`GET /admin/institutions/{id}`、`/details` 的每一項，以及會改客戶的操作回應）多一個 `signLock`：
+
+```json
+"signLock": {
+  "required": true,
+  "threshold": 2,
+  "keys": [
+    { "id": "slk_…", "lockAddress": "0x70997970c51812dc3a010c7d01b50e0d17dc79c8", "note": "經辦", "boundAt": "2026-11-20T03:05:00Z" }
+  ],
+  "updatedAt": "2026-11-20T03:06:00Z"
+}
+```
+
+沒有設定過時為 `{ "required": false, "threshold": 1, "keys": [], "updatedAt": null }`。`keys` 只列未移除的，依登記時間排序；`lockAddress` 一律小寫。
+
+| 端點 | 要密碼 | 說明 |
+|---|---|---|
+| `POST /admin/institutions/{id}/sign-lock/keys` | 要 | 新增簽核鎖位址：`lockAddress`、`note`（選填，最長 40 字）、`challenge`（綁定文字）、`signature`（持有人以該位址對綁定文字的 EIP-191 簽名） |
+| `POST /admin/institutions/{id}/sign-lock/keys/{keyId}/remove` | 要 | 移除簽核鎖位址（只標記移除時間，不刪資料） |
+| `PUT /admin/institutions/{id}/sign-lock` | 要 | 設定要求與門檻：`required`（布林）、`threshold`（整數）。開啟、關閉、調整門檻都用這一支 |
+
+三個操作成功時，回應與其他客戶操作相同：操作後的完整客戶詳情。
+
+**綁定文字**由後台畫面產生，後端只驗格式與欄位，不另外發 challenge，也沒有期限：
+
+```
+Key Manager sign-lock binding
+Customer: <客戶編號>
+Address: <目前簽名地址，小寫>
+Lock: <要新增的簽核鎖位址，小寫>
+Nonce: <16 碼小寫十六進位>
+```
+
+行與行之間只用 `\n`、沒有結尾換行。後端檢查：五行逐字符合、`Customer` 與 `Address` 是這家客戶目前的值、`Lock` 等於請求的 `lockAddress`；再以 EIP-191 從 `signature` 還原簽名者，必須等於 `lockAddress`。同一段綁定文字在同一個簽名地址底下只能用一次（含已移除的位址），`Nonce` 讓每次產生的文字都不同。
+
+規則：
+
+- 新增：同一地址底下未移除的位址不可重複；最多 20 個。
+- 移除：`required` 為 `true` 時，移除後的數量不得少於 `threshold`。
+- 設定：`threshold` 介於 1 與未移除的位址數之間（`required` 為 `false` 且沒有位址時允許 1），且最多 10（一筆簽名請求最多附 10 個簽核鎖簽名）；`required` 從 `false` 改成 `true` 時，位址數須達門檻。`required` 與 `threshold` 都沒變時回 `409 INVALID_STATE`。
+- 操作紀錄的動作：`SIGN_LOCK_KEY_ADD`（新增簽核鎖位址）、`SIGN_LOCK_KEY_REMOVE`（移除簽核鎖位址）、`SIGN_LOCK_ENABLE`（開啟簽核鎖）、`SIGN_LOCK_DISABLE`（關閉簽核鎖）、`SIGN_LOCK_THRESHOLD`（調整簽核鎖門檻）。同一次 `PUT` 既開啟又改門檻時記兩筆。
+- 每個操作在同一個交易產生「簽核鎖設定變更」通知信（`sign-lock-changed`）。
+
+| 狀態 | 代碼 | 什麼時候 |
+|---|---|---|
+| 400 | `INVALID_LOCK_ADDRESS` | `lockAddress` 不是 `0x` 加 40 碼十六進位 |
+| 400 | `LOCK_PROOF_INVALID` | 綁定文字格式或欄位不符、已經用過，或簽名還原不出 `lockAddress` |
+| 400 | `INVALID_REQUEST` | `threshold` 不是正整數、`note` 太長等 |
+| 404 | `LOCK_KEY_NOT_FOUND` | 簽核鎖位址不存在或已移除 |
+| 409 | `LOCK_KEY_ALREADY_REGISTERED` | 這個位址已登記在這個簽名地址底下 |
+| 409 | `LOCK_THRESHOLD_INVALID` | 門檻超出範圍、開啟時位址數不足、移除後會少於門檻、位址已達 20 個 |
+
+## 紀錄查詢與匯出
+
+都要已登入；匯出會寫一筆操作紀錄，所以是 `POST` 並要帶 `X-Custody-Admin` 標頭。順序一律以流水號為準，新的在前；`from`、`to` 是台北時間的整天（`YYYY-MM-DD`，`to` 取到當天最後一刻），也可以用帶時區的 ISO 8601；回應的時間是 UTC。
+
+| 端點 | 說明 |
+|---|---|
+| `GET /admin/call-logs` | 客戶 API 呼叫紀錄。篩選：`keyword`（請求編號、客戶單號、說明、錯誤碼、來源 IP）、`institutionId`、`endpoint`、`result`（`ok` 是 HTTP 狀態未滿 400，`failed` 是 400 以上）、`errorCode`（完全相同，大寫英文與底線）、`from`、`to`；分頁：`page`、`pageSize`（預設 20、最多 100）。回 `data` 與 `page`（`page`、`pageSize`、`total`、`more`）；每筆的 `signRequestId` 見下方 |
+| `GET /admin/call-logs/error-codes` | 錯誤碼下拉選單的清單：`data` 是客戶 API 會寫進呼叫紀錄的錯誤碼，與客戶 API 文件列的相同 |
+| `GET /admin/call-logs/{requestId}` | 單筆呼叫紀錄，附請求與回應本文（寫入時祕密已遮蔽：啟用碼只留最後 4 碼，API Key 明文換成固定字串） |
+| `GET /admin/admin-logs` | 管理員操作紀錄。篩選：`keyword`（對象、說明、管理員）、`institutionId`、`action`（操作代碼）、`from`、`to`；分頁同上。每筆的 `action` 是 `{code, label}`，`label` 是中文名稱；沒有對應中文名稱的代碼（例如退回前一版後，新版留下的紀錄），`label` 就直接顯示代碼 |
+| `POST /admin/call-logs/export` | 匯出呼叫紀錄 CSV，請求本文是上面的篩選欄位（沒有分頁） |
+| `POST /admin/admin-logs/export` | 匯出管理員操作紀錄 CSV |
+
+關鍵字做「包含」比對，不分大小寫，`%`、`_`、`[`、`\` 都當一般字元；只搜尋上面列的短欄位，不搜尋請求與回應本文。
+
+- 呼叫紀錄的關鍵字是完整的請求編號（`req_` 加 14 個英數）時，改成完全相同比對，用索引找（按月分割後逐一查每個月份的索引），沒有其他限制。
+- 其他關鍵字用不到索引，所以要帶 `institutionId`，或 `from` 到 `to`（沒帶 `to` 就算到現在）在 31 天內，否則回 `400 KEYWORD_RANGE_TOO_WIDE`；匯出也一樣。
+- 錯誤碼要篩選請用 `errorCode`（有索引），不受上面的限制。
+- 筆數只數到上限 1 萬筆（`custody.logs.max-count`）：超過時 `total` 就是上限、`more` 是 `true`，`page` 最多到上限能分的頁數，更後面的資料要縮小範圍再查。兩種紀錄都一樣。
+- 後台畫面預設帶最近 7 天；後端不另設預設區間。
+- 呼叫紀錄每筆（列表與單筆）的 `signRequestId` 是這次呼叫寫下的簽名紀錄編號（`sr_…`）：簽出與被 HSM 拒絕的簽名呼叫有值；冪等重送沒有自己的簽名紀錄（簽名紀錄只記第一次的請求編號），是 `null`，它的說明寫「冪等重送 sr_…」；其他呼叫是 `null`。
+
+### 匯出 CSV
+
+- 欄位：呼叫紀錄是時間、客戶、API、說明、結果、HTTP 狀態、錯誤碼、耗時、來源 IP、請求編號、簽名紀錄編號（同 `signRequestId`，冪等重送與沒有簽名紀錄的呼叫留空）、客戶單號；操作紀錄是序號、時間、管理員、操作（中文）、對象、說明、來源 IP、結果。時間是台北時間。
+- 每個儲存格一律加雙引號（內部的雙引號重複一次，換行留在引號內）；以 `=`、`+`、`-`、`@`、Tab、換行或 CR 開頭（前面有空白也算）的值前面加單引號，開在試算表裡不會被當成公式執行。
+- UTF-8 加 BOM（Excel 才認得中文），換行用 CRLF，檔名是 `call-logs-<from>-<to>.csv` 或 `admin-logs-<from>-<to>.csv`，沒填的那一端寫 `all`。
+- 筆數上限 10 萬筆（`custody.export.max-rows`），超過回 `400 EXPORT_TOO_LARGE`，要求縮小日期範圍或加上條件，這種被拒絕的匯出不留紀錄。
+- 每次匯出在操作紀錄多一筆（`CALL_LOG_EXPORT`、`ADMIN_LOG_EXPORT`，說明是期間、客戶、API 或操作、筆數）。順序是：有上限的查詢 → 寫操作紀錄（真實筆數）→ 才把內容交出去；紀錄寫不進去就什麼都不給。匯出操作紀錄時，這一筆匯出紀錄不在檔案裡。
+
+| 狀態 | 代碼 | 什麼時候 |
+|---|---|---|
+| 400 | `EXPORT_TOO_LARGE` | 符合條件的紀錄超過上限 |
+| 400 | `KEYWORD_RANGE_TOO_WIDE` | 呼叫紀錄用關鍵字搜尋，但沒指定客戶、日期區間又超過 31 天 |
+| 400 | `INVALID_REQUEST` | `result`、`errorCode`、`action`、`from`、`to` 不合法 |
+| 404 | `CALL_LOG_NOT_FOUND` | 查無這個請求編號 |
+
+## 郵件通知管理
+
+十一種通知信的範本、啟用與否、收件人。查詢只要已登入；修改要帶 `X-Custody-Admin` 標頭。信只產生、不寄出：存在 `mail_message`（主旨、內文、收件人是產生當下算好的結果）。
+
+| 端點 | 說明 |
+|---|---|
+| `GET /admin/mail-notifications` | 十一種信，每種有 `id`、`name`、`trigger`、`description`、`placeholders`（可代入的欄位）、`subject`、`body`、`enabled`、`toInstitutionContact`、`recipients`、`lastSentAt`（最近一次產生）、`updatedAt` |
+| `PATCH /admin/mail-notifications/{id}` | 只送要改的欄位：`subject`、`body`、`enabled`、`toInstitutionContact`、`recipients`。回改完的那一種信。寫一筆操作紀錄 `MAIL_NOTIFICATION_UPDATE`（更新郵件通知），說明列出改了什麼；送來的內容和現有的一樣時不存、不寫操作紀錄，照樣回 200 與現有的那一種信 |
+| `POST /admin/mail-notifications/{id}/restore-default` | 主旨與內文還原成預設，啟用與否與收件人不動。回還原後的那一種信。同樣寫一筆操作紀錄；本來就是預設內容時不存、不寫 |
+
+- 主旨一行、最長 300 字；內文最長 10000 字；主旨與內文只能用該種信的 `placeholders` 列的欄位（`{{欄位}}`），用了別的欄位回 `400 INVALID_REQUEST`。收件人最多 20 個，不分大小寫去重。改範本不再驗一次密碼。
+- 產生一封信：客戶技術聯絡人（有勾選時）在前，指定信箱在後，不分大小寫去重。該種信停用、或收件人是空的時**不產生**。每次產生更新「最近寄送」。代入的值若有換行（例如停用原因），主旨裡換成空白。
+- 事件觸發的信：客戶建立、啟用完成、簽名地址變更、憑證更換、API Key 撤銷（含重新產生啟用碼）、客戶停用與恢復（含客戶自助凍結）。排程的信：憑證即將到期（到期前 30 天、7 天、當天各一封，停用與自助凍結的客戶不提醒，天數由設定 `custody.mail.cert-reminder-days` 調整）、呼叫異常（每個台北整點窗口，每家客戶：至少 15 次呼叫且 5xx 失敗率超過 10%，或因來源 IP 不在白名單被拒超過 20 次）、HSM 連線異常（每分鐘健康檢查，連續 3 次失敗）、系統檢查異常（見下一節）。
+
+| 狀態 | 代碼 | 什麼時候 |
+|---|---|---|
+| 400 | `INVALID_REQUEST` | 主旨或內文空白、主旨超過一行或長度、用了不支援的欄位、收件人格式不對或超過 20 個 |
+| 404 | `NOT_FOUND` | 沒有這種通知信 |
+
+## 系統檢查
+
+每日系統檢查的容器（`deploy/ops/health-check`）把結果寫成 `/opt/hsm/data/health/status.json`，唯讀掛進後端容器（設定 `custody.health.file`）。後端只讀這個檔，不自己檢查主機。
+
+| 端點 | 說明 |
+|---|---|
+| `GET /admin/system-health` | 已登入就能讀；只讀、不寫操作紀錄，也不算一次活動（前端定時讀取，不能讓開著的頁面永遠不閒置登出）。回 `status`、`checkedAt`、`items`，讀不到時另有 `message`「無法讀取系統檢查結果」 |
+
+```json
+{
+  "status": "warning",
+  "checkedAt": "2026-11-13T00:00:03Z",
+  "items": [
+    { "key": "data-disk", "name": "資料磁碟", "level": "warning", "usedPercent": 83 },
+    { "key": "client-ca-crl", "name": "撤銷清單", "level": "ok", "expiresAt": "2027-11-10T09:35:09Z", "daysLeft": 362 }
+  ]
+}
+```
+
+- `status`：`unreadable`（檔案不存在、不是 JSON、少了 `checkedAt` 或 `items`、項目的 `level` 不是 `ok`／`warning`／`critical`、`expiresAt` 不是合法時間；`checkedAt` 為 `null`、`items` 為空）；`stale`（`checkedAt` 超過 48 小時；項目照回）；其他情況是所有項目中最嚴重的 `ok`、`warning`、`critical`。
+- `items` 原樣轉交結果檔的每一項（欄位見 `deploy/README.md`「每日系統檢查」）。
+- 後台登入後讀一次、之後每 10 分鐘讀一次，有警告、嚴重、逾時或讀不到時在頁首顯示提示列，問題處理好之前不能關掉；全部正常不顯示。
+
+「系統檢查異常」信（`system-health`）由每小時的排程產生：每一項這次的等級比上次記下的嚴重（`ok` < `warning` < `critical`）就產生一封，同一等級不重複；不論有沒有產生都記下這次的等級（`system_health_level`），降回正常後再變差會再產生一封。恢復不產生信。檢查逾時算一項，產生一封「逾時」；讀不到結果檔時，若曾經讀到過就同樣當成逾時，剛部署、從來沒讀到過的不產生（檔案在第一次檢查跑完前本來就不存在）。
+
+## 給後台操作的開發者
+
+高風險操作（變更地址、更換憑證、重新產生啟用碼、撤銷 API Key、停用客戶、恢復客戶、更新 IP 白名單，以及簽核鎖的新增位址、移除位址、變更開關與門檻）在**開業務交易之前**呼叫 `AdminGate.requirePassword(principal, 密碼, 操作代碼, 目標編號, 目標名稱)`；換驗證器與換救援信封再呼叫 `requireSecondFactor`（可傳 `SecondFactor(code, backupCode)`，備援碼通過就立刻作廢）。閘門驗錯時先在自己的交易裡提交計次與操作紀錄，再丟出錯誤，所以業務交易的回滾不會帶走它們。
+
+## 初始密碼與環境變數
+
+- `CUSTODY_ADMIN_INITIAL_PASSWORD`：第一次部署給的一次性初始密碼（要符合密碼規則），24 小時內有效。服務啟動時沒有 `admin` 就建立；帳號還沒綁定驗證器而初始密碼已過期，啟動時用同一個環境變數重新發放；已綁定的帳號不看它。綁定完成後請從部署設定拿掉。
+- `CUSTODY_ADMIN_TOTP_KEY`：驗證器密鑰的加密鑰匙，Base64 的 32 bytes，沒設定服務不啟動。
+- 本機用 `http` 開發時，把 `custody.admin.cookie-secure` 設為 `false`，否則瀏覽器不會送 cookie；傳法見 `README.zh-TW.md`「開發」。

@@ -1,0 +1,39 @@
+<svg viewBox="0 0 720 640" width="720" height="640" role="img" aria-label="架構：客戶的系統以 mTLS 443、管理員的瀏覽器以 HTTPS 8443 連到營運單位主機上的閘道；閘道把客戶 API 與後台 API 轉給後端，其餘轉給後台頁面；後端連 PostgreSQL，並以 PKCS#11 連主機外的 HSM。" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', sans-serif">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9 z" fill="#9aa0a8"/></marker><marker id="arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9 z" fill="#2e9d9a"/></marker></defs>
+<rect x="20" y="124" width="680" height="366" rx="8" fill="#1c1f26" stroke="#333842"/>
+<text x="40" y="150" font-size="13" font-weight="600" fill="#9aa0a8">營運單位的主機</text>
+<rect x="40" y="16" width="300" height="64" rx="8" fill="#0f1115" stroke="#333842"/>
+<text x="190" y="45" text-anchor="middle" font-size="17" font-weight="600" fill="#ffffff">客戶的系統</text>
+<text x="190" y="67" text-anchor="middle" font-size="13" fill="#9aa0a8">組交易 · 算摘要 · 廣播</text>
+<rect x="380" y="16" width="300" height="64" rx="8" fill="#0f1115" stroke="#333842"/>
+<text x="530" y="45" text-anchor="middle" font-size="17" font-weight="600" fill="#ffffff">管理員的瀏覽器</text>
+<text x="530" y="67" text-anchor="middle" font-size="13" fill="#9aa0a8">管理客戶 · 憑證 · 紀錄</text>
+<path d="M190 80 L190 163" fill="none" stroke="#9aa0a8" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="202" y="108" text-anchor="start" font-size="12.5" fill="#c0c5cb">mTLS 443</text>
+<path d="M530 80 L530 163" fill="none" stroke="#9aa0a8" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="542" y="108" text-anchor="start" font-size="12.5" fill="#c0c5cb">HTTPS 8443</text>
+<rect x="40" y="164" width="640" height="64" rx="8" fill="#0f1115" stroke="#333842"/>
+<text x="360" y="193" text-anchor="middle" font-size="17" font-weight="600" fill="#ffffff">閘道（nginx）</text>
+<text x="360" y="215" text-anchor="middle" font-size="13" fill="#9aa0a8">驗客戶端憑證與撤銷清單 · 限速 · 後台只收管理員 IP</text>
+<path d="M190 228 L190 285" fill="none" stroke="#9aa0a8" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="202" y="262" text-anchor="start" font-size="12.5" fill="#c0c5cb">/v1 · /admin</text>
+<path d="M530 228 L530 285" fill="none" stroke="#9aa0a8" stroke-width="1.5" marker-end="url(#arrow)"/>
+<text x="542" y="262" text-anchor="start" font-size="12.5" fill="#c0c5cb">其餘路徑</text>
+<rect x="40" y="286" width="300" height="64" rx="8" fill="#0f1115" stroke="#333842"/>
+<text x="190" y="315" text-anchor="middle" font-size="17" font-weight="600" fill="#ffffff">後端</text>
+<text x="190" y="337" text-anchor="middle" font-size="13" fill="#9aa0a8">認證 · 簽名請求 · 紀錄</text>
+<rect x="380" y="286" width="300" height="64" rx="8" fill="#0f1115" stroke="#333842"/>
+<text x="530" y="315" text-anchor="middle" font-size="17" font-weight="600" fill="#ffffff">後台頁面</text>
+<text x="530" y="337" text-anchor="middle" font-size="13" fill="#9aa0a8">管理後台與客戶 API 文件</text>
+<path d="M290 350 L290 438 L379 438" fill="none" stroke="#9aa0a8" stroke-width="1.5" marker-end="url(#arrow)"/>
+<rect x="380" y="406" width="300" height="64" rx="8" fill="#0f1115" stroke="#333842"/>
+<text x="530" y="435" text-anchor="middle" font-size="17" font-weight="600" fill="#ffffff">PostgreSQL</text>
+<text x="530" y="457" text-anchor="middle" font-size="13" fill="#9aa0a8">客戶資料 · 雜湊 · 紀錄</text>
+<path d="M130 350 L130 547" fill="none" stroke="#2e9d9a" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+<text x="142" y="524" text-anchor="start" font-size="12.5" fill="#c0c5cb">PKCS#11</text>
+<rect x="40" y="548" width="300" height="64" rx="8" fill="#11302f" stroke="#2e9d9a"/>
+<text x="190" y="577" text-anchor="middle" font-size="17" font-weight="600" fill="#5cc2be">HSM</text>
+<text x="190" y="599" text-anchor="middle" font-size="13" fill="#5cc2be">每個客戶一把金鑰 · 私鑰不離開</text>
+<text x="380" y="577" font-size="13" fill="#9aa0a8">只送 32 bytes 的摘要進去簽，</text>
+<text x="380" y="597" font-size="13" fill="#9aa0a8">服務看不到交易內容。</text>
+</svg>

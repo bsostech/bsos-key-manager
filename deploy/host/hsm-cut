@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# 測試用：暫時擋住主機與容器連 HSM，確認斷線後 5 秒內回 HSM_UNAVAILABLE。
+#   sudo /opt/hsm/deploy/host/hsm-cut on    擋（封包直接丟掉，模擬網路斷線、不是連線被拒）
+#   sudo /opt/hsm/deploy/host/hsm-cut off   恢復
+# HSM 的位址從主機上的 Chrystoki.conf 讀（ServerName00、ServerPort00），不寫進 repo。只擋設定裡的第一台：設了多台 HSM 的環境，其餘幾台要自己擋。重跑 install.sh 不會清掉（重開機才會），用完記得 off。
+set -euo pipefail
+CONF=/opt/hsm/config/luna/Chrystoki.conf
+val() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\\([^;]*\\);.*/\\1/p" "$CONF" | head -1; }
+case "${1:-}" in
+  on)
+    ip="$(val ServerName00)"; port="$(val ServerPort00)"
+    [[ -n "$ip" && -n "$port" ]] || { echo "hsm-cut: $CONF 裡找不到 ServerName00／ServerPort00" >&2; exit 1; }
+    nft -f - <<EOF
+table inet hsm_cut
+delete table inet hsm_cut
+table inet hsm_cut {
+  chain output { type filter hook output priority -10; policy accept; ip daddr $ip tcp dport $port counter drop; }
+  chain forward { type filter hook forward priority -10; policy accept; ip daddr $ip tcp dport $port counter drop; }
+}
+EOF
+    echo "hsm-cut: 已擋住連 HSM 的連線，用完跑 hsm-cut off" ;;
+  off)
+    nft delete table inet hsm_cut 2>/dev/null || true
+    echo "hsm-cut: 已恢復" ;;
+  *) echo "用法：hsm-cut on|off" >&2; exit 1 ;;
+esac

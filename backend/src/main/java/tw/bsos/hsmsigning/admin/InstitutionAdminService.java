@@ -1,0 +1,694 @@
+package tw.bsos.hsmsigning.admin;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.regex.Pattern;
+
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import tw.bsos.hsmsigning.admin.AdminAuthService.Principal;
+import tw.bsos.hsmsigning.admin.InstitutionAdminStore.ActivationRow;
+import tw.bsos.hsmsigning.admin.InstitutionAdminStore.AddressRow;
+import tw.bsos.hsmsigning.admin.InstitutionAdminStore.InstitutionRow;
+import tw.bsos.hsmsigning.admin.InstitutionAdminStore.KeyRow;
+import tw.bsos.hsmsigning.admin.InstitutionAdminStore.RecentCalls;
+import tw.bsos.hsmsigning.api.ApiKeyGrace;
+import tw.bsos.hsmsigning.api.Ids;
+import tw.bsos.hsmsigning.api.IpRange;
+import tw.bsos.hsmsigning.db.InstitutionLock;
+import tw.bsos.hsmsigning.db.RowLockTimeoutException;
+import tw.bsos.hsmsigning.hsm.HsmKey;
+import tw.bsos.hsmsigning.hsm.HsmKeyLabels;
+import tw.bsos.hsmsigning.hsm.HsmKeyNotFoundException;
+import tw.bsos.hsmsigning.hsm.HsmService;
+import tw.bsos.hsmsigning.hsm.HsmUnavailableException;
+import tw.bsos.hsmsigning.mail.MailService;
+import tw.bsos.hsmsigning.mail.MailType;
+import tw.bsos.hsmsigning.security.ActivationCodes;
+import tw.bsos.hsmsigning.security.Argon2idHasher;
+import tw.bsos.hsmsigning.signlock.SignLockStore;
+
+/**
+ * 後台「客戶管理」的動作：新增、編輯、更換憑證、變更地址、重新產生啟用碼、IP 白名單、撤銷 API Key、停用、恢復。
+ * 每個動作：高風險的先過密碼閘門（在開交易之前，見 {@link AdminGate}）→ 向 HSM 要的先要（交易之外）→ 一個資料庫交易：
+ * 鎖客戶列、重讀再判斷、改資料、寫操作紀錄。所以不論哪一步失敗，資料庫裡都不會有半成品；HSM 最多多一把沒用到的私鑰，
+ * 金鑰代號是固定的（客戶編號加序號），重試時會重用那把，不會越積越多。
+ * 通知信（{@link MailService}）在同一個交易裡產生：操作成功才有信，操作回滾信也不會留下。
+ * 簽核鎖的設定操作在 {@link SignLockAdminService}；客戶詳情的 signLock 與變更地址時的複製在這裡。
+ */
+@Service
+public class InstitutionAdminService {
+    /** 批次詳情一次最多幾家（GET 的 ids 放在網址，100 個約 2.5KB，在閘道與 Tomcat 的網址長度上限內）。 */
+    public static final int MAX_BATCH = 100;
+
+    private static final ZoneId TAIPEI = ZoneId.of("Asia/Taipei");
+    private static final Pattern EMAIL = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
+    /**
+     * 聯絡電話：去掉前後空白後 7 到 30 個字，只收半形數字、加號、減號、括號、空白（U+0020）與 #，其中數字至少 7 個。
+     * 正規表示式與前端 frontend/src/lib/institution-profile.ts 的 PHONE 相同，改一邊要改另一邊（前端的 npm run check:phone 會比對）；不用 \s（會收 tab、換行）。
+     * 去掉前後空白用 strip()，不去不換行空白（U+00A0）；前端的 trim() 會去，所以後台畫面送來的值這裡一定收。
+     */
+    private static final Pattern PHONE = Pattern.compile("^(?=(?:[^0-9]*[0-9]){7})[0-9+\\-()# ]{7,30}$");
+    private static final Pattern IPV4 = Pattern.compile("^\\d{1,3}(\\.\\d{1,3}){3}(/\\d{1,2})?$");
+    static final int MAX_ALLOWLIST = 20;
+
+    private final HsmKeyLabels labels;
+    private final InstitutionAdminStore store;
+    private final SignLockStore signLocks;
+    private final AdminStore adminStore;
+    private final AdminGate gate;
+    private final HsmService hsm;
+    private final Argon2idHasher hasher;
+    private final MailService mail;
+    private final InstitutionLock lock;
+    private final Clock clock;
+    private final TransactionTemplate tx;
+    /** 向 HSM 要金鑰的代號（客戶編號加序號）要一次一個：兩個同時進來會要到同一個代號。 */
+    // 只在單一服務實例內序列化；多個實例同時新增客戶時靠資料庫的唯一限制擋下，無主的私鑰下次重用
+    private final ReentrantLock keyAllocation = new ReentrantLock();
+
+    InstitutionAdminService(InstitutionAdminStore store, SignLockStore signLocks, AdminStore adminStore, AdminGate gate, ObjectProvider<HsmService> hsm,
+                            Argon2idHasher hasher, MailService mail, InstitutionLock lock, Clock clock, TransactionTemplate tx, HsmKeyLabels labels) {
+        this.store = store;
+        this.labels = labels;
+        this.signLocks = signLocks;
+        this.adminStore = adminStore;
+        this.gate = gate;
+        this.hsm = hsm.getIfAvailable();
+        this.hasher = hasher;
+        this.mail = mail;
+        this.lock = lock;
+        this.clock = clock;
+        this.tx = tx;
+    }
+
+    public record Cert(String fingerprint, String expiresAt, String subject) {}
+
+    public record Profile(String name, String taxId, String contactName, String contactEmail, String contactPhone, String note) {}
+
+    public record NewInstitution(Profile profile, List<String> ipAllowlist, Cert clientCert) {}
+
+    public List<Map<String, Object>> list() {
+        Instant now = clock.instant();
+        Map<String, Boolean> usable = store.institutionsWithUsableKey(now);
+        Map<String, String> addresses = store.activeAddresses();
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (InstitutionRow r : store.list()) {
+            Map<String, Object> m = summary(r, usable.getOrDefault(r.id(), false));
+            m.put("activeAddress", addresses.get(r.id()));
+            out.add(m);
+        }
+        return out;
+    }
+
+    public Map<String, Object> detail(String id) {
+        InstitutionRow r = require(id);
+        return detailOf(r);
+    }
+
+    /**
+     * 一次取多家客戶的詳情：每一項與單筆詳情相同。重複的 id 只回一次，不存在的略過不報錯
+     * （列表與批次之間剛好被刪掉的不該讓整頁失敗），順序照請求的 id。「誰有可用的 API Key」整批只算一次。
+     */
+    public List<Map<String, Object>> details(List<String> ids) {
+        Set<String> unique = new LinkedHashSet<>(ids);
+        if (unique.isEmpty()) throw new AdminException(400, "INVALID_REQUEST", "缺少 ids（客戶 id，以逗號分隔）。");
+        if (unique.size() > MAX_BATCH) throw new AdminException(400, "INVALID_REQUEST", "一次最多 " + MAX_BATCH + " 家。");
+        Instant now = clock.instant();
+        Map<String, Boolean> usable = store.institutionsWithUsableKey(now);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (String id : unique) {
+            InstitutionRow r = store.find(id);
+            if (r != null) out.add(detailOf(r, usable, now));
+        }
+        return out;
+    }
+
+    /**
+     * 新增客戶：登記憑證與 IP 白名單、向 HSM 產生簽名私鑰、產生一次性啟用碼。客戶自行以啟用碼換取 API Key。
+     * 先檢查再向 HSM 要金鑰（統一編號或憑證指紋已被用就不要白白產生一把），最後一個交易寫入全部；啟用碼明文只在這次回應。
+     */
+    public Map<String, Object> create(Principal p, NewInstitution in) {
+        Profile profile = validProfile(in.profile());
+        Cert cert = validCert(in.clientCert());
+        List<String> cidrs = validAllowlist(in.ipAllowlist());
+        keyAllocation.lock();
+        try {
+            return createLocked(p, profile, cert, cidrs);
+        } finally {
+            keyAllocation.unlock();
+        }
+    }
+
+    private Map<String, Object> createLocked(Principal p, Profile profile, Cert cert, List<String> cidrs) {
+        // 拿到鎖之後才查：同時送出的兩筆，後到的那筆在這裡就被擋下，不會先向 HSM 要一把金鑰
+        refuseTaxIdOrCertInUse(profile, cert);
+        String code = store.nextCode();
+        HsmKey key = keyFor(labels.of(code, 1));
+        String activationCode = ActivationCodes.generate();
+        String activationHash = hasher.hash(ActivationCodes.normalize(activationCode));
+        Instant now = clock.instant();
+        String id = Ids.newId("ins");
+        Instant expires = expiresAt(cert.expiresAt());
+        InstitutionRow row = new InstitutionRow(id, code, profile.name(), profile.taxId(), profile.contactName(), profile.contactEmail(), blank(profile.contactPhone()),
+            blank(profile.note()), "active", null, null, null, cert.fingerprint(), blank(cert.subject()), expires, now, 2, cidrs.isEmpty() ? null : now, now, now);
+        String actId = Ids.newId("act");
+
+        try {
+            tx.executeWithoutResult(s -> {
+                store.insertInstitution(row);
+                if (!cidrs.isEmpty()) store.replaceAllowlist(id, cidrs, now);
+                store.insertAddress(Ids.newId("adr"), id, 1, key.label(), key.address(), key.publicKey(), now);
+                store.insertActivation(actId, id, activationHash, ActivationCodes.hint(activationCode), p.username(), now);
+                log(p, AdminAction.CUSTOMER_CREATE, "統一編號 " + profile.taxId() + "，聯絡人 " + profile.contactName(), row);
+                log(p, AdminAction.CLIENT_CERT_REGISTER, "指紋 " + shortFingerprint(cert.fingerprint()) + "…，到期 " + cert.expiresAt(), row);
+                log(p, AdminAction.ADDRESS_ADD, key.address() + "（HSM 金鑰代號 " + key.label() + "）", row);
+                log(p, AdminAction.IP_ALLOWLIST_UPDATE, cidrs.isEmpty() ? "未設定（不檢查來源 IP）" : String.join("、", cidrs), row);
+                log(p, AdminAction.ACTIVATION_CODE_ISSUE, ActivationCodes.hint(activationCode) + "，" + ActivationCodes.TTL.toHours() + " 小時內有效", row);
+                mail.generate(MailType.INSTITUTION_CREATED, id, Map.of());
+            });
+        } catch (DuplicateKeyException e) {
+            refuseTaxIdOrCertInUse(profile, cert);
+            throw concurrent("客戶編號剛好被另一個操作使用，請重新送出。");
+        }
+        Map<String, Object> out = detailOf(require(id));
+        out.put("signingAddress", addressBody(store.addresses(id).get(0)));
+        out.put("activationCode", activationCode);
+        out.put("activationExpiresAt", now.plus(ActivationCodes.TTL).toString());
+        return out;
+    }
+
+    /** 新增客戶時，統一編號或憑證指紋已有另一家客戶在用就拒絕。 */
+    private void refuseTaxIdOrCertInUse(Profile profile, Cert cert) {
+        if (store.taxIdInUse(profile.taxId(), null)) throw taxIdInUse();
+        if (store.certFingerprintInUse(cert.fingerprint(), null)) throw certInUse();
+    }
+
+    public Map<String, Object> update(Principal p, String id, Profile in) {
+        Profile profile = validProfile(in);
+        Instant now = clock.instant();
+        try {
+            locked(() -> tx.executeWithoutResult(s -> {
+                lock.lock(id);
+                InstitutionRow before = require(id);
+                if (store.taxIdInUse(profile.taxId(), id)) throw taxIdInUse();
+                List<String> changed = new ArrayList<>();
+                diff(changed, "公司名稱", before.name(), profile.name());
+                diff(changed, "統一編號", before.taxId(), profile.taxId());
+                diff(changed, "聯絡人", before.contactName(), profile.contactName());
+                diff(changed, "聯絡 Email", before.contactEmail(), profile.contactEmail());
+                diff(changed, "聯絡電話", before.contactPhone(), blank(profile.contactPhone()));
+                diff(changed, "備註", before.note(), blank(profile.note()));
+                store.updateProfile(id, profile.name(), profile.taxId(), profile.contactName(), profile.contactEmail(), blank(profile.contactPhone()), blank(profile.note()), now);
+                log(p, AdminAction.CUSTOMER_UPDATE, changed.isEmpty() ? "未變更欄位" : String.join("；", changed), before);
+            }));
+        } catch (DuplicateKeyException e) {
+            if (store.taxIdInUse(profile.taxId(), id)) throw taxIdInUse();
+            throw e;
+        }
+        return detailOf(require(id));
+    }
+
+    public Map<String, Object> replaceCert(Principal p, String id, String password, Cert in) {
+        InstitutionRow before = require(id);
+        Cert cert = validCert(in);
+        gate.requirePassword(p, password, AdminAction.CLIENT_CERT_REPLACE, id, before.name());
+        Instant now = clock.instant();
+        try {
+            locked(() -> tx.executeWithoutResult(s -> {
+                lock.lock(id);
+                InstitutionRow cur = require(id);
+                if (store.certFingerprintInUse(cert.fingerprint(), id)) throw certInUse();
+                store.updateCert(id, cert.fingerprint(), blank(cert.subject()), expiresAt(cert.expiresAt()), now);
+                log(p, AdminAction.CLIENT_CERT_REPLACE, shortFingerprint(cur.certFingerprint()) + "… → " + shortFingerprint(cert.fingerprint()) + "…，到期 " + cert.expiresAt(), cur);
+                mail.generate(MailType.CERT_CHANGED, id, Map.of("憑證指紋", MailService.formatFingerprint(cert.fingerprint()), "到期日", cert.expiresAt(), "時間", MailService.taipeiTime(now)));
+            }));
+        } catch (DuplicateKeyException e) {
+            throw certInUse();
+        }
+        return detailOf(require(id));
+    }
+
+    /**
+     * 變更簽名地址：請 HSM 產生一把新私鑰，舊地址保留為歷史、不能再簽。要確認資產已搬遷。
+     * 金鑰代號是客戶編號加序號：HSM 成功、資料庫失敗時，重試會重用同一把，不會多出無主的私鑰。
+     * 簽核鎖設定（要求、門檻、未移除的位址）在同一個交易複製到新地址，寫進同一筆操作紀錄；舊地址的設定保留供查詢。
+     */
+    public Map<String, Object> changeAddress(Principal p, String id, String password, String reason, Boolean assetsMigrated) {
+        if (!Boolean.TRUE.equals(assetsMigrated)) throw new AdminException(400, "ASSETS_NOT_CONFIRMED", "請先與客戶確認資產已搬遷到新地址，並勾選確認。");
+        String why = trimmedLimited(reason, 200, "原因");
+        InstitutionRow before = require(id);
+        gate.requirePassword(p, password, AdminAction.ADDRESS_CHANGE, id, before.name());
+        keyAllocation.lock();
+        try {
+            return changeAddressLocked(p, id, why);
+        } finally {
+            keyAllocation.unlock();
+        }
+    }
+
+    private Map<String, Object> changeAddressLocked(Principal p, String id, String why) {
+        InstitutionRow before = require(id);
+        int seq = before.addressSeqNext();
+        HsmKey key = keyFor(labels.of(before.code(), seq));
+        Instant now = clock.instant();
+        Map<String, Object>[] result = new Map[1];
+        locked(() -> tx.executeWithoutResult(s -> {
+            lock.lock(id);
+            InstitutionRow cur = require(id);
+            if (cur.addressSeqNext() != seq) throw concurrent("地址剛好被另一個操作變更，請重新整理後再試。");
+            AddressRow previous = store.addresses(id).stream().filter(a -> a.retiredAt() == null).findFirst().orElse(null);
+            if (previous == null || !store.retireActiveAddress(id, now)) throw new AdminException(409, "INVALID_STATE", "找不到目前的簽名地址。");
+            String newId = Ids.newId("adr");
+            store.insertAddress(newId, id, seq, key.label(), key.address(), key.publicKey(), now);
+            store.setAddressSeqNext(id, seq + 1, now);
+            String lockCopied = copySignLock(p, previous.address(), key.address(), now);
+            log(p, AdminAction.ADDRESS_CHANGE, previous.address() + " → " + key.address() + "（HSM 金鑰代號 " + key.label() + "）；原因：" + (why == null ? "未填寫" : why) + lockCopied, cur);
+            mail.generate(MailType.ADDRESS_CHANGED, id, Map.of("舊地址", previous.address(), "新地址", key.address(), "時間", MailService.taipeiTime(now)));
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("previous", addressBody(previous));
+            m.put("next", addressBody(new AddressRow(newId, seq, key.label(), key.address(), key.publicKey(), now, null)));
+            result[0] = m;
+        }));
+        Map<String, Object> out = detailOf(require(id));
+        out.put("addressChange", result[0]);
+        return out;
+    }
+
+    /**
+     * 把舊地址的簽核鎖設定複製到新地址（要在交易內、客戶列已鎖定時呼叫）。新地址的簽核鎖位址沿用原本的登記時間與持有證明，
+     * 設定的更新時間與更新人是這次變更。沒有任何簽核鎖位址時不複製（新地址就是預設的不要求）。回傳寫進操作紀錄的說明。
+     */
+    private String copySignLock(Principal p, String from, String to, Instant now) {
+        SignLockStore.Lock lock = signLocks.lock(from);
+        if (lock.keys().isEmpty()) return "";
+        signLocks.savePolicy(to, lock.policy().required(), lock.policy().threshold(), now, p.username());
+        for (SignLockStore.Key k : lock.keys()) {
+            signLocks.insertKey(new SignLockStore.Key(Ids.newId("slk"), to, k.lockAddress(), k.note(), k.proofMessage(), k.proofSignature(), k.boundAt()));
+        }
+        return "；簽核鎖設定（" + (lock.policy().required() ? "要求，門檻 " + lock.policy().threshold() : "不要求") + "、" + lock.keys().size() + " 個位址）複製到新地址";
+    }
+
+    /** 重新產生啟用碼：舊的 API Key 全部撤銷、未用的啟用碼作廢，客戶回到待啟用；新啟用碼只在這次回應出現。 */
+    public Map<String, Object> regenerateActivation(Principal p, String id, String password) {
+        InstitutionRow before = require(id);
+        gate.requirePassword(p, password, AdminAction.ACTIVATION_CODE_ISSUE, id, before.name());
+        String code = ActivationCodes.generate();
+        String hash = hasher.hash(ActivationCodes.normalize(code));
+        Instant now = clock.instant();
+        locked(() -> tx.executeWithoutResult(s -> {
+            lock.lock(id);
+            reissue(p, require(id), code, hash, now, "重新產生啟用碼");
+        }));
+        Map<String, Object> out = detailOf(require(id));
+        out.put("activationCode", code);
+        out.put("activationExpiresAt", now.plus(ActivationCodes.TTL).toString());
+        return out;
+    }
+
+    public Map<String, Object> updateAllowlist(Principal p, String id, String password, List<String> ips) {
+        InstitutionRow before = require(id);
+        // 沒帶 ips 多半是呼叫端寫錯，不能當成「清空」而默默關掉來源 IP 檢查；要關掉請明確送空陣列
+        if (ips == null) throw new AdminException(400, "INVALID_REQUEST", "缺少 ips；要關閉來源 IP 檢查請送空陣列。");
+        List<String> cidrs = validAllowlist(ips);
+        gate.requirePassword(p, password, AdminAction.IP_ALLOWLIST_UPDATE, id, before.name());
+        Instant now = clock.instant();
+        locked(() -> tx.executeWithoutResult(s -> {
+            lock.lock(id);
+            InstitutionRow cur = require(id);
+            store.replaceAllowlist(id, cidrs, now);
+            log(p, AdminAction.IP_ALLOWLIST_UPDATE, cidrs.isEmpty() ? "清空（不限制來源 IP）" : String.join("、", cidrs), cur);
+        }));
+        return detailOf(require(id));
+    }
+
+    public Map<String, Object> revokeKey(Principal p, String id, String keyId, String password) {
+        InstitutionRow before = require(id);
+        gate.requirePassword(p, password, AdminAction.API_KEY_REVOKE, id, before.name());
+        Instant now = clock.instant();
+        locked(() -> tx.executeWithoutResult(s -> {
+            lock.lock(id);
+            InstitutionRow cur = require(id);
+            KeyRow key = store.keys(id).stream().filter(k -> k.id().equals(keyId)).findFirst().orElseThrow(() -> new AdminException(404, "KEY_NOT_FOUND", "API Key 不存在或不屬於這家客戶。"));
+            if (!store.revokeKey(id, keyId, now)) throw new AdminException(409, "KEY_ALREADY_REVOKED", "API Key 已是撤銷狀態。");
+            log(p, AdminAction.API_KEY_REVOKE, "撤銷 " + key.hint(), cur);
+            mail.generate(MailType.KEY_REVOKED, id, Map.of("操作", "撤銷 API Key", "API Key", key.hint(), "時間", MailService.taipeiTime(now)));
+        }));
+        return detailOf(require(id));
+    }
+
+    public Map<String, Object> suspend(Principal p, String id, String password, String reason) {
+        InstitutionRow before = require(id);
+        String why = trimmedLimited(reason, 200, "原因");
+        gate.requirePassword(p, password, AdminAction.CUSTOMER_SUSPEND, id, before.name());
+        Instant now = clock.instant();
+        locked(() -> tx.executeWithoutResult(s -> {
+            lock.lock(id);
+            InstitutionRow cur = require(id);
+            if (!cur.status().equals("active")) throw new AdminException(409, "INVALID_STATE", "客戶已經是停用或凍結狀態。");
+            store.suspend(id, why, now);
+            log(p, AdminAction.CUSTOMER_SUSPEND, why == null ? "未填寫原因" : "原因：" + why, cur);
+            mail.generate(MailType.INSTITUTION_STATUS, id, Map.of("狀態", "停用", "時間", MailService.taipeiTime(now), "原因", why == null ? "未填寫" : why));
+        }));
+        return detailOf(require(id));
+    }
+
+    /**
+     * 恢復客戶。客戶自助凍結的預設一併撤銷全部 API Key 並重發啟用碼（reissue 可取消）；
+     * 管理員停用的預設不撤銷，原本的 API Key 繼續可用。
+     */
+    public Map<String, Object> resume(Principal p, String id, String password, Boolean reissueOption) {
+        InstitutionRow before = require(id);
+        gate.requirePassword(p, password, AdminAction.CUSTOMER_RESUME, id, before.name());
+        boolean mayReissue = reissueOption == null || reissueOption;
+        String code = mayReissue ? ActivationCodes.generate() : null;
+        String hash = code == null ? null : hasher.hash(ActivationCodes.normalize(code));
+        Instant now = clock.instant();
+        boolean[] reissued = {false};
+        locked(() -> tx.executeWithoutResult(s -> {
+            lock.lock(id);
+            InstitutionRow cur = require(id);
+            if (!cur.status().equals("suspended")) throw new AdminException(409, "INVALID_STATE", "客戶目前不是停用或凍結狀態。");
+            boolean selfSuspended = "institution".equals(cur.suspendedBy());
+            boolean reissue = reissueOption != null ? reissueOption : selfSuspended;
+            store.clearSuspension(id, now);
+            String base = selfSuspended ? "客戶自助凍結後，核身完成恢復 API 服務" : "恢復 API 服務";
+            log(p, AdminAction.CUSTOMER_RESUME, reissue ? base + "；一併撤銷全部 API Key 並重發啟用碼" : base, cur);
+            mail.generate(MailType.INSTITUTION_STATUS, id, Map.of("狀態", "恢復", "時間", MailService.taipeiTime(now), "原因", selfSuspended ? "客戶自助凍結後，已完成核身" : "管理員恢復服務"));
+            if (reissue) {
+                reissue(p, cur, code, hash, now, "恢復時重新產生啟用碼");
+                reissued[0] = true;
+            }
+        }));
+        Map<String, Object> out = detailOf(require(id));
+        if (reissued[0]) {
+            out.put("activationCode", code);
+            out.put("activationExpiresAt", now.plus(ActivationCodes.TTL).toString());
+        }
+        return out;
+    }
+
+    /** 撤銷全部 API Key、作廢未使用的啟用碼、另發一組新碼。要在交易內、客戶列已鎖定時呼叫。 */
+    private void reissue(Principal p, InstitutionRow inst, String code, String hash, Instant now, String why) {
+        List<String> revoked = store.revokeAllKeys(inst.id(), now);
+        store.supersedePendingActivations(inst.id());
+        store.insertActivation(Ids.newId("act"), inst.id(), hash, ActivationCodes.hint(code), p.username(), now);
+        log(p, AdminAction.ACTIVATION_CODE_ISSUE, ActivationCodes.hint(code) + "，" + ActivationCodes.TTL.toHours() + " 小時內有效" + (revoked.isEmpty() ? "" : "；撤銷 " + String.join("、", revoked)), inst);
+        mail.generate(MailType.KEY_REVOKED, inst.id(), Map.of("操作", "重新產生啟用碼", "API Key", revoked.isEmpty() ? "（無）" : String.join("、", revoked), "時間", MailService.taipeiTime(now)));
+    }
+
+    /** 這個代號的金鑰已經在 HSM 裡（上一次沒寫進資料庫留下的）就重用，沒有才產生。 */
+    private HsmKey keyFor(String label) {
+        if (hsm == null) throw hsmUnavailable();
+        try {
+            try {
+                HsmKey existing = hsm.getKey(label);
+                // 這個代號的金鑰已經登記在別的地址（例如資料庫還原後編號重來）：不能把別人的金鑰綁給新客戶
+                if (store.addressRegistered(existing.address())) {
+                    throw new AdminException(409, "HSM_KEY_ALREADY_REGISTERED", "HSM 裡代號 " + label + " 的金鑰已經登記在別的簽名地址，請洽維運人員處理，不要重試。");
+                }
+                return existing;
+            } catch (HsmKeyNotFoundException e) {
+                return hsm.generateKey(label);
+            }
+        } catch (HsmUnavailableException e) {
+            throw hsmUnavailable();
+        } catch (IllegalStateException e) {
+            throw concurrent("HSM 裡剛好有同代號的金鑰正在建立，請稍後重試。");   // 同代號重複產生
+        }
+    }
+
+    private static AdminException concurrent(String message) {
+        return new AdminException(503, "CONCURRENT_OPERATION", message).retryAfter(5);
+    }
+
+    private static AdminException hsmUnavailable() {
+        return new AdminException(503, "HSM_UNAVAILABLE", "HSM 暫時無法使用，客戶尚未建立或地址尚未變更，請稍後重試。");
+    }
+
+    private static AdminException taxIdInUse() {
+        return new AdminException(409, "TAX_ID_IN_USE", "此統一編號已有客戶。");
+    }
+
+    private static AdminException certInUse() {
+        return new AdminException(409, "CERT_FINGERPRINT_IN_USE", "這張憑證指紋已登記在另一家客戶。");
+    }
+
+    private InstitutionRow require(String id) {
+        InstitutionRow r = store.find(id);
+        if (r == null) throw new AdminException(404, "INSTITUTION_NOT_FOUND", "客戶不存在。");
+        return r;
+    }
+
+    private void log(Principal p, AdminAction action, String detail, InstitutionRow target) {
+        adminStore.insertAdminLog(p.username(), p.displayName(), action, target.id(), target.name(), detail, p.ip(), "ok");
+    }
+
+    private void locked(Runnable action) {
+        try {
+            action.run();
+        } catch (RowLockTimeoutException e) {
+            throw new AdminException(503, "CONCURRENT_OPERATION", "這家客戶的另一個操作正在處理，請稍後重試。").retryAfter(5);
+        }
+    }
+
+    private static void diff(List<String> changed, String label, String before, String after) {
+        String b = before == null ? "" : before, a = after == null ? "" : after;
+        if (!b.equals(a)) changed.add(label + "：" + (b.isEmpty() ? "—" : b) + " → " + (a.isEmpty() ? "—" : a));
+    }
+
+    private static String blank(String s) {
+        return s == null || s.isBlank() ? null : s.strip();
+    }
+
+    private static String trimmedLimited(String s, int max, String field) {
+        String v = blank(s);
+        if (v != null && v.length() > max) throw tooLong(field, max);
+        return v;
+    }
+
+    /** 欄位名稱以英文結尾（聯絡 Email）時與後面的中文隔一個空白，其他直接接上，與其他訊息的寫法相同。 */
+    private static AdminException tooLong(String field, int max) {
+        String gap = field.charAt(field.length() - 1) < 128 ? " " : "";
+        return new AdminException(400, "INVALID_REQUEST", field + gap + "長度不可超過 " + max + "。");
+    }
+
+    static Profile validProfile(Profile in) {
+        if (in == null) throw new AdminException(400, "INVALID_REQUEST", "缺少客戶資料。");
+        String name = required(in.name(), 200, "公司名稱");
+        String tax = required(in.taxId(), 8, "統一編號");
+        if (!isValidTaxId(tax)) throw new AdminException(400, "INVALID_REQUEST", "統一編號需為 8 碼數字且通過檢核。");
+        String contact = required(in.contactName(), 100, "聯絡人");
+        String email = required(in.contactEmail(), 254, "聯絡 Email");
+        if (!EMAIL.matcher(email).matches() || !email.chars().allMatch(c -> c < 128)) throw new AdminException(400, "INVALID_REQUEST", "聯絡 Email 格式不正確。");
+        String phone = blank(in.contactPhone());
+        if (phone != null && !PHONE.matcher(phone).matches()) throw new AdminException(400, "INVALID_REQUEST", "聯絡電話只收半形數字、加號、減號、括號、空白與 #，長度 7 到 30，至少 7 個數字。");
+        return new Profile(name, tax, contact, email, phone, trimmedLimited(in.note(), 1000, "備註"));
+    }
+
+    private static String required(String v, int max, String field) {
+        String s = blank(v);
+        if (s == null) throw new AdminException(400, "INVALID_REQUEST", "缺少" + field + "。");
+        if (s.length() > max) throw tooLong(field, max);
+        return s;
+    }
+
+    /** 統一編號檢核（財政部 2023 年起之規則：加權和除以 5 餘 0；第 7 碼為 7 時放寬）。與前端相同。 */
+    static boolean isValidTaxId(String id) {
+        if (!id.matches("\\d{8}")) return false;
+        int[] weights = {1, 2, 1, 2, 1, 2, 4, 1};
+        int sum = 0;
+        for (int i = 0; i < 8; i++) {
+            int p = (id.charAt(i) - '0') * weights[i];
+            sum += p / 10 + p % 10;
+        }
+        if (sum % 5 == 0) return true;
+        return id.charAt(6) == '7' && (sum + 1) % 5 == 0;
+    }
+
+    Cert validCert(Cert in) {
+        if (in == null) throw new AdminException(400, "INVALID_REQUEST", "缺少客戶端憑證。");
+        String fp = in.fingerprint() == null ? "" : in.fingerprint().replaceAll("[:\\s]", "").toUpperCase();
+        if (!fp.matches("[0-9A-F]{64}")) throw new AdminException(400, "INVALID_REQUEST", "憑證指紋需為 64 碼十六進位的 SHA-256。");
+        LocalDate day = parseDay(in.expiresAt());
+        if (day.isBefore(LocalDate.ofInstant(clock.instant(), TAIPEI))) throw new AdminException(400, "INVALID_REQUEST", "憑證到期日不可早於今天。");
+        return new Cert(fp, day.toString(), trimmedLimited(in.subject(), 500, "憑證主體"));
+    }
+
+    private static LocalDate parseDay(String v) {
+        LocalDate day;
+        try {
+            day = LocalDate.parse(v == null ? "" : v.strip());
+        } catch (DateTimeParseException e) {
+            throw new AdminException(400, "INVALID_REQUEST", "憑證到期日需為 YYYY-MM-DD。");
+        }
+        // LocalDate 收「+10000-01-01」這種五位數以上的年份：SQL Server 的 datetimeoffset 存不下、算到期時刻也可能溢位，都會變成 500
+        if (day.getYear() > 9999) throw new AdminException(400, "INVALID_REQUEST", "憑證到期日需為 YYYY-MM-DD。");
+        return day;
+    }
+
+    /** 憑證到期日當天的最後一刻（台北時間）。 */
+    private static Instant expiresAt(String day) {
+        return LocalDate.parse(day).plusDays(1).atStartOfDay(TAIPEI).toInstant().minusMillis(1);
+    }
+
+    /** IPv4 單一位址或 CIDR，最多 20 筆；重複的去掉。空白的項目回 400：只有空白時會變成清空、關掉來源 IP 檢查，多半是呼叫端寫錯。 */
+    static List<String> validAllowlist(List<String> in) {
+        Set<String> out = new LinkedHashSet<>();
+        if (in != null) {
+            for (String raw : in) {
+                String v = raw == null ? "" : raw.strip();
+                if (v.isEmpty()) throw new AdminException(400, "INVALID_REQUEST", "來源 IP 不能是空白；要關閉來源 IP 檢查請送空陣列。");
+                if (!IPV4.matcher(v).matches()) throw new AdminException(400, "INVALID_REQUEST", "來源 IP 只收 IPv4 單一位址或 CIDR：" + v);
+                try {
+                    IpRange.parse(v);
+                } catch (IllegalArgumentException e) {
+                    throw new AdminException(400, "INVALID_REQUEST", "不是合法的 IPv4 或 CIDR：" + v);
+                }
+                out.add(v);
+            }
+        }
+        if (out.size() > MAX_ALLOWLIST) throw new AdminException(400, "INVALID_REQUEST", "來源 IP 最多 " + MAX_ALLOWLIST + " 筆。");
+        return new ArrayList<>(out);
+    }
+
+    private Map<String, Object> summary(InstitutionRow r, boolean hasUsableKey) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", r.id());
+        m.put("code", r.code());
+        m.put("name", r.name());
+        m.put("taxId", r.taxId());
+        m.put("contactName", r.contactName());
+        m.put("contactEmail", r.contactEmail());
+        m.put("contactPhone", r.contactPhone());
+        m.put("note", r.note());
+        m.put("displayStatus", displayStatus(r, hasUsableKey));
+        m.put("suspendedAt", r.suspendedAt() == null ? null : r.suspendedAt().toString());
+        m.put("suspendedBy", r.suspendedBy());
+        m.put("suspendReason", r.suspendReason());
+        m.put("certExpiresAt", r.certExpiresAt().toString());
+        m.put("createdAt", r.createdAt().toString());
+        m.put("updatedAt", r.updatedAt().toString());
+        return m;
+    }
+
+    /** 待啟用／啟用中／客戶凍結／已停用。停用分兩種（誰做的）；沒停用的看有沒有可用或寬限中的 API Key。 */
+    static String displayStatus(InstitutionRow r, boolean hasUsableKey) {
+        if (r.status().equals("suspended")) return "institution".equals(r.suspendedBy()) ? "self-suspended" : "suspended";
+        return hasUsableKey ? "active" : "pending";
+    }
+
+    private Map<String, Object> detailOf(InstitutionRow r) {
+        Instant now = clock.instant();
+        return detailOf(r, store.institutionsWithUsableKey(now), now);
+    }
+
+    private Map<String, Object> detailOf(InstitutionRow r, Map<String, Boolean> usable, Instant now) {
+        Map<String, Object> m = summary(r, usable.getOrDefault(r.id(), false));
+        Map<String, Object> cert = new LinkedHashMap<>();
+        cert.put("fingerprint", r.certFingerprint());
+        cert.put("subject", r.certSubject());
+        cert.put("expiresAt", r.certExpiresAt().toString());
+        cert.put("registeredAt", r.certRegisteredAt().toString());
+        m.put("clientCert", cert);
+        m.put("ipAllowlist", store.allowlist(r.id()));
+        m.put("ipAllowlistUpdatedAt", r.ipAllowlistUpdatedAt() == null ? null : r.ipAllowlistUpdatedAt().toString());
+        List<AddressRow> addresses = store.addresses(r.id());
+        m.put("addresses", addresses.stream().map(InstitutionAdminService::addressBody).toList());
+        // 簽核鎖掛在目前的簽名地址上
+        AddressRow active = addresses.stream().filter(a -> a.retiredAt() == null).findFirst().orElse(null);
+        m.put("signLock", signLockBody(active == null ? new SignLockStore.Lock(SignLockStore.Policy.NONE, List.of()) : signLocks.lock(active.address())));
+        m.put("apiKeys", store.keys(r.id()).stream().map(k -> keyBody(k, now)).toList());
+        m.put("activationCodes", store.activationCodes(r.id()).stream().map(a -> activationBody(a, now)).toList());
+        // 近 7 天含今天（台北日界）：6 天前的 00:00 到今天結束，與呼叫紀錄用 from／to 日期篩選的區間完全相同。
+        // 起訖日一併回傳，後台顯示與「查看 API 呼叫紀錄」的預帶篩選都用這兩個值、不自己算。
+        // 上界不能省：呼叫紀錄的時間由資料庫填，資料庫的時鐘比這裡快幾秒時，剛過午夜的那筆屬於明天、不在篩選裡。
+        LocalDate to = LocalDate.ofInstant(now, TAIPEI);
+        LocalDate from = to.minusDays(6);
+        RecentCalls recent = store.recentCalls(r.id(),
+            from.atStartOfDay(TAIPEI).toInstant(), to.plusDays(1).atStartOfDay(TAIPEI).toInstant());
+        Map<String, Object> calls = new LinkedHashMap<>();
+        calls.put("total", recent.total());
+        calls.put("failed", recent.failed());
+        calls.put("lastAt", recent.lastAt() == null ? null : recent.lastAt().toString());
+        calls.put("from", from.toString());
+        calls.put("to", to.toString());
+        m.put("recentCalls", calls);
+        return m;
+    }
+
+    /** 沒有設定過時為 {required: false, threshold: 1, keys: [], updatedAt: null}；keys 只列未移除的，依登記時間排序。 */
+    static Map<String, Object> signLockBody(SignLockStore.Lock lock) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("required", lock.policy().required());
+        m.put("threshold", lock.policy().threshold());
+        m.put("keys", lock.keys().stream().map(k -> {
+            Map<String, Object> key = new LinkedHashMap<>();
+            key.put("id", k.id());
+            key.put("lockAddress", k.lockAddress());
+            key.put("note", k.note());
+            key.put("boundAt", k.boundAt().toString());
+            return key;
+        }).toList());
+        m.put("updatedAt", lock.policy().updatedAt() == null ? null : lock.policy().updatedAt().toString());
+        return m;
+    }
+
+    private static Map<String, Object> addressBody(AddressRow a) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", a.id());
+        m.put("address", a.address());
+        m.put("publicKey", a.publicKey());
+        m.put("hsmKeyLabel", a.hsmKeyLabel());
+        m.put("status", a.retiredAt() == null ? "active" : "retired");
+        m.put("createdAt", a.createdAt().toString());
+        m.put("retiredAt", a.retiredAt() == null ? null : a.retiredAt().toString());
+        return m;
+    }
+
+    /** 寬限期已過的 Key 顯示為已撤銷（到期自動失效），與客戶 API 一致。 */
+    private static Map<String, Object> keyBody(KeyRow k, Instant now) {
+        boolean expired = ApiKeyGrace.ended(k.status(), k.graceUntil(), now);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", k.id());
+        m.put("hint", k.hint());
+        m.put("status", expired ? "revoked" : k.status());
+        m.put("createdBy", k.createdBy());
+        m.put("createdAt", k.createdAt().toString());
+        m.put("graceUntil", expired || k.graceUntil() == null ? null : k.graceUntil().toString());
+        m.put("revokedAt", expired ? k.graceUntil().toString() : k.revokedAt() == null ? null : k.revokedAt().toString());
+        m.put("revokedBy", expired ? "system" : k.revokedBy());
+        m.put("lastUsedAt", k.lastUsedAt() == null ? null : k.lastUsedAt().toString());
+        return m;
+    }
+
+    private static Map<String, Object> activationBody(ActivationRow a, Instant now) {
+        Instant expires = a.createdAt().plus(ActivationCodes.TTL);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", a.id());
+        m.put("hint", a.hint());
+        m.put("status", a.status().equals("pending") && expires.isBefore(now) ? "expired" : a.status());
+        m.put("createdBy", a.createdBy());
+        m.put("createdAt", a.createdAt().toString());
+        m.put("expiresAt", expires.toString());
+        m.put("activatedAt", a.activatedAt() == null ? null : a.activatedAt().toString());
+        return m;
+    }
+
+    private static String shortFingerprint(String hex) {
+        return hex.substring(0, 16);
+    }
+}

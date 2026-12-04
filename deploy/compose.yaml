@@ -1,0 +1,249 @@
+# BSOS Key Manager 的部署：docker compose up -d 就照順序起來（資料庫 → migration → 後端與排程 → 閘道）。
+# 映像檔預設用本機建好的（疊 compose.build.yaml 從原始碼建）；要從映像檔倉庫拉就設 HSM_IMAGE_PREFIX。
+#
+# 主機上的固定位置（本機測試用 deploy/local/ 產生的資料夾代替，見 README）：
+#   ${HSM_CONFIG}/tls/      閘道的伺服器憑證、client-ca.pem、client-ca.crl
+#   ${HSM_CONFIG}/gateway/  後台的來源 IP 名單 admin-allow.conf（nginx 的 allow／deny；掛資料夾，換檔後 docker compose exec gateway nginx -s reload 就生效，不必重建容器）
+#   ${HSM_SECRETS_DIR}   一個祕密一個檔，以 secrets 只掛給需要的容器（容器裡是 /run/secrets/<名稱>）；
+#                        預設 /opt/hsm/config/secrets（硬碟），開機會自動取回祕密的主機設成 /run/hsm/secrets（記憶體）
+#   ${HSM_DATA}/         資料磁碟：資料庫、每日系統檢查的結果、呼叫紀錄的備份
+name: hsm-signing
+
+x-hardened: &hardened
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  restart: unless-stopped
+  logging:
+    driver: ${HSM_LOG_DRIVER:-journald}
+
+# 排程容器：呼叫紀錄的分割維護與每日系統檢查，各自每天跑一次；不拿容器執行環境的 socket
+x-ops: &ops
+  <<: *hardened
+  image: ${HSM_IMAGE_PREFIX:-localhost/hsm-signing}/ops:${HSM_VERSION:?設定映像檔標籤（版本或 git commit）}
+  tmpfs:
+    - /tmp
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+
+services:
+  gateway:
+    <<: *hardened
+    image: docker.io/nginx/nginx-unprivileged:1.30.7-alpine@sha256:0c53a1f2890c3526bfd201440f0fd3970e5b78f80630f58284aad0d34b5ec7bd
+    ports:
+      # 只聽 IPv4：Docker 轉 IPv6 連線時會把來源改成內部閘道的位址，限速、客戶 IP 白名單與日誌的來源 IP 都會錯
+      - "0.0.0.0:${HSM_API_PORT:-443}:8443"
+      # 後台埠可只綁特定位址（HSM_ADMIN_BIND）：Docker 對外的埠不經過主機的 firewalld／ufw
+      - "${HSM_ADMIN_BIND:-0.0.0.0}:${HSM_ADMIN_PORT:-8443}:9443"
+    environment:
+      # 只代入 HSM_ 開頭的變數，nginx 自己的 $host 等不受影響
+      NGINX_ENVSUBST_FILTER: "^HSM_"
+      # 後台 Host 白名單（用 IP 連時）：主機 IP 加後台埠，例如 203.0.113.10:8443
+      HSM_ADMIN_HOST: ${HSM_ADMIN_HOST:?設定主機 IP:後台埠}
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/nginx.conf:ro,z
+      - ./gateway/snippets:/etc/nginx/snippets:ro,z
+      - ./gateway/templates/ip.conf.template:/etc/nginx/templates/ip.conf.template:ro,z
+      - ${HSM_CONFIG:-/opt/hsm/config}/tls:/etc/nginx/tls:ro,z
+      - ${HSM_CONFIG:-/opt/hsm/config}/gateway:/etc/nginx/hsm:ro,z
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d:mode=1777
+    secrets:
+      - gateway_secret.conf
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_started
+    networks:
+      hsm:
+        ipv4_address: 172.30.0.10
+      edge:
+        ipv4_address: 172.30.1.10
+
+  frontend:
+    <<: *hardened
+    image: ${HSM_IMAGE_PREFIX:-localhost/hsm-signing}/frontend:${HSM_VERSION:?設定映像檔標籤（版本或 git commit）}
+    tmpfs:
+      - /tmp
+    # 只放後台的靜態頁面，跟後端、資料庫不同網路：被攻破也連不到後端與資料庫，只能經閘道
+    networks:
+      edge:
+        ipv4_address: 172.30.1.30
+
+  backend:
+    <<: *hardened
+    image: ${HSM_IMAGE_PREFIX:-localhost/hsm-signing}/backend:${HSM_VERSION:?設定映像檔標籤（版本或 git commit）}
+    environment:
+      CUSTODY_DB_URL: jdbc:postgresql://172.30.2.40:5432/custody
+      CUSTODY_APP_USER: custody_app
+      # migration 由 migrate 容器在後端啟動前跑，服務不拿擁有者密碼
+      SPRING_FLYWAY_ENABLED: "false"
+      # nginx 轉整張客戶端憑證，後端算 SHA-256 指紋；只信任閘道容器帶的標頭
+      CUSTODY_GATEWAY_CERTSOURCE: certificate
+      CUSTODY_GATEWAY_TRUSTEDSOURCES: 172.30.0.10/32
+      CUSTODY_HSM_KEYLABELPREFIX: ${HSM_KEY_LABEL_PREFIX:-KM-SIGN}
+    tmpfs:
+      - /tmp
+    # 每日系統檢查（health-check 容器）的結果：後台提示列與「系統檢查異常」信讀它，唯讀
+    volumes:
+      - ${HSM_DATA:-/opt/hsm/data}/health:/opt/hsm/data/health:ro,z
+    secrets:
+      - CUSTODY_APP_PASSWORD
+      - CUSTODY_ADMIN_TOTP_KEY
+      - CUSTODY_ADMIN_INITIAL_PASSWORD
+      - CUSTODY_GATEWAY_SHARED_SECRET
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    # 映像檔裡沒有 curl／wget，用 bash 內建的 TCP 問健康檢查
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/18080 && printf 'GET /actuator/health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 20s
+    networks:
+      hsm:
+        ipv4_address: 172.30.0.20
+      db:
+        ipv4_address: 172.30.2.20
+
+  postgres:
+    image: docker.io/library/postgres:18@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: ${HSM_LOG_DRIVER:-journald}
+    environment:
+      POSTGRES_DB: custody
+      POSTGRES_PASSWORD_FILE: /run/secrets/POSTGRES_PASSWORD
+    # 資料庫稽核：全域記 ddl（停用觸發器、改權限、建函式都算），擁有者與超級使用者的每一句另由 10-roles.sql 設定。
+    # 日誌輸出到 stderr 交給 journald（官方映像檔預設不開 logging_collector）
+    command:
+      - postgres
+      - -c
+      - log_statement=ddl
+      - -c
+      - log_connections=on
+      - -c
+      - "log_line_prefix=%m [%p] user=%u db=%d client=%h app=%a "
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
+    volumes:
+      - ${HSM_DATA:-/opt/hsm/data}/postgres:/var/lib/postgresql:z
+      - ./postgres/10-roles.sql:/docker-entrypoint-initdb.d/10-roles.sql:ro,z
+      - ./postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro,z
+    secrets:
+      - POSTGRES_PASSWORD
+      - CUSTODY_OWNER_PASSWORD
+      - CUSTODY_APP_PASSWORD
+      - CUSTODY_READONLY_PASSWORD
+    # 用 TCP 問：第一次初始化時暫時的資料庫只開 socket，等真正的資料庫起來才算好
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres", "-d", "custody"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    networks:
+      db:
+        ipv4_address: 172.30.2.40
+
+  # 一次性：資料庫好了就跑，成功結束後端才啟動；失敗的話後端、排程、閘道都不會起來
+  migrate:
+    image: ${HSM_IMAGE_PREFIX:-localhost/hsm-signing}/migrate:${HSM_VERSION:?設定映像檔標籤（版本或 git commit）}
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: ${HSM_LOG_DRIVER:-journald}
+    environment:
+      CUSTODY_DB_URL: jdbc:postgresql://172.30.2.40:5432/custody
+      CUSTODY_OWNER_USER: custody_owner
+    secrets:
+      - CUSTODY_OWNER_PASSWORD
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      db:
+        ipv4_address: 172.30.2.30
+
+  # 呼叫紀錄的分割維護：預建到四個月後的分割；超過保存期限的月份先備份成 CSV 再卸下。
+  # 分割是結構變更，要用擁有者帳號；後端執行期不拿這組密碼，所以獨立成一個容器
+  call-log-maintenance:
+    <<: *ops
+    # 跟 migrate 同一個使用者：擁有者密碼的祕密檔只開放給它讀
+    user: "10002:10002"
+    command: ["every", "86400", "call-log-maintenance"]
+    environment:
+      PGHOST: 172.30.2.40
+      HSM_CALL_LOG_RETENTION_MONTHS: ${HSM_CALL_LOG_RETENTION_MONTHS:-60}
+    volumes:
+      - ${HSM_DATA:-/opt/hsm/data}/archive/call_log:/archive:z
+    secrets:
+      - CUSTODY_OWNER_PASSWORD
+    networks:
+      db:
+        ipv4_address: 172.30.2.50
+
+  # 每日系統檢查：憑證與撤銷清單到期、資料磁碟用量、呼叫紀錄的分割；結果寫給後端讀。用唯讀帳號
+  health-check:
+    <<: *ops
+    command: ["every", "86400", "health-check"]
+    environment:
+      PGHOST: 172.30.2.40
+      HSM_API_DOMAIN: ${HSM_API_DOMAIN:-}
+      # 要檢查校時就填校時伺服器，並疊 compose.ntp.yaml 讓這個容器連得出去（db 網路不通外面）
+      HSM_NTP_SERVER: ${HSM_NTP_SERVER:-}
+    volumes:
+      - ${HSM_CONFIG:-/opt/hsm/config}/tls:/opt/hsm/config/tls:ro,z
+      - ${HSM_DATA:-/opt/hsm/data}/health:/opt/hsm/data/health:z
+    secrets:
+      - CUSTODY_READONLY_PASSWORD
+    networks:
+      db:
+        ipv4_address: 172.30.2.60
+
+networks:
+  # 閘道與後端（後端連 HSM 也走這個網路）
+  hsm:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+  # 閘道與後台頁面
+  edge:
+    ipam:
+      config:
+        - subnet: 172.30.1.0/24
+  # 後端、資料庫、migration、排程；閘道不在這裡，被攻破也連不到資料庫。internal：資料庫連不出容器網路
+  db:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.2.0/24
+
+secrets:
+  POSTGRES_PASSWORD:
+    file: ${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}/POSTGRES_PASSWORD
+  CUSTODY_OWNER_PASSWORD:
+    file: ${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}/CUSTODY_OWNER_PASSWORD
+  CUSTODY_APP_PASSWORD:
+    file: ${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}/CUSTODY_APP_PASSWORD
+  CUSTODY_READONLY_PASSWORD:
+    file: ${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}/CUSTODY_READONLY_PASSWORD
+  CUSTODY_ADMIN_TOTP_KEY:
+    file: ${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}/CUSTODY_ADMIN_TOTP_KEY
+  CUSTODY_ADMIN_INITIAL_PASSWORD:
+    file: ${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}/CUSTODY_ADMIN_INITIAL_PASSWORD
+  CUSTODY_GATEWAY_SHARED_SECRET:
+    file: ${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}/CUSTODY_GATEWAY_SHARED_SECRET
+  gateway_secret.conf:
+    file: ${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}/gateway_secret.conf

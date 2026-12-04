@@ -1,0 +1,19 @@
+# 本機用：後端接 SoftHSM2。由 compose.sh 在 HSM_LOCAL_SOFTHSM=1 時疊上；先跑 deploy/local/softhsm.sh。
+# 跟 compose.luna.yaml 同一個做法：只換 PKCS#11 函式庫、slot 與 PIN，後端程式不變。`!reset` 要 Docker Compose 2.24 以上。
+# 後端映像檔由 softhsm.sh 建（普通的後端映像檔上疊 SoftHSM），所以拿掉 compose.build.yaml 給後端的 build，
+# 免得 up --build 用普通的 Dockerfile 建出一個沒有 SoftHSM 的映像檔、標成 backend-softhsm。
+services:
+  backend:
+    image: ${HSM_IMAGE_PREFIX:-localhost/hsm-signing}/backend-softhsm:${HSM_VERSION:?設定映像檔標籤（版本或 git commit）}
+    build: !reset null
+    environment:
+      CUSTODY_HSM_PKCS11_LIBRARY: /usr/lib/softhsm/libsofthsm2.so
+      CUSTODY_HSM_PKCS11_SLOT: ${HSM_SOFTHSM_SLOT:?先跑 deploy/local/softhsm.sh}
+    volumes:
+      - ${HSM_DATA:?}/softhsm:/opt/softhsm/tokens:z
+    secrets:
+      - CUSTODY_HSM_PIN
+
+secrets:
+  CUSTODY_HSM_PIN:
+    file: ${HSM_SECRETS_DIR:?}/CUSTODY_HSM_PIN

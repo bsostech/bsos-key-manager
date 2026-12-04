@@ -1,0 +1,44 @@
+# 網域憑證用 Let's Encrypt 自動申請與續期時，疊在 compose.yaml 與 compose.domain.yaml 上：
+#   docker compose -f compose.yaml -f compose.domain.yaml -f compose.certbot.yaml up -d
+# 先備好：${HSM_CONFIG}/tls/server-domain.crt 與 .key 兩個檔已存在（第一次放一張自簽的）、擁有者是 101；
+# ${HSM_CONFIG}/letsencrypt 與 ${HSM_DATA}/acme 兩個資料夾的擁有者也是 101。指令見 deploy/README.md「用網域連」；參考做法 host/install.sh 會一起做
+services:
+  certbot:
+    image: docker.io/certbot/certbot:v5.1.0@sha256:bb72eb98a32ecc5dcef8eeeb8fb6a2a8c50d4d93e2a2c3542f8cb679840c990c
+    # 跟閘道同一個使用者：寫出來的私鑰只有閘道讀得到
+    user: "101:101"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+    logging:
+      driver: ${HSM_LOG_DRIVER:-journald}
+    entrypoint: ["/bin/sh", "/renew.sh"]
+    # 閘道起來才有人回驗證檔
+    depends_on:
+      gateway:
+        condition: service_started
+    environment:
+      HSM_API_DOMAIN: ${HSM_API_DOMAIN:?設定客戶 API 網域}
+      HSM_ADMIN_DOMAIN: ${HSM_ADMIN_DOMAIN:?設定後台網域}
+      HSM_ACME_EMAIL: ${HSM_ACME_EMAIL:-}
+      # 預設是 Let's Encrypt；內部有 ACME 服務的填它的目錄網址
+      HSM_ACME_SERVER: ${HSM_ACME_SERVER:-}
+      HSM_ACME_EXTRA_ARGS: ${HSM_ACME_EXTRA_ARGS:-}
+      HSM_CERTBOT_INTERVAL: ${HSM_CERTBOT_INTERVAL:-43200}
+    tmpfs:
+      - /tmp
+    volumes:
+      - ./certbot/renew.sh:/renew.sh:ro,z
+      - ${HSM_CONFIG:-/opt/hsm/config}/letsencrypt:/etc/letsencrypt:z
+      - ${HSM_DATA:-/opt/hsm/data}/acme:/var/www/acme:z
+      - ${HSM_CONFIG:-/opt/hsm/config}/tls/server-domain.crt:/tls/server-domain.crt:z
+      - ${HSM_CONFIG:-/opt/hsm/config}/tls/server-domain.key:/tls/server-domain.key:z
+    # 只需要連得出去（Let's Encrypt）；不在閘道、後端、資料庫的任何一個網路
+    networks:
+      - acme
+
+networks:
+  acme:

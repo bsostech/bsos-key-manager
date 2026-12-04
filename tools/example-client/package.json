@@ -1,0 +1,14 @@
+{
+  "name": "example-client",
+  "version": "0.0.1",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "扮演客戶的範例程式：啟用、簽名、在測試鏈廣播",
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "viem": "^2.46.0"
+  }
+}

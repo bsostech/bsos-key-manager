@@ -1,0 +1,41 @@
+# 用網域連（有網域才掛進來，見 compose.domain.yaml）：兩個名字指到同一個 IP，依 SNI／Host 分客戶 API 與後台。
+# 伺服器憑證 server-domain.crt：預設由 Let's Encrypt 發，也可以換成自有 CA 發的。
+
+server {
+    listen 8443 ssl;
+    server_name ${HSM_API_DOMAIN};
+    ssl_certificate /etc/nginx/tls/server-domain.crt;
+    ssl_certificate_key /etc/nginx/tls/server-domain.key;
+
+    # SNI 與 Host 要一致，否則回 421（避免用一個名字交握、用另一個名字進入口）
+    if ($ssl_server_name != $host) {
+        return 421;
+    }
+    include /etc/nginx/snippets/api.conf;
+}
+
+server {
+    listen 8443 ssl;
+    server_name ${HSM_ADMIN_DOMAIN};
+    ssl_certificate /etc/nginx/tls/server-domain.crt;
+    ssl_certificate_key /etc/nginx/tls/server-domain.key;
+
+    # 這裡同時是 Host 白名單：進得來代表 Host 是後台網域，再要求 SNI 一致
+    if ($ssl_server_name != $host) {
+        return 421;
+    }
+    include /etc/nginx/snippets/admin.conf;
+}
+
+# 主機 80：只回 Let's Encrypt 的驗證檔，其他轉 https
+server {
+    listen 8080 default_server;
+    limit_req zone=acme_ip burst=10 nodelay;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/acme;
+    }
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}

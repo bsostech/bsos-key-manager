@@ -1,0 +1,298 @@
+import { useEffect, useMemo, useState } from 'react'
+import { ArrowRight, Key, Prohibit, ShieldWarning } from '@phosphor-icons/react'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { ActivationBadge, Badge, InstitutionStatusBadge, KeyStatusBadge } from '@/components/shared/Badge'
+import { Mono } from '@/components/shared/CopyButton'
+import { EmptyState, Field, FieldGrid, Section } from '@/components/shared/Detail'
+import { certExpiryNotice } from '@/lib/cert'
+import { fmtDateTime, fmtRelative, recentWeekTpe, shortAddress, tpeDayStart } from '@/lib/format'
+import { activationStatus, formatFingerprint, institutionDisplayStatus } from '@/api'
+import { API_MODE, refreshRecentCalls, useStore, type CallsPreset } from '@/api'
+import type { AdminSession, ApiKey, SignLock, SignLockKey } from '@/mock/types'
+import { NO_SIGN_LOCK } from '@/lib/sign-lock'
+import { AddSignLockKeyDialog, RemoveSignLockKeyDialog, SignLockSettingsDialog } from './SignLockDialogs'
+import { ChangeAddressDialog, EditInstitutionDialog, IpAllowlistDialog, RegenerateCodeDialog, ReplaceCertDialog, ResumeDialog, RevokeKeyDialog, SuspendDialog } from './InstitutionDialogs'
+
+export function InstitutionDetailDialog({ institutionId, onClose, session, onViewCalls }: {
+  institutionId: string | null
+  onClose: () => void
+  session: AdminSession
+  onViewCalls: (preset: CallsPreset) => void
+}) {
+  const state = useStore()
+  const institution = state.institutions.find((t) => t.id === institutionId) ?? null
+  const [dialog, setDialog] = useState<'edit' | 'change' | 'cert' | 'regenerate' | 'ip' | 'suspend' | 'resume' | 'lock' | 'lock-add' | null>(null)
+  const [revoking, setRevoking] = useState<ApiKey | null>(null)
+  const [removingLock, setRemovingLock] = useState<SignLockKey | null>(null)
+
+  const currentAddress = useMemo(() => state.addresses.find((a) => a.institutionId === institutionId && a.status === 'active'), [state.addresses, institutionId])
+  const retiredAddresses = useMemo(() => state.addresses.filter((a) => a.institutionId === institutionId && a.status === 'retired').sort((a, b) => (b.retiredAt ?? '').localeCompare(a.retiredAt ?? '')), [state.addresses, institutionId])
+  const keys = useMemo(() => state.apiKeys.filter((k) => k.institutionId === institutionId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)), [state.apiKeys, institutionId])
+  const activation = useMemo(() => state.activationCodes.filter((c) => c.institutionId === institutionId).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0], [state.activationCodes, institutionId])
+  // 近 7 天含今天（台北日界）：統計、顯示的區間與「查看 API 呼叫紀錄」預帶的篩選用同一組起訖日。
+  // prod 的筆數與起訖日都由後端算（開彈窗時重抓，列表載入時的是快照），瀏覽器的時鐘不參與；mock 由 store 的呼叫紀錄現算，
+  // 區間每次 render 重算，彈窗開著跨過午夜也會換成新的一天
+  const mockRange = recentWeekTpe()
+  useEffect(() => {
+    // 重抓失敗就沿用快照，不擋彈窗
+    if (institutionId && API_MODE === 'prod') refreshRecentCalls(institutionId).catch(() => {})
+  }, [institutionId])
+  const recent = useMemo(() => {
+    if (institution?.recentCalls) return institution.recentCalls
+    const since = tpeDayStart(mockRange.from)
+    const list = state.callLogs.filter((l) => l.institutionId === institutionId && l.at >= since)
+    return { total: list.length, failed: list.filter((l) => !l.ok).length, lastAt: list[0]?.at, ...mockRange }
+  }, [institution, state.callLogs, institutionId, mockRange.from, mockRange.to])
+
+  const actStatus = activation ? activationStatus(activation) : null
+  const cert = institution?.clientCert
+  const certNotice = cert ? certExpiryNotice(cert.expiresAt) : null
+
+  return (
+    <Dialog open={!!institution} onOpenChange={(o) => { if (!o) onClose() }}>
+      <DialogContent className="flex max-h-[calc(100dvh-4rem)] flex-col gap-0 p-0 sm:max-w-4xl">
+        <DialogHeader className="border-b px-6 py-5">
+          <DialogTitle>客戶資料</DialogTitle>
+          <DialogDescription className="sr-only">檢視與操作客戶</DialogDescription>
+        </DialogHeader>
+        {institution && (
+          <>
+            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-6">
+              <Section title="基本資料" actions={<Button size="sm" variant="outline" onClick={() => setDialog('edit')}>編輯</Button>}>
+                <FieldGrid cols={3}>
+                  <Field label="客戶編號">{institution.code}</Field>
+                  <Field label="狀態">
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center gap-2">
+                        <InstitutionStatusBadge status={institutionDisplayStatus(institution, state.apiKeys)} />
+                        {institution.status === 'suspended' && <span className="text-xs whitespace-nowrap text-[color:var(--text-muted)]">{fmtDateTime(institution.suspendedAt)}</span>}
+                      </div>
+                      {institution.status === 'suspended' && institution.suspendedBy === 'institution' && <span className="text-xs text-[color:var(--text-muted)]">客戶透過 API 自助凍結</span>}
+                    </div>
+                  </Field>
+                  <Field label="建立時間">{fmtDateTime(institution.createdAt)}</Field>
+                  <Field label="公司名稱" className="col-span-2">{institution.name}</Field>
+                  <Field label="統一編號">{institution.taxId}</Field>
+                  <Field label="聯絡人">{institution.contactName}</Field>
+                  <Field label="聯絡電話">{institution.contactPhone || '—'}</Field>
+                  <Field label="聯絡 Email">{institution.contactEmail}</Field>
+                  {institution.note && <Field label="備註" span>{institution.note}</Field>}
+                  {institution.status === 'suspended' && <Field label="停用原因" span>{institution.suspendReason || '—'}</Field>}
+                </FieldGrid>
+              </Section>
+
+              <Section title="客戶端憑證（mTLS）" actions={<Button size="sm" variant="outline" onClick={() => setDialog('cert')}>更換憑證</Button>}>
+                {cert ? (
+                  <FieldGrid cols={3}>
+                    <Field label="SHA-256 指紋" className="col-span-2"><Mono value={formatFingerprint(cert.fingerprint)} short={`${formatFingerprint(cert.fingerprint).slice(0, 47)}…`} /></Field>
+                    <Field label="到期日">
+                      <span className="inline-flex items-center gap-2">
+                        {cert.expiresAt}
+                        {certNotice && <Badge tone={certNotice.tone}>{certNotice.label}</Badge>}
+                      </span>
+                    </Field>
+                    {cert.subject && <Field label="憑證主體" className="col-span-2"><code className="font-mono text-[12px] break-all">{cert.subject}</code></Field>}
+                    <Field label="登記時間">{fmtDateTime(cert.registeredAt)}</Field>
+                  </FieldGrid>
+                ) : (
+                  <div className="flex items-start gap-2 rounded-md bg-[var(--danger-bg)] px-3 py-2.5 text-[13px] text-[color:var(--danger-text)]">
+                    <ShieldWarning size={18} weight="fill" className="mt-0.5 shrink-0" />
+                    <span>尚未登記客戶端憑證，這家客戶的所有 API 連線都會被拒絕。</span>
+                  </div>
+                )}
+              </Section>
+
+              <Section title="簽名地址" actions={<Button size="sm" variant="outline" onClick={() => setDialog('change')}>變更地址</Button>}>
+                {currentAddress ? (
+                  <div className="flex flex-col gap-3">
+                    <FieldGrid cols={3}>
+                      <Field label="區塊鏈地址" className="col-span-2"><Mono value={currentAddress.address} /></Field>
+                      <Field label="登記時間">{fmtDateTime(currentAddress.createdAt)}</Field>
+                      <Field label="HSM 金鑰代號" className="col-span-2"><code className="font-mono text-[12px] text-[color:var(--text-secondary)]">{currentAddress.keyId}</code></Field>
+                    </FieldGrid>
+                    {retiredAddresses.length > 0 && (
+                      <div className="flex flex-col gap-1 border-t pt-3">
+                        <span className="text-xs text-[color:var(--text-muted)]">歷史地址（已停止簽名）</span>
+                        {retiredAddresses.map((a) => (
+                          <div key={a.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[color:var(--text-secondary)]">
+                            <Mono value={a.address} short={shortAddress(a.address)} />
+                            <span className="text-xs text-[color:var(--text-muted)]">{fmtDateTime(a.createdAt)} 登記・{fmtDateTime(a.retiredAt)} 停用</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <EmptyState>尚未登記簽名地址</EmptyState>
+                )}
+              </Section>
+
+              <Section
+                title="簽核鎖"
+                actions={(
+                  <div className="flex gap-2">
+                    <Button size="sm" variant="outline" onClick={() => setDialog('lock-add')} disabled={!currentAddress}>新增位址</Button>
+                    <Button size="sm" variant="outline" onClick={() => setDialog('lock')} disabled={!currentAddress}>設定</Button>
+                  </div>
+                )}
+              >
+                <SignLockSection lock={currentAddress?.signLock ?? NO_SIGN_LOCK} onRemove={setRemovingLock} />
+              </Section>
+
+              <Section title="啟用碼與 API Key" actions={<Button size="sm" variant="outline" onClick={() => setDialog('regenerate')}><Key /> 重新產生啟用碼</Button>}>
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
+                    <span className="text-[color:var(--text-muted)]">最新啟用碼</span>
+                    {activation && actStatus ? (
+                      <>
+                        <code className="font-mono text-[12.5px]">{activation.hint}</code>
+                        <ActivationBadge status={actStatus} />
+                        <span className="text-xs text-[color:var(--text-muted)]">
+                          {actStatus === 'pending' && `${fmtDateTime(activation.expiresAt)} 前有效`}
+                          {actStatus === 'activated' && `${fmtDateTime(activation.activatedAt)}${activation.activatedIp ? ` 由 ${activation.activatedIp}` : ''} 啟用`}
+                          {actStatus === 'expired' && `${fmtDateTime(activation.expiresAt)} 過期，未啟用`}
+                          {actStatus === 'superseded' && '已被新的啟用碼取代'}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-[color:var(--text-muted)]">—</span>
+                    )}
+                  </div>
+                  {keys.length === 0 ? (
+                    <EmptyState>客戶尚未以啟用碼換取 API Key</EmptyState>
+                  ) : (
+                    <div className="-mx-3 overflow-x-auto">
+                      <table className="data-table">
+                        <thead>
+                          <tr><th>API Key</th><th>狀態</th><th>建立</th><th>最後使用</th><th /></tr>
+                        </thead>
+                        <tbody>
+                          {keys.map((k) => (
+                            <tr key={k.id}>
+                              <td className="whitespace-nowrap"><code className="font-mono text-[12.5px]">{k.hint}</code></td>
+                              <td>
+                                <div className="flex items-center gap-2">
+                                  <KeyStatusBadge status={k.status} />
+                                  {k.status === 'grace' && k.graceUntil && <span className="text-xs whitespace-nowrap text-[color:var(--text-muted)]">至 {fmtDateTime(k.graceUntil)}</span>}
+                                  {k.status === 'revoked' && k.revokedAt && <span className="text-xs whitespace-nowrap text-[color:var(--text-muted)]">{fmtDateTime(k.revokedAt)}・{k.revokedBy === 'institution' ? '客戶' : k.revokedBy === 'admin' ? '管理員' : '輪替後自動失效'}</span>}
+                                </div>
+                              </td>
+                              <td className="whitespace-nowrap text-[color:var(--text-secondary)]" title={k.createdBy === 'activation' ? '以啟用碼換取' : '客戶透過 API 輪替'}>{fmtDateTime(k.createdAt)}</td>
+                              <td className="whitespace-nowrap text-[color:var(--text-secondary)]" title={k.lastUsedAt ? fmtDateTime(k.lastUsedAt) : undefined}>{fmtRelative(k.lastUsedAt)}</td>
+                              <td className="text-right">
+                                {k.status !== 'revoked' && <Button size="sm" variant="outline" onClick={() => setRevoking(k)}>撤銷</Button>}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  <p className="text-xs text-[color:var(--text-muted)]">API Key 明文只有客戶看得到（以啟用碼自行換取、自行輪替）；這裡只能撤銷或重新產生啟用碼。</p>
+                </div>
+              </Section>
+
+              <Section title="允許連入的來源 IP" actions={<Button size="sm" variant="outline" onClick={() => setDialog('ip')}>編輯</Button>}>
+                {institution.ipAllowlist.length === 0 ? (
+                  <div className="flex items-start gap-2 rounded-md bg-[var(--warning-bg)] px-3 py-2.5 text-[13px] text-[color:var(--warning-text)]">
+                    <ShieldWarning size={18} weight="fill" className="mt-0.5 shrink-0" />
+                    <span>尚未設定，任何來源 IP 都能用這家客戶的 API Key 呼叫 API。請向客戶取得對外 IP 後在此設定。</span>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      {institution.ipAllowlist.map((ip) => <Badge key={ip} tone="neutral" className="font-mono font-normal">{ip}</Badge>)}
+                    </div>
+                    <span className="text-xs text-[color:var(--text-muted)]">{fmtDateTime(institution.ipAllowlistUpdatedAt)} 由管理員更新；客戶無法透過 API 變更。</span>
+                  </div>
+                )}
+              </Section>
+
+              <Section title="近 7 天呼叫（含今天）" actions={<Button size="sm" variant="outline" onClick={() => onViewCalls({ institutionId: institution.id, from: recent.from, to: recent.to })}>查看 API 呼叫紀錄 <ArrowRight /></Button>}>
+                <FieldGrid cols={3}>
+                  <Field label="呼叫次數"><span className="text-base font-semibold">{recent.total.toLocaleString()}</span></Field>
+                  <Field label="失敗（回應 400 以上）"><span className={`text-base font-semibold ${recent.failed ? 'text-[color:var(--danger-text)]' : ''}`}>{recent.failed.toLocaleString()}</span></Field>
+                  <Field label="最近一次">{recent.lastAt ? fmtDateTime(recent.lastAt) : '—'}</Field>
+                </FieldGrid>
+                <p className="mt-3 text-xs text-[color:var(--text-muted)]">統計區間 <span className="tabular-nums">{recent.from}</span> 至 <span className="tabular-nums">{recent.to}</span>（台北時間）。郵件警示的呼叫異常只算回應 500 以上（系統端錯誤）。</p>
+              </Section>
+            </div>
+            <DialogFooter className="mx-0 mb-0 items-center px-6 py-4 sm:justify-between">
+              {institution.status === 'active' ? (
+                <Button size="lg" variant="danger" onClick={() => setDialog('suspend')}><Prohibit /> 停用客戶</Button>
+              ) : (
+                <Button size="lg" variant="outline" onClick={() => setDialog('resume')}>恢復客戶</Button>
+              )}
+              <Button size="lg" variant="outline" onClick={onClose}>關閉</Button>
+            </DialogFooter>
+
+            <EditInstitutionDialog open={dialog === 'edit'} onOpenChange={(o) => !o && setDialog(null)} session={session} institution={institution} />
+            <ChangeAddressDialog open={dialog === 'change'} onOpenChange={(o) => !o && setDialog(null)} session={session} institution={institution} />
+            <ReplaceCertDialog open={dialog === 'cert'} onOpenChange={(o) => !o && setDialog(null)} session={session} institution={institution} />
+            <RegenerateCodeDialog open={dialog === 'regenerate'} onOpenChange={(o) => !o && setDialog(null)} session={session} institution={institution} />
+            <IpAllowlistDialog open={dialog === 'ip'} onOpenChange={(o) => !o && setDialog(null)} session={session} institution={institution} />
+            <SuspendDialog open={dialog === 'suspend'} onOpenChange={(o) => !o && setDialog(null)} session={session} institution={institution} />
+            <RevokeKeyDialog
+              open={!!revoking}
+              onOpenChange={(o) => !o && setRevoking(null)}
+              session={session}
+              institution={institution}
+              // 對話框開著時這把可能已被客戶撤銷或自動失效：給最新的那一份
+              apiKey={revoking && (keys.find((k) => k.id === revoking.id) ?? revoking)}
+              isLast={!!revoking && keys.filter((k) => k.status === 'active' && k.id !== revoking.id).length === 0}
+              graceUntil={keys.find((k) => k.status === 'grace' && k.id !== revoking?.id)?.graceUntil}
+            />
+            <SignLockSettingsDialog open={dialog === 'lock'} onOpenChange={(o) => !o && setDialog(null)} session={session} institution={institution} />
+            <AddSignLockKeyDialog open={dialog === 'lock-add'} onOpenChange={(o) => !o && setDialog(null)} session={session} institution={institution} />
+            <RemoveSignLockKeyDialog open={!!removingLock} onOpenChange={(o) => !o && setRemovingLock(null)} session={session} institution={institution} lockKey={removingLock} />
+            <ResumeDialog open={dialog === 'resume'} onOpenChange={(o) => !o && setDialog(null)} session={session} institution={institution} />
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function SignLockSection({ lock, onRemove }: { lock: SignLock; onRemove: (key: SignLockKey) => void }) {
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
+        {lock.required ? (
+          <>
+            <Badge tone="success">已開啟</Badge>
+            <span>每一筆簽名請求須附至少 <span className="font-semibold tabular-nums">{lock.threshold}</span> 個簽核鎖簽名（已登記 {lock.keys.length} 個）</span>
+          </>
+        ) : (
+          <>
+            <Badge tone="neutral">未開啟</Badge>
+            <span className="text-[color:var(--text-secondary)]">簽名請求不檢查簽核鎖簽名。</span>
+          </>
+        )}
+        {lock.updatedAt && <span className="text-xs text-[color:var(--text-muted)]">{fmtDateTime(lock.updatedAt)} 更新</span>}
+      </div>
+      {lock.keys.length === 0 ? (
+        <EmptyState>尚未登記簽核鎖位址</EmptyState>
+      ) : (
+        <div className="-mx-3 overflow-x-auto">
+          <table className="data-table">
+            <thead>
+              <tr><th>簽核鎖位址</th><th>備註</th><th>登記時間</th><th /></tr>
+            </thead>
+            <tbody>
+              {lock.keys.map((k) => (
+                <tr key={k.id}>
+                  <td className="whitespace-nowrap"><Mono value={k.lockAddress} /></td>
+                  <td>{k.note || '—'}</td>
+                  <td className="whitespace-nowrap text-[color:var(--text-secondary)]">{fmtDateTime(k.boundAt)}</td>
+                  <td className="text-right"><Button size="sm" variant="ghost" onClick={() => onRemove(k)}>移除</Button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="text-xs leading-relaxed text-[color:var(--text-muted)]">簽核鎖由客戶的簽核人員自行保管私鑰，本服務僅登記公開位址，並於簽名前驗證簽名請求所附的簽核鎖簽名。設定僅能於本後台變更，客戶 API 無法修改。</p>
+    </div>
+  )
+}

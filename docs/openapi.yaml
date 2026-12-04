@@ -1,0 +1,446 @@
+openapi: 3.1.0
+info:
+  title: 簽名服務 機構 API
+  version: 0.0.1
+  description: |
+    本服務以 HSM 代為保管機構區塊鏈私鑰之簽名服務。機構以一次性啟用碼換取 API Key；簽名只收 32 bytes 摘要（digest），本服務看不到內容；私鑰不離開 HSM，每個機構的金鑰各自獨立。
+
+    **連線與認證**
+
+    所有連線（含啟用）皆須以本服務登記的客戶端憑證建立 mTLS。連線時先驗證客戶端憑證是否有效；之後依序檢查金鑰、機構狀態、憑證是否為登記的那一張、來源 IP。連線的主機名稱（SNI）與 Host 標頭不一致時回 421。
+
+    **速率限制**
+
+    超過任何一種上限都回 429 RATE_LIMITED 並附 Retry-After，依 Retry-After 重送即可。
+
+    - 每家機構每分鐘 600 次，不分用哪把 API Key，兩把輪流呼叫算同一個計數。通過認證之後的每個回應都帶 X-RateLimit-Limit、X-RateLimit-Remaining；啟用（POST /activate）一律不計入；自助凍結（POST /suspend）只有被拒絕的請求（400）計入一次，額度用完時改回 429。這兩個端點的回應都不帶這兩個標頭（只有剛說的 429 帶），認證未通過的回應也不帶。
+    - 每張客戶端憑證每秒 20 次（瞬間最多 40 次）。這種 429 不帶 X-RateLimit 標頭。
+    - 自助凍結（POST /suspend）不算在每張憑證的上限內，另依來源 IP 每秒 5 次（瞬間最多 10 次）計算。憑證外洩、他人以該憑證大量呼叫時，貴公司仍可從自己的 IP 凍結。
+    - 同一來源 IP 同時最多 20 個進行中的請求。
+    - 本服務同時處理的簽名或啟用請求過多時，也回 429。
+
+    **請求編號**
+
+    每個回應都帶 X-Request-Id。連線階段就被擋下的回應（客戶端憑證未通過的 403、瞬間上限或同時連線數過多的 429、421、本文超過 1 MB 的 413、/v1/ 以外路徑的 404）不帶，本文也沒有 requestId。
+
+    **時間格式**
+
+    時間一律為 ISO 8601、UTC；秒的小數位數不固定，請以標準 ISO 8601 解析，不要假設固定三位。
+
+    **請求本文**
+
+    上限 64 KB，超過回 400 INVALID_REQUEST；超過 1 MB 的在連線階段就被擋下，回 413，不是 JSON。
+servers:
+  - url: https://sign-api.bank.example/v1
+    description: 範例網址；實際網址由服務窗口提供
+security:
+  - ApiKey: []
+tags:
+  - name: 啟用
+  - name: 連線
+  - name: 簽名地址
+  - name: 簽名
+  - name: API Key
+  - name: 緊急
+
+paths:
+  /activate:
+    post:
+      tags: [啟用]
+      summary: 以一次性啟用碼換取第一把 API Key（不需 X-API-Key；來源 IP 須在白名單內）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [activationCode, taxId]
+              properties:
+                activationCode: { type: string, maxLength: 40, example: ACT-7K3M-9QWE-2XRT-5BNV }
+                taxId: { type: string, maxLength: 8, example: '25808527' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  customerCode: { type: string, example: IN-0001 }
+                  apiKey: { $ref: '#/components/schemas/ApiKey' }
+                  secret: { type: string, description: 只回傳這一次 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyActivations' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ConcurrentOperation' }
+
+  /ping:
+    get:
+      tags: [連線]
+      summary: 確認 API Key 有效、取得伺服器時間
+      responses:
+        '200':
+          description: OK
+          headers:
+            X-RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+            X-RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  customerCode: { type: string, example: IN-0001 }
+                  apiKeyId: { type: string }
+                  serverTime: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /addresses:
+    get:
+      tags: [簽名地址]
+      summary: 查詢簽名地址：每家一個 active，變更後舊地址以 retired 保留
+      responses:
+        '200':
+          description: OK
+          headers:
+            X-RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+            X-RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Address' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /sign:
+    post:
+      tags: [簽名]
+      summary: 對 32 bytes 摘要（digest）簽名
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, maxLength: 128 }
+          description: 同鍵且地址、摘要、approvals 都相同時回傳原結果（reference 不比對）；同鍵但這些內容不同回 409
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [address, hash]
+              properties:
+                address: { type: string, pattern: '^0x[0-9a-fA-F]{40}$', example: '0x8c00acdc857a56a6a317ad15001dd4e33c658cab' }
+                hash: { type: string, pattern: '^0x[0-9a-fA-F]{64}$', description: keccak256 等 32 bytes 摘要（digest）；伺服器不加前綴直接簽 }
+                reference: { type: string, maxLength: 64 }
+                approvals:
+                  type: array
+                  maxItems: 10
+                  items: { type: string, pattern: '^0x[0-9a-fA-F]{130}$' }
+                  description: 簽核鎖簽名（選填）。每個是簽核人員以 EIP-191（personal_sign）對「address 20 bytes＋hash 32 bytes」共 52 bytes 簽出的 65 bytes 簽章；簽名地址要求簽核鎖時，已登記且不重複的簽名者須達門檻，否則回 403 LOCK_APPROVAL_INSUFFICIENT
+      responses:
+        '200':
+          description: 已簽名
+          headers:
+            X-RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+            X-RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SignResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '410': { $ref: '#/components/responses/AddressRetired' }
+        '429': { description: RATE_LIMITED（每家機構每分鐘 600 次、每張客戶端憑證每秒 20 次、同一來源 IP 同時超過 20 個進行中的請求，或本服務同時處理的簽名請求過多；都是等 Retry-After 秒後重送）, headers: { Retry-After: { $ref: '#/components/headers/RetryAfter' }, X-RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }, X-RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' } }, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { description: HSM_UNAVAILABLE（HSM 暫時無法服務，等 Retry-After 秒後以同一個 Idempotency-Key 重送即可）／CONCURRENT_OPERATION（同一個 Idempotency-Key 的另一個請求還在處理，等 Retry-After 秒後以同一個鍵重送）, headers: { Retry-After: { $ref: '#/components/headers/RetryAfter' } }, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /sign-requests:
+    get:
+      tags: [簽名]
+      summary: 查詢歷史簽名紀錄
+      parameters:
+        - { name: from, in: query, schema: { type: string }, description: 日期（台北整日）或帶時區的 ISO 8601 時間戳（如 2026-09-30T16:00:00Z）；時間戳沒帶時區回 400 INVALID_REQUEST }
+        - { name: to, in: query, schema: { type: string }, description: 格式同 from }
+        - { name: address, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [signed, rejected] } }
+        - { name: reference, in: query, schema: { type: string } }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PageSize' }
+      responses:
+        '200':
+          description: OK
+          headers:
+            X-RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+            X-RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/SignRequestSummary' }
+                  page: { $ref: '#/components/schemas/Page' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /sign-requests/{id}:
+    get:
+      tags: [簽名]
+      summary: 查詢單筆簽名結果
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, example: sr_5gd4m4db0ky8j6 } }
+      responses:
+        '200':
+          description: OK
+          headers:
+            X-RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+            X-RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SignResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api-keys:
+    get:
+      tags: [API Key]
+      summary: 列出本機構的 API Key 與狀態
+      responses:
+        '200':
+          description: OK
+          headers:
+            X-RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+            X-RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/ApiKey' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /api-keys/rotate:
+    post:
+      tags: [API Key]
+      summary: 輪替呼叫時所用的金鑰（舊金鑰進入寬限期；再次輪替時更早的寬限金鑰立即撤銷）
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                graceHours: { type: integer, minimum: 0, maximum: 168, default: 24 }
+      responses:
+        '200':
+          description: OK
+          headers:
+            X-RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+            X-RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  apiKey: { $ref: '#/components/schemas/ApiKey' }
+                  secret: { type: string, description: 只回傳這一次 }
+                  previous: { $ref: '#/components/schemas/ApiKey' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ConcurrentOperation' }
+
+  /suspend:
+    post:
+      tags: [緊急]
+      summary: 自助凍結：立即停用整戶（所有金鑰與簽名），之後以有效金鑰送出的呼叫與啟用都回 403 INSTITUTION_SUSPENDED，須經服務窗口核身後才能恢復；恢復時預設撤銷原有金鑰、以新啟用碼重新啟用，服務窗口確認金鑰沒有外洩疑慮時可以保留原金鑰。合法的請求不計入每分鐘 600 次的速率限制，也不回 X-RateLimit 標頭；不合法的請求（回 400）才計一次，額度滿了回 429
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, maxLength: 200 }
+      responses:
+        '200':
+          description: OK（合法的凍結請求不計入速率限制，所以不帶 X-RateLimit 標頭）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  customerCode: { type: string }
+                  status: { type: string, enum: [suspended] }
+                  suspendedAt: { type: string, format: date-time }
+                  message: { type: string }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/SuspendRateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ConcurrentOperation' }
+
+  /api-keys/{id}/revoke:
+    post:
+      tags: [API Key]
+      summary: 立即撤銷指定 API Key（不能撤銷唯一可用的金鑰）
+      description: 另一把還在寬限期內時也不能撤銷使用中的那把，寬限中的不算，回 `LAST_KEY_CANNOT_REVOKE`「不能撤銷唯一使用中的 API Key；寬限中的不算，請先輪替再撤銷」。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: OK
+          headers:
+            X-RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+            X-RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  hint: { type: string }
+                  status: { type: string, enum: [revoked] }
+                  revokedAt: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ConcurrentOperation' }
+
+components:
+  securitySchemes:
+    ApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+  parameters:
+    Page: { name: page, in: query, description: 超出範圍或不是數字時不回錯誤，改用最接近的合法值或預設值, schema: { type: integer, minimum: 1, default: 1 } }
+    PageSize: { name: pageSize, in: query, description: 超出範圍或不是數字時不回錯誤，改用最接近的合法值或預設值, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+  headers:
+    RateLimitLimit: { description: 每家機構每分鐘的上限（不分用哪把 API Key）, schema: { type: integer, example: 600 } }
+    RateLimitRemaining: { description: 本分鐘剩下的次數, schema: { type: integer, example: 599 } }
+    RetryAfter: { description: 建議幾秒後再試, schema: { type: integer, example: 30 } }
+  responses:
+    BadRequest: { description: INVALID_JSON／INVALID_REQUEST／INVALID_ACTIVATION_CODE／INVALID_LOCK_SIGNATURE, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Unauthorized: { description: UNAUTHORIZED／KEY_REVOKED／KEY_EXPIRED, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Forbidden: { description: INSTITUTION_SUSPENDED／FORBIDDEN_IP／CLIENT_CERT_REQUIRED／CLIENT_CERT_MISMATCH／CLIENT_CERT_EXPIRED／LOCK_APPROVAL_INSUFFICIENT, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    NotFound: { description: NOT_FOUND／ADDRESS_NOT_FOUND／SIGN_REQUEST_NOT_FOUND／KEY_NOT_FOUND, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Conflict: { description: ACTIVATION_CODE_USED／ACTIVATION_CODE_EXPIRED／IDEMPOTENCY_CONFLICT／KEY_NOT_ACTIVE／LAST_KEY_CANNOT_REVOKE／KEY_ALREADY_REVOKED, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    AddressRetired: { description: ADDRESS_RETIRED（地址已變更，改用 active 地址）, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    RateLimited: { description: RATE_LIMITED（每家機構每分鐘 600 次、每張客戶端憑證每秒 20 次，或同一來源 IP 同時超過 20 個進行中的請求；超過後等 Retry-After 秒。後兩種由閘道回應，只帶 Retry-After，不帶 X-RateLimit 標頭）, headers: { Retry-After: { $ref: '#/components/headers/RetryAfter' }, X-RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }, X-RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' } }, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    SuspendRateLimited: { description: RATE_LIMITED（同一來源 IP 每秒 5 次、瞬間最多 10 次，或同一來源 IP 同時超過 20 個進行中的請求，這兩種由閘道回應，只帶 Retry-After；不合法的請求把每家機構每分鐘 600 次的額度用完時也回 429，才帶 X-RateLimit 標頭。這個端點不算在每張客戶端憑證每秒 20 次的上限內）, headers: { Retry-After: { $ref: '#/components/headers/RetryAfter' }, X-RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }, X-RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' } }, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    TooManyActivations: { description: 'RATE_LIMITED（每張客戶端憑證每秒 20 次、同一來源 IP 同時超過 20 個進行中的請求，或本服務同時處理的啟用請求過多；都是等 Retry-After 秒後重送，不帶 X-RateLimit 標頭）', headers: { Retry-After: { $ref: '#/components/headers/RetryAfter' } }, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    InternalError: { description: INTERNAL_ERROR（系統內部錯誤；附 X-Request-Id 聯繫服務窗口）, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    ConcurrentOperation: { description: CONCURRENT_OPERATION, headers: { Retry-After: { $ref: '#/components/headers/RetryAfter' } }, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string, example: FORBIDDEN_IP }
+            message: { type: string }
+        requestId: { type: string, example: req_4t2v8x1k0m9p3q }
+    Page:
+      type: object
+      properties:
+        page: { type: integer }
+        pageSize: { type: integer }
+        total: { type: integer }
+    Address:
+      type: object
+      properties:
+        id: { type: string, example: adr_7c0v2p9k1m3x5n }
+        address: { type: string, example: '0x8c00acdc857a56a6a317ad15001dd4e33c658cab' }
+        publicKey: { type: string }
+        status: { type: string, enum: [active, retired] }
+        createdAt: { type: string, format: date-time }
+        retiredAt: { type: [string, 'null'], format: date-time }
+        signLock: { $ref: '#/components/schemas/SignLock' }
+    SignLock:
+      type: object
+      description: 這個簽名地址的簽核鎖狀態（唯讀；設定只在本服務的後台由人工操作）
+      properties:
+        required: { type: boolean }
+        threshold: { type: integer, description: 至少要有幾個不同的已登記簽核鎖簽名；required 為 false 時不回 }
+        lockAddresses: { type: array, items: { type: string }, description: 已登記的簽核鎖位址（小寫）；required 為 false 時不回 }
+    Signature:
+      type: object
+      properties:
+        r: { type: string }
+        s: { type: string }
+        v: { type: integer, description: 27 或 28 }
+        yParity: { type: integer, description: 0 或 1 }
+        hex: { type: string, description: 65 bytes r‖s‖v }
+    SignResult:
+      type: object
+      properties:
+        id: { type: string, example: sr_5gd4m4db0ky8j6 }
+        status: { type: string, enum: [signed, rejected] }
+        address: { type: string }
+        hash: { type: string }
+        reference: { type: [string, 'null'] }
+        idempotencyKey: { type: [string, 'null'] }
+        signature: { $ref: '#/components/schemas/Signature' }
+        errorCode: { type: [string, 'null'] }
+        errorMessage: { type: [string, 'null'] }
+        replayed: { type: boolean, description: 冪等重送時為 true }
+        approvedBy: { type: array, items: { type: string }, description: 放行這筆簽名的簽核鎖位址（小寫、排序）；沒有要求簽核鎖時為空陣列 }
+        createdAt: { type: string, format: date-time }
+        latencyMs: { type: integer }
+    SignRequestSummary:
+      type: object
+      properties:
+        id: { type: string }
+        address: { type: string }
+        hash: { type: string }
+        status: { type: string, enum: [signed, rejected] }
+        reference: { type: [string, 'null'] }
+        errorCode: { type: [string, 'null'] }
+        approvedBy: { type: array, items: { type: string }, description: 放行這筆簽名的簽核鎖位址；沒有要求簽核鎖時為空陣列 }
+        createdAt: { type: string, format: date-time }
+    ApiKey:
+      type: object
+      properties:
+        id: { type: string }
+        hint: { type: string, example: ak_live_4yw6…3kvj }
+        status: { type: string, enum: [active, grace, revoked], description: 寬限期到期的金鑰顯示為 revoked，revokedAt 是寬限到期的時間 }
+        createdAt: { type: string, format: date-time }
+        createdBy: { type: string, enum: [activation, institution] }
+        graceUntil: { type: [string, 'null'], format: date-time }
+        revokedAt: { type: [string, 'null'], format: date-time }
+        lastUsedAt: { type: [string, 'null'], format: date-time }
+        current: { type: boolean }

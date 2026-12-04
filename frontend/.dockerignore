@@ -1,0 +1,10 @@
+node_modules
+dist
+**/.omc
+*.tsbuildinfo
+# 被 git 忽略的檔案不進映像檔：同一個 commit 要建出同一個映像檔（部署前只檢查 git 追蹤的檔案）
+.env*
+*.local
+*.key
+*.pem
+*.crt

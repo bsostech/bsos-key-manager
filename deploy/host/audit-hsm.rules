@@ -1,0 +1,6 @@
+# 設定與憑證資料夾的異動（寫入、改屬性）都留稽核紀錄；祕密資料夾的規則由 install.sh 依 HSM_SECRETS_DIR 加在最前面
+-w /opt/hsm/config -p wa -k hsm-config
+# 以 root 執行的部署腳本、主機設定（.env）與排程設定；每次部署也會改到，部署時間對得上就是正常異動。
+# install.sh 載入時把 /opt/hsm/deploy 換成它指到的實際路徑（符號連結本身監看不到裡面的檔案）
+-w /opt/hsm/deploy -p wa -k hsm-deploy
+-w /etc/systemd/system -p wa -k hsm-systemd

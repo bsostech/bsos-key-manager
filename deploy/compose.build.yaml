@@ -1,0 +1,23 @@
+# 從原始碼建映像檔時疊在 compose.yaml 上：
+#   docker compose -f compose.yaml -f compose.build.yaml up -d --build
+# 原始碼預設在這個資料夾的上一層（repo 根目錄）。deploy/ 是複製出去或用符號連結接到別處時，
+# 用 HSM_SRC 寫明 repo 的絕對路徑：compose 是照你所在的路徑算「上一層」，連結會讓它找錯地方
+services:
+  backend:
+    build:
+      context: ${HSM_SRC:-..}/backend
+      additional_contexts:
+        repo: ${HSM_SRC:-..}
+  frontend:
+    build:
+      context: ${HSM_SRC:-..}/frontend
+      additional_contexts:
+        repo: ${HSM_SRC:-..}
+  migrate:
+    build:
+      context: ${HSM_SRC:-..}
+      dockerfile: deploy/migrate/Dockerfile
+  call-log-maintenance:
+    build: ./ops
+  health-check:
+    build: ./ops

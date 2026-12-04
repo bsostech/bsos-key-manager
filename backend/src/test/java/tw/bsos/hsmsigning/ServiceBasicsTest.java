@@ -1,0 +1,104 @@
+package tw.bsos.hsmsigning;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import tw.bsos.hsmsigning.support.PostgresDb;
+import tw.bsos.hsmsigning.support.TestDb;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.containsString;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@ExtendWith(OutputCaptureExtension.class)
+@Import(ServiceBasicsTest.Broken.class)
+class ServiceBasicsTest {
+    static final TestDb DB = new PostgresDb();
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) {
+        tw.bsos.hsmsigning.support.TestProperties.adminKey(registry);
+        DB.register(registry);
+    }
+
+    /** 測試用：丟出帶內部細節的例外，確認細節不會出現在回應裡。 */
+    @RestController
+    static class Broken {
+        @GetMapping("/admin/test-broken")
+        String broken() {
+            throw new IllegalStateException("jdbc:postgresql://db-internal:5432 password=secret");
+        }
+    }
+
+    @Autowired
+    MockMvc mvc;
+
+    @Test
+    void healthEndpointReportsUp() throws Exception {
+        mvc.perform(get("/actuator/health")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("UP"));
+    }
+
+    @Test
+    void anUnexpectedErrorIsAFixed500WithoutInternals() throws Exception {
+        securityHeaders(mvc.perform(get("/admin/test-broken")))
+            .andExpect(status().isInternalServerError())
+            .andExpect(jsonPath("$.error.code").value("INTERNAL_ERROR"))
+            .andExpect(jsonPath("$.error.message").value("系統內部錯誤"))
+            .andExpect(jsonPath("$.requestId").value(containsString("req_")))
+            .andExpect(content().string(not(containsString("jdbc"))))
+            .andExpect(content().string(not(containsString("Exception"))));
+    }
+
+    @Test
+    void theRequestIdInTheErrorMatchesTheHeaderAndTheLog(CapturedOutput log) throws Exception {
+        var broken = mvc.perform(get("/admin/test-broken")).andReturn().getResponse();
+        String id = broken.getHeader("X-Request-Id");
+        assertThat(id).startsWith("req_");
+        assertThat(broken.getContentAsString()).contains("\"requestId\":\"" + id + "\"");
+        // 每一行日誌都帶這個編號：例外那一行的前綴與訊息裡的都是同一個
+        assertThat(log.getOut()).contains("[" + id + "]").contains("requestId=" + id);
+
+        var unauthorized = mvc.perform(get("/admin/session")).andReturn().getResponse();
+        assertThat(unauthorized.getContentAsString()).contains("\"requestId\":\"" + unauthorized.getHeader("X-Request-Id") + "\"");
+    }
+
+    @Test
+    void anUnknownPathGetsTheSameFormat() throws Exception {
+        securityHeaders(mvc.perform(get("/admin/no-such-thing")))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.error.code").value("NOT_FOUND"));
+    }
+
+    @Test
+    void adminAndClientApiResponsesCarryTheSecurityHeaders() throws Exception {
+        securityHeaders(mvc.perform(get("/admin/session"))).andExpect(status().isUnauthorized());
+        securityHeaders(mvc.perform(get("/v1/ping"))).andExpect(status().is4xxClientError());
+        securityHeaders(mvc.perform(get("/actuator/health")));
+    }
+
+    static ResultActions securityHeaders(ResultActions r) throws Exception {
+        return r.andExpect(header().string("X-Content-Type-Options", "nosniff"))
+            .andExpect(header().string("X-Frame-Options", "DENY"))
+            .andExpect(header().string("Strict-Transport-Security", containsString("max-age=")))
+            .andExpect(header().string("Content-Security-Policy", containsString("frame-ancestors 'none'")));
+    }
+}

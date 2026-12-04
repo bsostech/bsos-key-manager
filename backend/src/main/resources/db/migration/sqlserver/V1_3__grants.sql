@@ -1,0 +1,51 @@
+-- 逐表明列，不用 schema 層授權。之後新增資料表時，在同一個 migration 裡補上該表的授權。
+GRANT SELECT, INSERT, UPDATE ON custody.institution TO custody_app;
+GRANT SELECT, INSERT, UPDATE ON custody.signing_address TO custody_app;
+GRANT SELECT, INSERT, UPDATE ON custody.api_key TO custody_app;
+GRANT SELECT, INSERT, UPDATE ON custody.activation_code TO custody_app;
+GRANT SELECT, INSERT, UPDATE ON custody.mail_notification TO custody_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON custody.institution_ip_allowlist TO custody_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON custody.mail_notification_recipient TO custody_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON custody.rate_limit_counter TO custody_app;
+GRANT SELECT, INSERT ON custody.mail_message TO custody_app;   -- 產生出來的通知信：只能新增
+GRANT SELECT, INSERT ON custody.mail_message_recipient TO custody_app;
+DENY UPDATE, DELETE ON custody.mail_message TO custody_app;
+DENY UPDATE, DELETE ON custody.mail_message_recipient TO custody_app;
+GRANT SELECT, INSERT, UPDATE ON custody.admin_account TO custody_app;   -- 唯讀帳號不給（有密碼雜湊與驗證器密文）
+GRANT SELECT, INSERT, UPDATE, DELETE ON custody.admin_session TO custody_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON custody.admin_rescue_code TO custody_app;   -- 唯讀帳號不給（有雜湊）
+GRANT SELECT, INSERT, DELETE ON custody.sign_idempotency TO custody_app;   -- 沒有 UPDATE
+DENY UPDATE ON custody.sign_idempotency TO custody_app;
+GRANT SELECT, INSERT ON custody.admin_log TO custody_app;
+GRANT SELECT, INSERT ON custody.call_log TO custody_app;
+GRANT SELECT, INSERT ON custody.sign_request TO custody_app;
+DENY UPDATE, DELETE ON custody.admin_log TO custody_app;
+DENY UPDATE, DELETE ON custody.call_log TO custody_app;
+DENY UPDATE, DELETE ON custody.sign_request TO custody_app;
+DENY SELECT, INSERT, UPDATE, DELETE ON custody.flyway_schema_history TO custody_app, custody_readonly;
+GRANT SELECT, INSERT, UPDATE ON custody.system_health_level TO custody_app;
+GRANT SELECT, INSERT, UPDATE ON custody.address_sign_lock TO custody_app;
+GRANT SELECT, INSERT ON custody.sign_lock_key TO custody_app;   -- 簽核鎖位址：只能新增與標記移除（只開放 removed_at 的 UPDATE）
+GRANT UPDATE (removed_at) ON custody.sign_lock_key TO custody_app;
+DENY DELETE ON custody.sign_lock_key TO custody_app;
+GRANT SELECT, INSERT ON custody.sign_request_approval TO custody_app;
+DENY UPDATE, DELETE ON custody.sign_request_approval TO custody_app;
+
+GRANT SELECT ON custody.institution TO custody_readonly;
+GRANT SELECT ON custody.institution_ip_allowlist TO custody_readonly;
+GRANT SELECT ON custody.signing_address TO custody_readonly;
+GRANT SELECT ON custody.sign_request TO custody_readonly;
+GRANT SELECT ON custody.call_log TO custody_readonly;
+GRANT SELECT ON custody.admin_log TO custody_readonly;
+GRANT SELECT ON custody.mail_notification TO custody_readonly;
+GRANT SELECT ON custody.mail_message TO custody_readonly;
+GRANT SELECT ON custody.mail_message_recipient TO custody_readonly;
+GRANT SELECT ON custody.mail_notification_recipient TO custody_readonly;
+GRANT SELECT ON custody.v_api_key TO custody_readonly;
+GRANT SELECT ON custody.v_activation_code TO custody_readonly;
+GRANT SELECT ON custody.system_health_level TO custody_readonly;
+GRANT SELECT ON custody.address_sign_lock TO custody_readonly;
+GRANT SELECT ON custody.sign_lock_key TO custody_readonly;
+GRANT SELECT ON custody.sign_request_approval TO custody_readonly;
+DENY SELECT ON custody.api_key TO custody_readonly;
+DENY SELECT ON custody.activation_code TO custody_readonly;

@@ -1,0 +1,8 @@
+:root { --brand: #00446A; --brand-strong: #00446A; --brand-tint: #EEF8FF; --post: #006294; --post-bg: #DCF1FF; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --brand: #5AC8FF; --brand-strong: #7FD3FF; --brand-tint: #0B2A3D; --post: #7FD3FF; --post-bg: #0B2A3D; }
+  /* 標誌是深色單色的圖檔（以 <img> 載入，吃不到 currentColor）：深色模式整個轉成淺色，否則跟底色融在一起 */
+  :root:not([data-theme="light"]) .brand img { filter: brightness(0) invert(1); opacity: 0.92; }
+}
+:root[data-theme="dark"] { --brand: #5AC8FF; --brand-strong: #7FD3FF; --brand-tint: #0B2A3D; --post: #7FD3FF; --post-bg: #0B2A3D; }
+:root[data-theme="dark"] .brand img { filter: brightness(0) invert(1); opacity: 0.92; }

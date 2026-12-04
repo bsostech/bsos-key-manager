@@ -1,0 +1,13 @@
+[Unit]
+Description=擋住容器連中繼資料伺服器
+Before=docker.service podman-restart.service
+DefaultDependencies=no
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /opt/hsm/deploy/host/block-metadata.nft
+
+[Install]
+WantedBy=multi-user.target

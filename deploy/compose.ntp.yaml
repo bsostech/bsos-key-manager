@@ -1,0 +1,8 @@
+# 要在容器裡檢查校時才疊：每日系統檢查的容器多接一個連得出去的網路，問 HSM_NTP_SERVER（UDP 123）。
+# 不疊的話這個容器只在 db 網路，連不到外面，系統檢查就不含校時這一項
+services:
+  health-check:
+    networks:
+      egress: {}
+networks:
+  egress: {}

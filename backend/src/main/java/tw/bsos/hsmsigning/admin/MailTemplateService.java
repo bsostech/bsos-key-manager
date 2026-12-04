@@ -1,0 +1,164 @@
+package tw.bsos.hsmsigning.admin;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import tw.bsos.hsmsigning.admin.AdminAuthService.Principal;
+import tw.bsos.hsmsigning.mail.MailService;
+import tw.bsos.hsmsigning.mail.MailStore;
+import tw.bsos.hsmsigning.mail.MailStore.Template;
+import tw.bsos.hsmsigning.mail.MailType;
+
+/**
+ * 後台「郵件通知管理」：每一種信的範本（主旨、內文）、啟用與否、收件人。改了寫一筆操作紀錄，內容沒變就不存也不記；之後產生的信用新的設定，
+ * 已產生的不受影響。還原預設只還原主旨與內文。改範本不再驗一次密碼（不影響登入要件或客戶可用性）。
+ */
+@Service
+public class MailTemplateService {
+    private static final Pattern EMAIL = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
+    static final int BODY_MAX = 10000;
+    static final int MAX_RECIPIENTS = 20;
+
+    /** 沒帶的欄位維持原樣。 */
+    public record Patch(String subject, String body, Boolean enabled, Boolean toInstitutionContact, List<String> recipients) {}
+
+    private final MailStore store;
+    private final AdminStore adminStore;
+    private final Clock clock;
+    private final TransactionTemplate tx;
+
+    MailTemplateService(MailStore store, AdminStore adminStore, Clock clock, TransactionTemplate tx) {
+        this.store = store;
+        this.adminStore = adminStore;
+        this.clock = clock;
+        this.tx = tx;
+    }
+
+    public List<Map<String, Object>> list() {
+        Map<String, Template> byId = store.list().stream().collect(Collectors.toMap(Template::id, t -> t));
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (MailType type : MailType.values()) {
+            Template t = byId.get(type.id());
+            if (t != null) out.add(view(type, t));
+        }
+        return out;
+    }
+
+    public Map<String, Object> update(Principal p, String id, Patch patch) {
+        MailType type = type(id);
+        if (patch == null) throw new AdminException(400, "INVALID_REQUEST", "缺少內容。");
+        String subject = patch.subject() == null ? null : validSubject(type, patch.subject());
+        String body = patch.body() == null ? null : validBody(type, patch.body());
+        List<String> recipients = patch.recipients() == null ? null : validRecipients(patch.recipients());
+        return save(p, type, subject, body, patch.enabled(), patch.toInstitutionContact(), recipients, null);
+    }
+
+    public Map<String, Object> restoreDefault(Principal p, String id) {
+        MailType type = type(id);
+        return save(p, type, type.subject(), type.body(), null, null, null, "還原預設範本");
+    }
+
+    private Map<String, Object> save(Principal p, MailType type, String subject, String body, Boolean enabled, Boolean toContact, List<String> recipients, String note) {
+        Instant now = clock.instant();
+        tx.executeWithoutResult(s -> {
+            Template before = store.find(type.id());
+            if (before == null) throw new AdminException(404, "NOT_FOUND", "找不到這種通知信。");
+            List<String> beforeRecipients = store.recipients(type.id());
+            String newSubject = subject == null ? before.subject() : subject;
+            String newBody = body == null ? before.body() : body;
+            boolean newEnabled = enabled == null ? before.enabled() : enabled;
+            boolean newContact = toContact == null ? before.toInstitutionContact() : toContact;
+            List<String> newRecipients = recipients == null ? beforeRecipients : recipients;
+
+            List<String> changes = new ArrayList<>();
+            if (newEnabled != before.enabled()) changes.add(newEnabled ? "啟用" : "停用");
+            if (newContact != before.toInstitutionContact()) changes.add(newContact ? "加入客戶技術聯絡人" : "移除客戶技術聯絡人");
+            if (!sorted(newRecipients).equals(sorted(beforeRecipients))) changes.add("收件人：" + (newRecipients.isEmpty() ? "（無）" : String.join("、", newRecipients)));
+            if (!newSubject.equals(before.subject())) changes.add("主旨：" + newSubject);
+            if (!newBody.equals(before.body())) changes.add("修改內文");
+            // 內容和現有的一樣：不存、不記（操作紀錄不能刪，沒有變更就不該多一筆），照樣回成功
+            if (changes.isEmpty()) return;
+            if (note != null) changes.addFirst(note);
+
+            store.updateTemplate(type.id(), newSubject, newBody, newEnabled, newContact, now);
+            if (recipients != null) store.replaceRecipients(type.id(), newRecipients);
+            adminStore.insertAdminLog(p.username(), p.displayName(), AdminAction.MAIL_NOTIFICATION_UPDATE, type.id(), type.label(),
+                String.join("；", changes), p.ip(), "ok");
+        });
+        return view(type, store.find(type.id()));
+    }
+
+    private Map<String, Object> view(MailType type, Template t) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", type.id());
+        m.put("name", type.label());
+        m.put("trigger", type.trigger());
+        m.put("description", type.description());
+        m.put("placeholders", type.placeholders());
+        m.put("subject", t.subject());
+        m.put("body", t.body());
+        m.put("enabled", t.enabled());
+        m.put("toInstitutionContact", t.toInstitutionContact());
+        m.put("recipients", store.recipients(t.id()));
+        m.put("lastSentAt", t.lastSentAt() == null ? null : t.lastSentAt().toString());
+        m.put("updatedAt", t.updatedAt() == null ? null : t.updatedAt().toString());
+        return m;
+    }
+
+    private static MailType type(String id) {
+        MailType type = MailType.ofId(id);
+        if (type == null) throw new AdminException(404, "NOT_FOUND", "找不到這種通知信。");
+        return type;
+    }
+
+    private static String validSubject(MailType type, String v) {
+        String s = v.strip();
+        if (s.isEmpty()) throw new AdminException(400, "INVALID_REQUEST", "主旨不可空白。");
+        if (s.length() > 300) throw new AdminException(400, "INVALID_REQUEST", "主旨長度不可超過 300。");
+        if (s.contains("\n") || s.contains("\r")) throw new AdminException(400, "INVALID_REQUEST", "主旨只能一行。");
+        return checkFields(type, s);
+    }
+
+    private static String validBody(MailType type, String v) {
+        if (v.isBlank()) throw new AdminException(400, "INVALID_REQUEST", "內文不可空白。");
+        if (v.length() > BODY_MAX) throw new AdminException(400, "INVALID_REQUEST", "內文長度不可超過 " + BODY_MAX + "。");
+        return checkFields(type, v);
+    }
+
+    private static String checkFields(MailType type, String text) {
+        List<String> unknown = MailService.unknownFields(type, text);
+        if (!unknown.isEmpty()) {
+            throw new AdminException(400, "INVALID_REQUEST", "含不支援的欄位：" + unknown.stream().map(k -> "{{" + k + "}}").collect(Collectors.joining("、")));
+        }
+        return text;
+    }
+
+    /** 信箱去前後空白、不分大小寫去重，順序照輸入；最多 {@value #MAX_RECIPIENTS} 個。 */
+    private static List<String> validRecipients(List<String> in) {
+        Map<String, String> byLower = new LinkedHashMap<>();
+        for (String raw : in) {
+            String email = raw == null ? "" : raw.strip();
+            if (email.isEmpty()) continue;
+            if (email.length() > 254 || !EMAIL.matcher(email).matches() || !email.chars().allMatch(c -> c < 128)) {
+                throw new AdminException(400, "INVALID_REQUEST", "收件人 Email 格式不正確：" + email);
+            }
+            byLower.putIfAbsent(email.toLowerCase(), email);
+        }
+        if (byLower.size() > MAX_RECIPIENTS) throw new AdminException(400, "INVALID_REQUEST", "收件人最多 " + MAX_RECIPIENTS + " 個。");
+        return new ArrayList<>(byLower.values());
+    }
+
+    /** 比對收件人有沒有變：不看順序（存的時候本來就不留順序），大小寫不同算有變。 */
+    private static List<String> sorted(List<String> l) {
+        return l.stream().sorted().toList();
+    }
+}

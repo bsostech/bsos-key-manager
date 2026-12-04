@@ -1,0 +1,189 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "./shadcn-tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: 'Inter Variable', 'Noto Sans TC Variable', 'PingFang TC', 'Microsoft JhengHei', system-ui, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --color-brand: var(--brand-accent);
+    --color-brand-strong: var(--brand-accent-strong);
+    --color-brand-tint: var(--brand-accent-tint);
+    --color-ink: var(--brand-ink);
+    /* badge 6px / 控制項 8px / 區塊 12px（--radius=0.75rem＝12px）/ 卡片與彈窗 16px */
+    --radius-sm: calc(var(--radius) * 0.5);
+    --radius-md: calc(var(--radius) * 0.667);
+    --radius-lg: var(--radius);
+    --radius-xl: 1rem;
+    --radius-2xl: 1rem;
+    /* 層次：卡片與彈窗同一套雙層淡陰影（1px 貼地＋大範圍柔邊），彈窗因浮在遮罩上第二層略深。 */
+    --shadow-card: 0 1px 2px rgba(58, 58, 58, 0.04), 0 12px 32px -16px rgba(58, 58, 58, 0.14);
+    --shadow-overlay: 0 1px 2px rgba(58, 58, 58, 0.05), 0 24px 56px -20px rgba(58, 58, 58, 0.26);
+}
+
+:root {
+    --bg-page: #F5F5F3;
+    --surface: #FFFFFF;
+    --surface-muted: #F6F6F4;
+    --surface-hover: #F8F7F5;
+    --border-hairline: #E8E8E4;
+    --border-strong: #D4D4CF;
+    --text-primary: #2B2B2B;
+    --text-secondary: #6B6B6B;
+    --text-muted: #9A9A96;
+    --success: #2E7D5B; --success-bg: #E9F3EE; --success-text: #1F6245;
+    --warning: #B47A18; --warning-bg: #F8F0E0; --warning-text: #7D5511;
+    --danger: #C0453F;  --danger-bg: #F9ECEA;  --danger-text: #94352F;
+    --neutral-bg: #F0F0ED; --neutral-text: #5C5C59;
+
+    --background: #F5F5F3;
+    --foreground: #2B2B2B;
+    --card: #FFFFFF;
+    --card-foreground: #2B2B2B;
+    --popover: #FFFFFF;
+    --popover-foreground: #2B2B2B;
+    --primary: #3A3A3A;
+    --primary-foreground: #FFFFFF;
+    --secondary: #F0F0ED;
+    --secondary-foreground: #2B2B2B;
+    --muted: #F0F0ED;
+    --muted-foreground: #6B6B6B;
+    --accent: #F2F2EF;
+    --accent-foreground: #2B2B2B;
+    --destructive: #C0453F;
+    --border: #E8E8E4;
+    --input: #DADAD5;
+    --radius: 0.75rem;
+}
+
+/* 不使用暗色模式；.dark 維持與 :root 同值。 */
+.dark {
+    --background: #F5F5F3;
+    --foreground: #2B2B2B;
+    --card: #FFFFFF;
+    --card-foreground: #2B2B2B;
+    --popover: #FFFFFF;
+    --popover-foreground: #2B2B2B;
+    --primary: #3A3A3A;
+    --primary-foreground: #FFFFFF;
+    --secondary: #F0F0ED;
+    --secondary-foreground: #2B2B2B;
+    --muted: #F0F0ED;
+    --muted-foreground: #6B6B6B;
+    --accent: #F2F2EF;
+    --accent-foreground: #2B2B2B;
+    --destructive: #C0453F;
+    --border: #E8E8E4;
+    --input: #DADAD5;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans;
+  }
+  body {
+    @apply bg-background text-foreground;
+    /* 時間、數量、金額等寬對齊；表格另行宣告，避免被局部字族設定蓋掉。 */
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  code, kbd, pre, samp {
+    font-variant-numeric: tabular-nums;
+  }
+  * {
+    scrollbar-color: #cfcfca transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: #cfcfca;
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background-clip: content-box;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+/* 原生日期欄：點擊整個輸入框即開啟日曆（不必點小圖示）。 */
+input[type="date"] {
+    position: relative;
+    cursor: pointer;
+}
+input[type="date"]::-webkit-calendar-picker-indicator {
+    position: absolute;
+    inset: 0;
+    width: auto;
+    height: auto;
+    color: transparent;
+    background: transparent;
+    cursor: pointer;
+}
+
+.data-table {
+    width: 100%;
+    /* separate＋spacing 0：collapse 會多算半條邊線寬度，讓 100% 寬的表格溢出 1px 而冒出橫向捲軸。 */
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+.data-table th {
+    text-align: left;
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+    color: var(--text-secondary);
+    height: 40px;
+    padding: 0 12px;
+    border-top: 1px solid var(--border-hairline);
+    border-bottom: 1px solid var(--border-strong);
+    white-space: nowrap;
+    background: var(--surface);
+}
+.data-table td {
+    height: 48px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--border-hairline);
+    vertical-align: middle;
+}
+/* 數值欄靠右時，欄位名稱一起靠右。 */
+.data-table .text-right {
+    text-align: right;
+}
+.data-table tbody tr[data-clickable="true"] {
+    cursor: pointer;
+}
+.data-table tbody tr[data-clickable="true"]:hover {
+    background: var(--surface-hover);
+}
+.data-table tbody tr[data-selected="true"] {
+    background: var(--surface-selected);
+}

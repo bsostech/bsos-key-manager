@@ -1,0 +1,16 @@
+# 日誌轉送到 SIEM（預設關閉）。要打開：填好位址與憑證，複製成 /etc/rsyslog.d/60-hsm-forward.conf，systemctl restart rsyslog。
+# 以 TLS（RFC 5425，埠 6514）送出；SIEM 暫時連不上時先存在本機磁碟佇列，恢復後補送。
+module(load="imjournal" StateFile="imjournal.state")
+global(
+  DefaultNetstreamDriver="gtls"
+  DefaultNetstreamDriverCAFile="/opt/hsm/config/siem/ca.pem"
+  DefaultNetstreamDriverCertFile="/opt/hsm/config/siem/client.crt"
+  DefaultNetstreamDriverKeyFile="/opt/hsm/config/siem/client.key"
+)
+action(
+  type="omfwd" target="siem.bank.example" port="6514" protocol="tcp"
+  StreamDriver="gtls" StreamDriverMode="1" StreamDriverAuthMode="x509/name"
+  StreamDriverPermittedPeers="siem.bank.example"
+  queue.type="linkedList" queue.filename="hsm-forward" queue.maxDiskSpace="1g"
+  queue.saveOnShutdown="on" action.resumeRetryCount="-1"
+)

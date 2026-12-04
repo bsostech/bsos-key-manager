@@ -1,0 +1,530 @@
+package tw.bsos.hsmsigning;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+
+import java.nio.file.Files;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MvcResult;
+
+import jakarta.servlet.http.Cookie;
+import tools.jackson.databind.JsonNode;
+import tw.bsos.hsmsigning.hsm.FakeHsm;
+import tw.bsos.hsmsigning.mail.MailJobs;
+import tw.bsos.hsmsigning.mail.MailService;
+import tw.bsos.hsmsigning.mail.MailType;
+import tw.bsos.hsmsigning.support.TestDb;
+import tw.bsos.hsmsigning.support.TestProperties;
+
+abstract class AbstractMailTest extends AdminTestBase {
+    static final ZoneId TAIPEI = ZoneId.of("Asia/Taipei");
+
+    @Autowired MailJobs jobs;
+    @Autowired MailService mail;
+    @Autowired FakeHsm hsm;
+
+    @BeforeEach
+    void hsmUp() {
+        hsm.down = false;
+        jobs.checkHsm();
+    }
+
+    @AfterEach
+    void restoreMailDefaults() {
+        for (MailType t : MailType.values()) {
+            app().update("update custody.mail_notification set subject = ?, body = ?, enabled = ?, to_institution_contact = ? where id = ?",
+                t.subject(), t.body(), true, t.defaultToInstitutionContact(), t.id());
+        }
+        app().update("delete from custody.mail_notification_recipient");
+    }
+
+    @AfterEach
+    void clearSystemHealth() throws Exception {
+        Files.deleteIfExists(TestProperties.HEALTH_FILE);
+        new JdbcTemplate(db().dataSource(TestDb.OWNER)).update("delete from custody.system_health_level");   // 應用程式帳號沒有 DELETE
+    }
+
+    void writeHealthFile(long ageHours, String... items) throws Exception {
+        advance(Duration.ofMinutes(1));
+        Files.createDirectories(TestProperties.HEALTH_FILE.getParent());
+        Files.writeString(TestProperties.HEALTH_FILE, "{\"checkedAt\":\"" + clock.instant().minus(Duration.ofHours(ageHours)) + "\",\"items\":[" + String.join(",", items) + "]}");
+    }
+
+    static String disk(String level, int used) {
+        return "{\"key\":\"data-disk\",\"name\":\"資料磁碟\",\"level\":\"" + level + "\",\"usedPercent\":" + used + "}";
+    }
+
+    static final String CRL_OK = "{\"key\":\"client-ca-crl\",\"name\":\"撤銷清單\",\"level\":\"ok\",\"expiresAt\":\"2027-11-10T09:35:09Z\",\"daysLeft\":364}";
+
+    JsonNode systemHealth(Cookie in) throws Exception {
+        return body(mvc.perform(admin(get("/admin/system-health"), in)).andReturn());
+    }
+
+    Cookie signIn() throws Exception {
+        seedBound();
+        return loginFully(PASSWORD);
+    }
+
+    MvcResult patchTemplate(Cookie in, String id, String json) throws Exception {
+        return mvc.perform(admin(patch("/admin/mail-notifications/" + id).contentType(MediaType.APPLICATION_JSON).content(json), in)).andReturn();
+    }
+
+    void setRecipients(String type, String... emails) {
+        app().update("delete from custody.mail_notification_recipient where notification_id = ?", type);
+        for (String e : emails) app().update("insert into custody.mail_notification_recipient (notification_id, email) values (?, ?)", type, e);
+    }
+
+    int messages(String type) {
+        return app().queryForObject("select count(*) from custody.mail_message where notification_id = ?", Integer.class, type);
+    }
+
+    /** 呼叫紀錄的時間是資料庫的真實時間（不能指定）：測試把時鐘撥到「現在之後的下一個整點」，剛寫入的紀錄就落在上一個完整窗口。 */
+    void clockToNextHour() {
+        clock.set(Instant.now().plus(Duration.ofHours(1)));
+    }
+
+    void calls(Seeded s, int n, int status, String errorCode) {
+        for (int i = 0; i < n; i++) {
+            app().update("""
+                insert into custody.call_log (request_id, institution_id, method, path, endpoint, http_status, error_code, latency_ms, ip, summary, request_body, response_body)
+                values (?, ?, 'POST', '/v1/sign', 'POST /v1/sign', ?, ?, 5, '203.0.113.7', 'x', '{}', '{}')""", "req_" + hex(12), s.institutionId(), status, errorCode);
+        }
+    }
+
+    void expireOn(Seeded s, LocalDate day) {
+        app().update("update custody.institution set cert_expires_at = ? where id = ?", at(day.plusDays(1).atStartOfDay(TAIPEI).toInstant().minusMillis(1)), s.institutionId());
+    }
+
+    LocalDate today() {
+        return LocalDate.ofInstant(clock.instant(), TAIPEI);
+    }
+
+    @Test
+    void callAnomalyIsDecidedPerCustomerWithAMinimumOfFifteenCallsAndCountsOnlyServerErrors() throws Exception {
+        Seeded busy = seed(), exactlyTen = seed(), tooFew = seed(), blocked = seed(), twentyBlocked = seed(), clientErrors = seed();
+        setRecipients("call-anomaly", "ops@bank.example");
+        calls(busy, 17, 200, null);
+        calls(busy, 3, 503, "HSM_UNAVAILABLE");                  // 3/20 = 15% > 10%
+        calls(exactlyTen, 18, 200, null);
+        calls(exactlyTen, 2, 500, "INTERNAL_ERROR");             // 2/20 = 10%，要超過才算
+        calls(tooFew, 5, 503, "HSM_UNAVAILABLE");                // 5 次全失敗，但不到 15 次呼叫
+        calls(blocked, 22, 403, "FORBIDDEN_IP");                 // 失敗率 0%，但被拒超過 20 次
+        calls(twentyBlocked, 20, 403, "FORBIDDEN_IP");           // 剛好 20，要超過才算
+        calls(clientErrors, 30, 400, "INVALID_REQUEST");         // 客戶自己的錯（4xx）不算失敗
+        calls(clientErrors, 1, 401, "KEY_REVOKED");
+        clockToNextHour();
+
+        jobs.checkCallAnomaly();
+
+        List<Map<String, Object>> a = mails(busy.institutionId(), "call-anomaly");
+        assertThat(a).hasSize(1);
+        assertThat((String) a.get(0).get("body")).contains("15%（失敗 3 次，共 20 次）", "HSM_UNAVAILABLE 3 次", "測試客戶").doesNotContain("{{");
+        assertThat((String) a.get(0).get("body")).containsPattern("期間：\\d{4}-\\d{2}-\\d{2} \\d{2}:00～\\d{2}:00");
+        assertThat(mailTo(a.get(0).get("id"))).as("維運的警示不寄給客戶").containsExactly("ops@bank.example");
+
+        List<Map<String, Object>> b = mails(blocked.institutionId(), "call-anomaly");
+        assertThat(b).hasSize(1);
+        assertThat((String) b.get(0).get("body")).contains("0%（失敗 0 次，共 22 次）", "FORBIDDEN_IP 22 次");
+        for (Seeded quiet : List.of(exactlyTen, tooFew, twentyBlocked, clientErrors)) assertThat(mails(quiet.institutionId(), "call-anomaly")).isEmpty();
+
+        jobs.checkCallAnomaly();
+        advance(Duration.ofHours(1));
+        jobs.checkCallAnomaly();
+        assertThat(mails(busy.institutionId(), "call-anomaly")).hasSize(1);
+        assertThat(mails(blocked.institutionId(), "call-anomaly")).hasSize(1);
+    }
+
+    @Test
+    void anAnomalyWithTooFewCallsShowsWhyTheRateIsNotCountedWhenOnlyTheBlockedCountTrips() throws Exception {
+        Seeded s = seed();
+        setRecipients("call-anomaly", "ops@bank.example");
+        calls(s, 21, 403, "FORBIDDEN_IP");
+        calls(s, 1, 503, "HSM_UNAVAILABLE");
+        clockToNextHour();
+        jobs.checkCallAnomaly();
+        assertThat((String) mails(s.institutionId(), "call-anomaly").get(0).get("body")).contains("FORBIDDEN_IP 21 次、HSM_UNAVAILABLE 1 次");
+    }
+
+    @Test
+    void certificateRemindersComeAt30And7DaysAndOnTheDayOnceEachAndRestartWithANewCertificate() throws Exception {
+        Seeded far = seedWithoutKey(), at30 = seedWithoutKey(), at20 = seedWithoutKey(), at7 = seedWithoutKey(), at0 = seedWithoutKey(), past = seedWithoutKey();
+        expireOn(far, today().plusDays(31));
+        expireOn(at30, today().plusDays(30));
+        expireOn(at20, today().plusDays(20));
+        expireOn(at7, today().plusDays(7));
+        expireOn(at0, today());
+        expireOn(past, today().minusDays(1));
+
+        jobs.checkCertExpiry();
+
+        assertThat(mails(far.institutionId(), "cert-expiring")).as("還早").isEmpty();
+        assertThat(mails(past.institutionId(), "cert-expiring")).as("已經過期的不補").isEmpty();
+        for (Object[] c : new Object[][] {{at30, 30}, {at20, 20}, {at7, 7}, {at0, 0}}) {
+            Seeded s = (Seeded) c[0];
+            List<Map<String, Object>> m = mails(s.institutionId(), "cert-expiring");
+            assertThat(m).as("剩 " + c[1] + " 天").hasSize(1);
+            assertThat((String) m.get(0).get("body")).contains("剩餘 " + c[1] + " 天", MailService.formatFingerprint(s.fingerprint())).doesNotContain("{{");
+            assertThat(mailTo(m.get(0).get("id"))).containsExactly("tech@client.example");
+        }
+        assertThat((String) mails(at0.institutionId(), "cert-expiring").get(0).get("subject")).contains(today().toString());
+
+        jobs.checkCertExpiry();
+        assertThat(mails(at30.institutionId(), "cert-expiring")).as("同一個時間點只一封").hasSize(1);
+
+        app().update("update custody.institution set cert_fingerprint = ? where id = ?", hex(64).toUpperCase(), at30.institutionId());
+        jobs.checkCertExpiry();
+        assertThat(mails(at30.institutionId(), "cert-expiring")).hasSize(2);
+
+        advance(Duration.ofDays(13));
+        jobs.checkCertExpiry();
+        List<Map<String, Object>> later = mails(at20.institutionId(), "cert-expiring");
+        assertThat(later).hasSize(2);
+        assertThat(later).anyMatch(m -> ((String) m.get("body")).contains("剩餘 7 天"));
+    }
+
+    @Test
+    void aLaterExpiryDateOnTheSameCertificateGetsItsOwnReminders() throws Exception {
+        Seeded s = seedWithoutKey();
+        expireOn(s, today().plusDays(30));
+        jobs.checkCertExpiry();
+        assertThat(mails(s.institutionId(), "cert-expiring")).hasSize(1);
+
+        LocalDate later = today().plusDays(60);
+        expireOn(s, later);
+        jobs.checkCertExpiry();
+        assertThat(mails(s.institutionId(), "cert-expiring")).as("新日期還早").hasSize(1);
+
+        advance(Duration.ofDays(30));
+        jobs.checkCertExpiry();
+        List<Map<String, Object>> m = mails(s.institutionId(), "cert-expiring");
+        assertThat(m).hasSize(2);
+        assertThat(m).anyMatch(x -> ((String) x.get("subject")).contains(later.toString()) && ((String) x.get("body")).contains("剩餘 30 天"));
+    }
+
+    @Test
+    void certificateRemindersSkipSuspendedInstitutionsAndResumeAfterRestore() throws Exception {
+        Seeded active = seedWithoutKey(), byAdmin = seedWithoutKey(), bySelf = seedWithoutKey();
+        for (Seeded s : List.of(active, byAdmin, bySelf)) expireOn(s, today().plusDays(7));
+        app().update("update custody.institution set status = 'suspended', suspended_at = ?, suspended_by = 'admin', suspend_reason = 'x' where id = ?", at(clock.instant()), byAdmin.institutionId());
+        app().update("update custody.institution set status = 'suspended', suspended_at = ?, suspended_by = 'institution', suspend_reason = 'x' where id = ?", at(clock.instant()), bySelf.institutionId());
+
+        jobs.checkCertExpiry();
+
+        assertThat(mails(active.institutionId(), "cert-expiring")).as("啟用中（這裡沒有 API Key，也就是待啟用）照提醒").hasSize(1);
+        assertThat(mails(byAdmin.institutionId(), "cert-expiring")).as("後台停用").isEmpty();
+        assertThat(mails(bySelf.institutionId(), "cert-expiring")).as("客戶自助凍結").isEmpty();
+
+        app().update("update custody.institution set status = 'active', suspended_at = null, suspended_by = null, suspend_reason = null where id = ?", byAdmin.institutionId());
+        jobs.checkCertExpiry();
+        assertThat(mails(byAdmin.institutionId(), "cert-expiring")).hasSize(1);
+        assertThat(mails(bySelf.institutionId(), "cert-expiring")).isEmpty();
+    }
+
+    @Test
+    void theAdminSeesTheWorstLevelAStaleCheckOrThatTheFileCannotBeRead() throws Exception {
+        Cookie in = signIn();
+        JsonNode none = systemHealth(in);
+        assertThat(none.get("status").asString()).as("檔案不存在").isEqualTo("unreadable");
+        assertThat(none.get("message").asString()).isEqualTo("無法讀取系統檢查結果");
+        assertThat(none.get("checkedAt").isNull()).isTrue();
+
+        writeHealthFile(1, CRL_OK, disk("ok", 40));
+        JsonNode ok = systemHealth(in);
+        assertThat(ok.get("status").asString()).isEqualTo("ok");
+        assertThat(ok.has("message")).isFalse();
+        assertThat(ok.get("items")).hasSize(2);
+        assertThat(ok.get("items").get(0).get("daysLeft").asInt()).as("各項欄位原樣轉給前端").isEqualTo(364);
+
+        writeHealthFile(1, CRL_OK, disk("warning", 83));
+        assertThat(systemHealth(in).get("status").asString()).isEqualTo("warning");
+        writeHealthFile(1, disk("warning", 83), "{\"key\":\"time-sync\",\"name\":\"校時\",\"level\":\"critical\",\"message\":\"chrony 沒有在執行\"}");
+        assertThat(systemHealth(in).get("status").asString()).isEqualTo("critical");
+
+        writeHealthFile(47, disk("ok", 40));
+        assertThat(systemHealth(in).get("status").asString()).as("47 小時還沒逾時").isEqualTo("ok");
+        writeHealthFile(49, disk("warning", 83));
+        JsonNode stale = systemHealth(in);
+        assertThat(stale.get("status").asString()).isEqualTo("stale");
+        assertThat(stale.get("items")).as("逾時照樣回傳項目").hasSize(1);
+
+        for (String bad : List.of("not json", "{\"items\":[]}", "{\"checkedAt\":\"2026-11-13T00:00:00Z\"}",
+                "{\"checkedAt\":\"2026-11-13T00:00:00Z\",\"items\":[{\"key\":\"x\",\"level\":\"bad\"}]}",
+                "{\"checkedAt\":\"2026-11-13T00:00:00Z\",\"items\":[{\"key\":\"x\",\"level\":\"ok\",\"expiresAt\":\"not a date\",\"daysLeft\":3}]}")) {
+            Files.writeString(TestProperties.HEALTH_FILE, bad);
+            assertThat(systemHealth(in).get("status").asString()).as(bad).isEqualTo("unreadable");
+        }
+        assertThat(status(mvc.perform(get("/admin/system-health")).andReturn())).as("沒登入").isEqualTo(401);
+    }
+
+    @Test
+    void readingTheSystemHealthEveryTenMinutesDoesNotKeepAnIdleSessionAlive() throws Exception {
+        Cookie in = signIn();
+        writeHealthFile(1, disk("ok", 40));
+        advance(Duration.ofMinutes(10));
+        assertThat(status(mvc.perform(admin(get("/admin/system-health"), in)).andReturn())).isEqualTo(200);
+        advance(Duration.ofMinutes(6));
+        MvcResult r = mvc.perform(admin(get("/admin/system-health"), in)).andReturn();
+        assertThat(status(r)).as("頁面開著、只有背景讀取，16 分鐘沒操作就閒置登出").isEqualTo(401);
+        assertThat(body(r).get("error").get("code").asString()).isEqualTo("SESSION_EXPIRED");
+    }
+
+    @Test
+    void aSystemHealthMailComesOncePerItemAndLevelAndAgainAfterRecovery() throws Exception {
+        setRecipients("system-health", "oncall@bank.example");
+        writeHealthFile(1, CRL_OK, disk("ok", 40));
+        assertThat(jobs.checkSystemHealth()).as("全部正常").isZero();
+
+        writeHealthFile(1, CRL_OK, disk("warning", 83));
+        assertThat(jobs.checkSystemHealth()).as("正常→警告").isEqualTo(1);
+        assertThat(jobs.checkSystemHealth()).as("同一等級不重複").isZero();
+        writeHealthFile(1, CRL_OK, disk("warning", 85));
+        assertThat(jobs.checkSystemHealth()).as("隔天還是警告").isZero();
+        writeHealthFile(1, CRL_OK, disk("critical", 91));
+        assertThat(jobs.checkSystemHealth()).as("警告→嚴重").isEqualTo(1);
+        writeHealthFile(1, CRL_OK, disk("ok", 60));
+        assertThat(jobs.checkSystemHealth()).as("恢復不寄").isZero();
+        writeHealthFile(1, CRL_OK, disk("critical", 95));
+        assertThat(jobs.checkSystemHealth()).as("正常直接跳到嚴重也算").isEqualTo(1);
+        assertThat(messages("system-health")).isEqualTo(3);
+
+        assertThat(app().queryForList("select subject from custody.mail_message where notification_id = 'system-health'", String.class))
+            .contains("【簽名服務】系統檢查異常：資料磁碟（警告）", "【簽名服務】系統檢查異常：資料磁碟（嚴重）");
+        List<String> bodies = app().queryForList("select body from custody.mail_message where notification_id = 'system-health'", String.class);
+        assertThat(bodies).anyMatch(b -> b.contains("說明：用量 83%"));
+        bodies.forEach(b -> assertThat(b).doesNotContain("{{"));
+    }
+
+    @Test
+    void aStaleCheckMailsOnceAndAMissingFileOnlyCountsAfterItWasReadBefore() throws Exception {
+        setRecipients("system-health", "oncall@bank.example");
+        assertThat(jobs.checkSystemHealth()).as("剛部署、還沒跑過第一次檢查").isZero();
+        assertThat(app().queryForObject("select count(*) from custody.system_health_level", Integer.class)).isZero();
+
+        writeHealthFile(49, disk("ok", 40));
+        assertThat(jobs.checkSystemHealth()).as("逾時").isEqualTo(1);
+        assertThat(jobs.checkSystemHealth()).as("一直逾時也只一封").isZero();
+        writeHealthFile(1, disk("ok", 40));
+        assertThat(jobs.checkSystemHealth()).as("恢復").isZero();
+        writeHealthFile(50, disk("ok", 40));
+        assertThat(jobs.checkSystemHealth()).as("又逾時").isEqualTo(1);
+
+        writeHealthFile(1, disk("ok", 40));
+        jobs.checkSystemHealth();
+        Files.delete(TestProperties.HEALTH_FILE);
+        assertThat(jobs.checkSystemHealth()).as("讀到過之後讀不到，當成逾時").isEqualTo(1);
+        assertThat(jobs.checkSystemHealth()).as("持續讀不到不重複").isZero();
+        assertThat(app().queryForList("select body from custody.mail_message where notification_id = 'system-health'", String.class))
+            .anyMatch(b -> b.contains("說明：無法讀取系統檢查結果")).anyMatch(b -> b.contains("已超過 2 天沒有執行"));
+    }
+
+    @Test
+    void hsmFailureMakesOneMailAfterThreeConsecutiveFailuresAndAgainOnlyAfterRecovery() throws Exception {
+        setRecipients("hsm-health", "oncall@bank.example");
+        int before = messages("hsm-health");
+
+        hsm.down = true;
+        jobs.checkHsm();
+        jobs.checkHsm();
+        assertThat(messages("hsm-health")).as("只失敗 2 次").isEqualTo(before);
+        jobs.checkHsm();
+        assertThat(messages("hsm-health")).isEqualTo(before + 1);
+        jobs.checkHsm();
+        jobs.checkHsm();
+        assertThat(messages("hsm-health")).as("持續失敗不重複").isEqualTo(before + 1);
+        List<String> bodies = app().queryForList("select body from custody.mail_message where notification_id = 'hsm-health'", String.class);
+        assertThat(bodies).anyMatch(b -> b.contains("連續失敗 3 次"));
+        bodies.forEach(b -> assertThat(b).doesNotContain("{{"));
+
+        hsm.down = false;
+        jobs.checkHsm();
+        advance(Duration.ofMinutes(10));
+        hsm.down = true;
+        jobs.checkHsm();
+        jobs.checkHsm();
+        assertThat(messages("hsm-health")).as("恢復後只再失敗 2 次").isEqualTo(before + 1);
+        jobs.checkHsm();
+        assertThat(messages("hsm-health")).as("恢復後再連續 3 次失敗").isEqualTo(before + 2);
+    }
+
+    @Test
+    void anOutageWithNoRecipientsMakesNothingUntilARecipientIsAdded() throws Exception {
+        int before = messages("hsm-health");
+        advance(Duration.ofHours(2));
+        hsm.down = true;
+        for (int i = 0; i < 4; i++) jobs.checkHsm();
+        assertThat(messages("hsm-health")).isEqualTo(before);
+        setRecipients("hsm-health", "oncall@bank.example");
+        jobs.checkHsm();
+        assertThat(messages("hsm-health")).as("中斷期間補上收件人，下一次檢查就產生").isEqualTo(before + 1);
+        jobs.checkHsm();
+        assertThat(messages("hsm-health")).isEqualTo(before + 1);
+    }
+
+    private static final Map<String, String> HSM_VALUES = Map.of("時間", "2026-10-30 18:00:00", "連續失敗次數", "3");
+
+    @Test
+    void aDisabledTypeOrOneWithNoRecipientMakesNoMailAndTheOtherTypesAreUnaffected() throws Exception {
+        Cookie in = signIn();
+        int before = messages("hsm-health");
+        assertThat(mail.generate(MailType.HSM_HEALTH, null, HSM_VALUES)).as("沒有收件人").isFalse();
+        assertThat(patchTemplate(in, "hsm-health", "{\"recipients\":[\"Ops@Bank.example\",\"ops@bank.example\",\" \"]}").getResponse().getStatus()).isEqualTo(200);
+        assertThat(app().queryForList("select email from custody.mail_notification_recipient where notification_id = 'hsm-health'", String.class)).as("不分大小寫去重").hasSize(1);
+        assertThat(mail.generate(MailType.HSM_HEALTH, null, HSM_VALUES)).isTrue();
+        assertThat(app().queryForObject("select count(*) from custody.mail_notification where id = 'hsm-health' and last_sent_at is not null", Integer.class)).as("最近寄送").isEqualTo(1);
+
+        patchTemplate(in, "hsm-health", "{\"enabled\":false}");
+        assertThat(mail.generate(MailType.HSM_HEALTH, null, HSM_VALUES)).as("停用").isFalse();
+        assertThat(messages("hsm-health")).isEqualTo(before + 1);
+    }
+
+    @Test
+    void theContactAndTheDesignatedAddressesAreMergedWithoutDuplicates() throws Exception {
+        Seeded s = seed();
+        setRecipients("address-changed", "TECH@client.example", "audit@bank.example");
+        assertThat(mail.generate(MailType.ADDRESS_CHANGED, s.institutionId(), Map.of("舊地址", "0xaaa", "新地址", "0xbbb", "時間", "t"))).isTrue();
+        assertThat(mailTo(mails(s.institutionId(), "address-changed").get(0).get("id"))).as("同一個信箱（不分大小寫）只留一個").containsExactlyInAnyOrder("tech@client.example", "audit@bank.example");
+        app().update("update custody.mail_notification set to_institution_contact = ? where id = 'address-changed'", false);
+        mail.generate(MailType.ADDRESS_CHANGED, s.institutionId(), Map.of("舊地址", "0xaaa", "新地址", "0xbbb", "時間", "t"));
+        List<Map<String, Object>> all = mails(s.institutionId(), "address-changed");
+        assertThat(all).hasSize(2);
+        assertThat(all.stream().map(m -> mailTo(m.get("id"))).toList()).as("沒勾客戶技術聯絡人，只寄指定的信箱")
+            .anyMatch(r -> r.size() == 2 && r.contains("TECH@client.example") && !r.contains("tech@client.example"));
+    }
+
+    @Test
+    void anEditedTemplateAppliesToLaterMailsOnlyAndRestoreDefaultBringsTheOriginalBack() throws Exception {
+        Cookie in = signIn();
+        setRecipients("hsm-health", "oncall@bank.example");
+        mail.generate(MailType.HSM_HEALTH, null, Map.of("時間", "T1", "連續失敗次數", "3"));
+        MvcResult edited = patchTemplate(in, "hsm-health", "{\"subject\":\"改過的主旨 {{時間}}\",\"body\":\"新內文 {{連續失敗次數}}\"}");
+        assertThat(edited.getResponse().getStatus()).as(edited.getResponse().getContentAsString()).isEqualTo(200);
+        mail.generate(MailType.HSM_HEALTH, null, Map.of("時間", "T2", "連續失敗次數", "3"));
+
+        assertThat(app().queryForList("select subject from custody.mail_message where notification_id = 'hsm-health'", String.class))
+            .as("已產生的信不受影響，之後的信用新範本").contains("【簽名服務】HSM 連線異常（T1）", "改過的主旨 T2");
+        assertThat(app().queryForObject("select body from custody.mail_message where notification_id = 'hsm-health' and subject = '改過的主旨 T2'", String.class)).isEqualTo("新內文 3");
+        assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "ok")).isEqualTo(1);
+        assertThat(app().queryForObject("select detail from custody.admin_log where seq > ? and action = 'MAIL_NOTIFICATION_UPDATE'", String.class, logBase)).contains("主旨：改過的主旨", "修改內文");
+
+        MvcResult restored = mvc.perform(admin(post("/admin/mail-notifications/hsm-health/restore-default"), in)).andReturn();
+        assertThat(restored.getResponse().getStatus()).isEqualTo(200);
+        JsonNode view = body(restored);
+        assertThat(view.get("subject").asString()).isEqualTo(MailType.HSM_HEALTH.subject());
+        assertThat(view.get("body").asString()).isEqualTo(MailType.HSM_HEALTH.body());
+        assertThat(view.get("recipients")).as("還原預設只還原主旨與內文").hasSize(1);
+        assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "ok")).isEqualTo(2);
+        assertThat(app().queryForList("select detail from custody.admin_log where seq > ? and action = 'MAIL_NOTIFICATION_UPDATE' order by seq", String.class, logBase).get(1)).contains("還原預設範本");
+    }
+
+    @Test
+    void savingWhatIsAlreadyThereChangesNothingAndWritesNoLog() throws Exception {
+        Cookie in = signIn();
+        String edit = "{\"subject\":\"改過的主旨 {{時間}}\",\"body\":\"新內文\",\"recipients\":[\"Ops@bank.example\",\"audit@bank.example\"]}";
+        JsonNode first = body(patchTemplate(in, "hsm-health", edit));
+        assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "ok")).isEqualTo(1);
+
+        advance(Duration.ofMinutes(5));
+        for (String same : List.of(edit, "{\"enabled\":" + first.get("enabled").asBoolean() + "}", "{\"toInstitutionContact\":" + first.get("toInstitutionContact").asBoolean() + "}",
+            "{\"recipients\":[\"audit@bank.example\",\"Ops@bank.example\"]}")) {
+            MvcResult again = patchTemplate(in, "hsm-health", same);
+            assertThat(again.getResponse().getStatus()).as(same).isEqualTo(200);
+            assertThat(body(again)).as("內容一樣：回現有的那一種信，更新時間不動").isEqualTo(first);
+        }
+        assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "ok")).as("沒有變更（收件人只是換順序也算）不寫操作紀錄").isEqualTo(1);
+
+        JsonNode recased = body(patchTemplate(in, "hsm-health", "{\"recipients\":[\"ops@bank.example\",\"audit@bank.example\"]}"));
+        assertThat(recased.get("recipients").toString()).as("只改大小寫也是變更，要存").contains("ops@bank.example").doesNotContain("Ops@bank.example");
+        assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "ok")).isEqualTo(2);
+
+        mvc.perform(admin(post("/admin/mail-notifications/hsm-health/restore-default"), in)).andReturn();
+        assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "ok")).isEqualTo(3);
+        MvcResult restoredAgain = mvc.perform(admin(post("/admin/mail-notifications/hsm-health/restore-default"), in)).andReturn();
+        assertThat(restoredAgain.getResponse().getStatus()).isEqualTo(200);
+        assertThat(body(restoredAgain).get("subject").asString()).isEqualTo(MailType.HSM_HEALTH.subject());
+        assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "ok")).as("已經是預設內容，再還原一次不寫操作紀錄").isEqualTo(3);
+    }
+
+    @Test
+    void theAdminApiListsEveryTypeAndRefusesBadEdits() throws Exception {
+        Cookie in = signIn();
+        JsonNode list = body(mvc.perform(admin(get("/admin/mail-notifications"), in)).andReturn()).get("data");
+        assertThat(list).hasSize(MailType.values().length).hasSize(11);
+        JsonNode first = list.get(0);
+        assertThat(first.get("id").asString()).isEqualTo("institution-created");
+        assertThat(first.get("placeholders")).isNotEmpty();
+        assertThat(first.get("trigger").asString()).isNotBlank();
+        assertThat(first.has("enabled") && first.has("toInstitutionContact") && first.has("recipients")).isTrue();
+
+        for (String bad : List.of(
+            "{\"subject\":\"  \"}", "{\"body\":\"\"}", "{\"subject\":\"第一行\\n第二行\"}",
+            "{\"subject\":\"含不支援的欄位 {{客戶名稱}}\"}", "{\"body\":\"{{不存在}}\"}",
+            "{\"recipients\":[\"不是信箱\"]}", "{\"recipients\":[\"日本語@bank.example\"]}")) {
+            MvcResult r = patchTemplate(in, "hsm-health", bad);
+            assertThat(status(r)).as(bad).isEqualTo(400);
+        }
+        StringBuilder many = new StringBuilder("{\"recipients\":[");
+        for (int i = 0; i < 21; i++) many.append(i == 0 ? "" : ",").append("\"a").append(i).append("@bank.example\"");
+        assertThat(status(patchTemplate(in, "hsm-health", many + "]}"))).as("最多 20 個").isEqualTo(400);
+        assertThat(status(patchTemplate(in, "no-such-mail", "{}"))).isEqualTo(404);
+        assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "ok")).as("被拒的修改不留紀錄").isZero();
+
+        assertThat(status(mvc.perform(get("/admin/mail-notifications")).andReturn())).as("沒登入").isEqualTo(401);
+        assertThat(status(mvc.perform(patch("/admin/mail-notifications/hsm-health").contentType(MediaType.APPLICATION_JSON).content("{}").cookie(in)).andReturn())).as("沒帶標頭").isEqualTo(403);
+    }
+
+    @Test
+    void aSubjectStaysOneLineAndMissingOrExtraFieldsAreProgrammingErrors() throws Exception {
+        Cookie in = signIn();
+        setRecipients("hsm-health", "oncall@bank.example");
+        patchTemplate(in, "hsm-health", "{\"subject\":\"x {{時間}}\"}");
+        mail.generate(MailType.HSM_HEALTH, null, Map.of("時間", "a\r\nb", "連續失敗次數", "3"));
+        assertThat(app().queryForList("select subject from custody.mail_message where notification_id = 'hsm-health'", String.class)).contains("x a b");
+
+        assertThatThrownBy(() -> mail.generate(MailType.HSM_HEALTH, null, Map.of("時間", "t"))).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("連續失敗次數");
+        assertThatThrownBy(() -> mail.generate(MailType.HSM_HEALTH, null, Map.of("時間", "t", "連續失敗次數", "3", "多的", "x"))).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void aMissingTemplateRowIsCreatedOnTheSpotAndALongSubjectFitsBothDatabases() throws Exception {
+        Cookie in = signIn();
+        // 產生出來的信對應用程式帳號是只能新增的，清掉要用擁有者帳號
+        org.springframework.jdbc.core.JdbcTemplate owner = new org.springframework.jdbc.core.JdbcTemplate(db().dataSource(tw.bsos.hsmsigning.support.TestDb.OWNER));
+        owner.update("delete from custody.mail_message_recipient where message_id in (select id from custody.mail_message where notification_id = 'hsm-health')");
+        owner.update("delete from custody.mail_message where notification_id = 'hsm-health'");
+        owner.update("delete from custody.mail_notification_recipient where notification_id = 'hsm-health'");
+        owner.update("delete from custody.mail_notification where id = 'hsm-health'");
+        assertThat(mail.generate(MailType.HSM_HEALTH, null, Map.of("時間", "t", "連續失敗次數", "3"))).as("範本列不存在時現場補上預設（沒有收件人，所以不產生）").isFalse();
+        assertThat(app().queryForObject("select count(*) from custody.mail_notification where id = 'hsm-health'", Integer.class)).isEqualTo(1);
+        setRecipients("hsm-health", "oncall@bank.example");
+        assertThat(mail.generate(MailType.HSM_HEALTH, null, Map.of("時間", "t", "連續失敗次數", "3"))).isTrue();
+
+        patchTemplate(in, "hsm-health", "{\"subject\":\"{{時間}}\"}");
+        mail.generate(MailType.HSM_HEALTH, null, Map.of("時間", "😀".repeat(400), "連續失敗次數", "3"));
+        String subject = app().queryForList("select subject from custody.mail_message where notification_id = 'hsm-health'", String.class).stream().filter(x -> x.startsWith("😀")).findFirst().orElseThrow();
+        assertThat(subject.getBytes(java.nio.charset.StandardCharsets.UTF_8).length).as("SQL Server 的主旨欄位以位元組算 900").isLessThanOrEqualTo(900);
+        assertThat(subject.codePointCount(0, subject.length())).isLessThanOrEqualTo(300);
+        assertThat(subject).endsWith("…");
+    }
+
+    @Test
+    void theReminderDaysAreSortedAndDeduplicatedAndAWrongSettingStopsTheService() {
+        assertThat(MailJobs.normalizeDays(new int[] {7, 30, 0, 7})).containsExactly(0, 7, 30);
+        assertThatThrownBy(() -> MailJobs.normalizeDays(new int[] {})).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> MailJobs.normalizeDays(new int[] {30, -1})).isInstanceOf(IllegalArgumentException.class);
+    }
+}

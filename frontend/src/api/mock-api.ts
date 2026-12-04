@@ -1,0 +1,33 @@
+import * as mock from '@/mock/admin-api'
+import type { AdminApi } from './types'
+
+export const mockApi: AdminApi = {
+  restoreSession: async () => mock.loadSession(),
+  login: mock.login,
+  startPasswordReset: mock.startPasswordReset,
+  completeLogin: (code, factor) => mock.completeLogin(code, factor),
+  finishPasswordReset: mock.finishPasswordReset,
+  keepAlive: async () => {},
+  lockedUntil: mock.lockedUntil,
+  logout: async (session, reason) => mock.logout(session, reason),
+  changePassword: mock.changePassword,
+  rescueStatus: mock.rescueStatus,
+  regenerateRescueKit: mock.regenerateRescueKit,
+  startMfaReset: mock.startMfaReset,
+  finishMfaReset: mock.finishMfaReset,
+  createInstitution: mock.createInstitution,
+  updateInstitution: async (session, id, patch) => mock.updateInstitution(session, id, patch),
+  suspendInstitution: mock.suspendInstitution,
+  resumeInstitution: mock.resumeInstitution,
+  changeAddress: mock.changeAddress,
+  replaceClientCert: mock.replaceClientCert,
+  regenerateActivationCode: mock.regenerateActivationCode,
+  revokeApiKey: mock.revokeApiKey,
+  updateIpAllowlist: mock.updateIpAllowlist,
+  addSignLockKey: mock.addSignLockKey,
+  removeSignLockKey: mock.removeSignLockKey,
+  updateSignLock: mock.updateSignLock,
+  systemHealth: async () => mock.systemHealth(),
+  updateMailNotification: async (session, id, patch) => mock.updateMailNotification(session, id, patch),
+  restoreMailDefault: async (session, id) => mock.restoreMailDefault(session, id),
+}

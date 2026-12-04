@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+Nothing has been released yet. The first release will be 0.0.1.
+
+### Added
+
+- Signing: `POST /v1/sign` accepts a 32-byte digest and signs it with the customer's own key in the HSM (PKCS#11, verified on Thales Luna). Keys are generated in the HSM and cannot be exported.
+- Customer connection checks: API key, customer status, client certificate (mTLS) and source IP allowlist, with rate limits at the gateway.
+- API key delivery without a person in the middle: one-time activation codes, and rotation and revocation by the customer.
+- Self-service suspend: a customer can suspend its whole account with one API call.
+- Sign lock: a signing address can require signatures from the customer's approvers before a request goes to the HSM.
+- Admin console: sign-in with a password and an authenticator app (TOTP), password confirmation for high-risk actions, and recovery envelopes.
+- Logs: customer API calls and an append-only log of administrator actions, with filters and CSV export.
+- Notification emails: 11 kinds with editable subject and body, generated and stored in the database for your own mail system to send.
+- Databases: PostgreSQL and SQL Server.
+- Deployment: Docker Compose files that build the images from source and start everything in order, with scheduled jobs and certificate renewal in containers; Docker and Podman both work. Scripts for running your own CA.
+- Demo mode: the admin console with the backend, the HSM and the customer API simulated in the browser.
+- Customer API documentation, an OpenAPI 3.1 specification and an example client.

@@ -1,0 +1,11 @@
+/* accent：主要按鈕、選中頁籤底線、核取方塊、必填星號；ring：焦點環；selected：選中列的底色。 */
+:root, .dark {
+    --brand-accent: #00446A;
+    --brand-accent-strong: #003151;
+    --brand-accent-tint: #EEF8FF;
+    --brand-ink: #3A3A3A;
+    --brand-ink-hover: #222222;
+    --primary-tint: #EEF8FF;
+    --surface-selected: #F2F8FD;
+    --ring: #00B2FF;
+}

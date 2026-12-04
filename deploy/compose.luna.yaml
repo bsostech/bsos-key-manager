@@ -1,0 +1,28 @@
+# 後端接 Luna HSM：在 .env 的 COMPOSE_FILE 加上這個檔才接。Luna 客戶端裝在主機（host/luna-install.sh），
+# 唯讀掛進後端容器；容器裡不放廠商的程式。三個非照做不可的地方：
+#   - 加入主機的 hsmusers 群組：Luna 有些函式庫只給這個群組讀，沒有的話初始化回 CKR_GENERAL_ERROR
+#   - lock 資料夾掛可寫的 tmpfs：Luna 在這裡放跨程式的鎖（Chrystoki.conf 的 MutexFolder）
+#   - plugins 資料夾蓋成空的：NTLS 用不到裡面的叢集與雲端外掛，叢集外掛會讓 JVM 結束時當掉（Thales 已知問題 LUNA-31392 的做法是移走它）
+services:
+  backend:
+    group_add:
+      - "${HSM_LUNA_GID:?在 .env 填 hsmusers 群組的編號（先跑 host/luna-install.sh，再 getent group hsmusers）}"
+    environment:
+      CUSTODY_HSM_PKCS11_LIBRARY: /usr/safenet/lunaclient/lib/libCryptoki2_64.so
+      CUSTODY_HSM_PKCS11_SLOT: ${HSM_LUNA_SLOT:-0}
+    volumes:
+      - /usr/safenet/lunaclient:/usr/safenet/lunaclient:ro
+      # 憑證與 CA 在設定裡寫的就是這個路徑；/etc/Chrystoki.conf 是 Luna 預設讀的位置
+      - /opt/hsm/config/luna:/opt/hsm/config/luna:ro
+      - /opt/hsm/config/luna/Chrystoki.conf:/etc/Chrystoki.conf:ro
+      # 連 HSM 的客戶端私鑰：掛在跟主機同一個路徑，主機的 vtl 與容器共用同一份 Chrystoki.conf
+      - ${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}/HSM_LUNA_CLIENT_KEY:${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}/HSM_LUNA_CLIENT_KEY:ro
+    tmpfs:
+      - /usr/safenet/lunaclient/lock:mode=1777
+      - /usr/safenet/lunaclient/plugins
+    secrets:
+      - CUSTODY_HSM_PIN
+
+secrets:
+  CUSTODY_HSM_PIN:
+    file: ${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}/CUSTODY_HSM_PIN

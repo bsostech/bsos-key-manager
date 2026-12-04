@@ -1,0 +1,51 @@
+# 依賴與建置產物
+node_modules
+dist
+dist-ssr
+*.zip
+*.tsbuildinfo
+.vite
+coverage
+
+# 環境變數與祕密（只提交範本）
+.env
+.env.*
+!.env.example
+*.local
+
+# 憑證與金鑰（mTLS 客戶端憑證、私鑰等不進版控）
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+# 例外：後端測試用的客戶端憑證（只有憑證，沒有私鑰）
+!backend/src/test/resources/certs/client-a.pem
+
+# 日誌
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# 編輯器與系統
+.DS_Store
+.idea
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# AI 工具的本機狀態
+.omc/
+.claude/settings.local.json
+
+# 本機測試產生的 CA、憑證、祕密與資料（deploy/local/setup.sh）
+deploy/local/.state
+
+__pycache__/
+
+# 驗收時產生的測試憑證申請檔、API Key 明文
+*.csr
+*.apikey
