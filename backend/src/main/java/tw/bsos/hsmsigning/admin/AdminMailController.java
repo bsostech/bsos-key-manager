@@ -1,5 +1,6 @@
 package tw.bsos.hsmsigning.admin;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -9,29 +10,55 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import jakarta.servlet.http.HttpServletRequest;
 import tw.bsos.hsmsigning.admin.AdminAuthService.Principal;
 import tw.bsos.hsmsigning.admin.MailTemplateService.Patch;
+import tw.bsos.hsmsigning.mail.SmtpSettings;
 
-/** 後台「郵件通知管理」API（/admin/mail-notifications）。查詢只要已登入；修改要帶 X-Custody-Admin 標頭。 */
+/**
+ * 後台「郵件通知管理」API（/admin/mail-notifications、/admin/mail-deliveries）。查詢只要已登入；修改與寄測試信要帶 X-Custody-Admin 標頭。
+ * 清單附 sendingEnabled（寄信功能是否開啟）與 smtp（目前生效的寄信設定摘要、最近一次寄出與失敗；關閉時是 null）。
+ */
 @RestController
 public class AdminMailController extends AdminControllerBase {
     record PatchBody(String subject, String body, Boolean enabled, Boolean toInstitutionContact, List<String> recipients) {}
 
+    record TestBody(String email) {}
+
     private final AdminAuthService auth;
     private final MailTemplateService templates;
+    private final MailDeliveryAdminService deliveries;
+    private final SmtpSettings smtp;
 
-    AdminMailController(AdminAuthService auth, MailTemplateService templates) {
+    AdminMailController(AdminAuthService auth, MailTemplateService templates, MailDeliveryAdminService deliveries, SmtpSettings smtp) {
         this.auth = auth;
         this.templates = templates;
+        this.deliveries = deliveries;
+        this.smtp = smtp;
     }
 
     @GetMapping("/admin/mail-notifications")
     ResponseEntity<Map<String, Object>> list(HttpServletRequest req) {
         auth.authenticate(token(req), ip(req));
-        return ok(Map.of("data", templates.list()), null);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("data", templates.list());
+        body.put("sendingEnabled", smtp.enabled());
+        body.put("smtp", deliveries.smtpStatus());
+        return ok(body, null);
+    }
+
+    @GetMapping("/admin/mail-deliveries")
+    ResponseEntity<Map<String, Object>> deliveries(HttpServletRequest req, @RequestParam Map<String, String> query) {
+        auth.authenticate(token(req), ip(req));
+        return ok(deliveries.list(query), null);
+    }
+
+    @PostMapping("/admin/mail-notifications/test")
+    ResponseEntity<Map<String, Object>> sendTest(HttpServletRequest req, @RequestBody(required = false) TestBody body) {
+        return ok(deliveries.sendTest(writer(req), body == null ? null : body.email()), null);
     }
 
     @PatchMapping("/admin/mail-notifications/{id}")

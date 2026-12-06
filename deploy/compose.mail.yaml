@@ -1,0 +1,22 @@
+# 開啟內建寄送通知信（SMTP）才疊。寄信的設定填在 .env 的 HSM_MAIL_SMTP_*；SMTP 密碼放祕密檔 CUSTODY_MAIL_SMTP_PASSWORD，
+# 不需要認證（沒填 HSM_MAIL_SMTP_USERNAME）時放一個空檔。SMTP 伺服器的 CA 憑證（選用）放 ${HSM_CONFIG}/mail/，這個資料夾在準備資料夾時就建好（平常是空的）。
+# 後端本來就在連得出去的 hsm 網路上，不另外接網路；防火牆要讓主機連得到 SMTP 伺服器。見 deploy/README.md「9. 寄出通知信」
+services:
+  backend:
+    environment:
+      CUSTODY_MAIL_SMTP_ENABLED: "true"
+      CUSTODY_MAIL_SMTP_HOST: ${HSM_MAIL_SMTP_HOST:?填 SMTP 主機}
+      CUSTODY_MAIL_SMTP_PORT: ${HSM_MAIL_SMTP_PORT:-}
+      CUSTODY_MAIL_SMTP_SECURITY: ${HSM_MAIL_SMTP_SECURITY:-starttls}
+      CUSTODY_MAIL_SMTP_USERNAME: ${HSM_MAIL_SMTP_USERNAME:-}
+      CUSTODY_MAIL_SMTP_FROM: ${HSM_MAIL_SMTP_FROM:?填寄件人}
+      CUSTODY_MAIL_SMTP_CA_FILE: ${HSM_MAIL_SMTP_CA_FILE:-}
+      CUSTODY_MAIL_SMTP_TLS_SKIP_VERIFY: ${HSM_MAIL_SMTP_TLS_SKIP_VERIFY:-false}
+    volumes:
+      - ${HSM_CONFIG:-/opt/hsm/config}/mail:/opt/hsm/config/mail:ro,z
+    secrets:
+      - CUSTODY_MAIL_SMTP_PASSWORD
+
+secrets:
+  CUSTODY_MAIL_SMTP_PASSWORD:
+    file: ${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}/CUSTODY_MAIL_SMTP_PASSWORD

@@ -110,7 +110,9 @@
 | `io.micrometer:micrometer-observation` | 1.17.2 | Apache-2.0 | backend |
 | `is-fullwidth-code-point` | 3.0.0 | MIT | frontend |
 | `isows` | 1.0.7 | MIT | frontend |
+| `jakarta.activation:jakarta.activation-api` | 2.1.4 | EDL 1.0 | backend |
 | `jakarta.annotation:jakarta.annotation-api` | 3.0.0 | EPL-2.0 或 GPL-2.0（Classpath Exception） | backend |
+| `jakarta.mail:jakarta.mail-api` | 2.1.5 | EPL 2.0 | backend |
 | `locate-path` | 5.0.0 | MIT | frontend |
 | `lucide-react` | 1.61.0 | ISC | frontend |
 | `org.apache.logging.log4j:log4j-api` | 2.25.5 | Apache-2.0 | backend |
@@ -120,6 +122,8 @@
 | `org.apache.tomcat.embed:tomcat-embed-websocket` | 11.0.27 | Apache-2.0 | backend |
 | `org.bouncycastle:bcprov-jdk18on` | 1.86 | Bouncy Castle Licence（條款同 MIT） | backend |
 | `org.checkerframework:checker-qual` | 3.55.1 | MIT | backend |
+| `org.eclipse.angus:angus-activation` | 2.0.3 | 見聲明全文 | backend |
+| `org.eclipse.angus:angus-mail` | 2.0.5 | 見聲明全文 | backend |
 | `org.flywaydb:flyway-core` | 12.4.0 | Apache-2.0 | backend |
 | `org.flywaydb:flyway-database-postgresql` | 12.4.0 | Apache-2.0 | backend |
 | `org.flywaydb:flyway-sqlserver` | 12.4.0 | Apache-2.0 | backend |

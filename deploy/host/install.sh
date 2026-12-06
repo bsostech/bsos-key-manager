@@ -10,7 +10,7 @@ warn() { echo "警告：$1" >&2; logger -t hsm-deploy -p user.warning "$1"; }
 
 # 這幾個資料夾在主機稽核的監看範圍內：已經存在就不再建，否則每次部署都會留下 success=no 的紀錄。
 # 755 不是保護用的權限，已存在時不再校正；祕密資料夾的 700 才要每次確認
-for d in /opt/hsm/config /opt/hsm/config/tls /opt/hsm/config/gateway; do [[ -d "$d" ]] || install -d -m 755 "$d"; done
+for d in /opt/hsm/config /opt/hsm/config/tls /opt/hsm/config/gateway /opt/hsm/config/mail; do [[ -d "$d" ]] || install -d -m 755 "$d"; done
 # 每日系統檢查的容器以 10003 執行，結果由它寫；分割維護的容器以 10002 執行（跟 migrate 相同），備份由它寫
 install -d -m 755 -o 10003 -g 10003 /opt/hsm/data/health
 install -d -m 755 /opt/hsm/data/archive

@@ -121,12 +121,12 @@ public class LogQueryService {
         return "\"" + t.replace("\"", "\"\"") + "\"";
     }
 
-    private static String row(List<?> cells) {
+    static String row(List<?> cells) {
         return String.join(",", cells.stream().map(LogQueryService::cell).toList());
     }
 
     /** UTF-8 加 BOM（Excel 才認得中文），換行用 CRLF。 */
-    private static byte[] csv(List<String> lines) {
+    static byte[] csv(List<String> lines) {
         return ("﻿" + String.join("\r\n", lines) + "\r\n").getBytes(StandardCharsets.UTF_8);
     }
 

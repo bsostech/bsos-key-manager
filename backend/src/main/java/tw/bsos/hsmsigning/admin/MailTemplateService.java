@@ -1,6 +1,7 @@
 package tw.bsos.hsmsigning.admin;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -13,10 +14,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import tw.bsos.hsmsigning.admin.AdminAuthService.Principal;
+import tw.bsos.hsmsigning.mail.MailDeliveryStore;
 import tw.bsos.hsmsigning.mail.MailService;
 import tw.bsos.hsmsigning.mail.MailStore;
 import tw.bsos.hsmsigning.mail.MailStore.Template;
 import tw.bsos.hsmsigning.mail.MailType;
+import tw.bsos.hsmsigning.mail.SmtpSettings;
 
 /**
  * 後台「郵件通知管理」：每一種信的範本（主旨、內文）、啟用與否、收件人。改了寫一筆操作紀錄，內容沒變就不存也不記；之後產生的信用新的設定，
@@ -31,13 +34,20 @@ public class MailTemplateService {
     /** 沒帶的欄位維持原樣。 */
     public record Patch(String subject, String body, Boolean enabled, Boolean toInstitutionContact, List<String> recipients) {}
 
+    /** 每種信顯示最近幾天的寄送失敗數。 */
+    static final Duration FAILED_WITHIN = Duration.ofDays(7);
+
     private final MailStore store;
+    private final MailDeliveryStore deliveries;
+    private final SmtpSettings smtp;
     private final AdminStore adminStore;
     private final Clock clock;
     private final TransactionTemplate tx;
 
-    MailTemplateService(MailStore store, AdminStore adminStore, Clock clock, TransactionTemplate tx) {
+    MailTemplateService(MailStore store, MailDeliveryStore deliveries, SmtpSettings smtp, AdminStore adminStore, Clock clock, TransactionTemplate tx) {
         this.store = store;
+        this.deliveries = deliveries;
+        this.smtp = smtp;
         this.adminStore = adminStore;
         this.clock = clock;
         this.tx = tx;
@@ -45,10 +55,11 @@ public class MailTemplateService {
 
     public List<Map<String, Object>> list() {
         Map<String, Template> byId = store.list().stream().collect(Collectors.toMap(Template::id, t -> t));
+        Map<String, Long> failed = failedByType();
         List<Map<String, Object>> out = new ArrayList<>();
         for (MailType type : MailType.values()) {
             Template t = byId.get(type.id());
-            if (t != null) out.add(view(type, t));
+            if (t != null) out.add(view(type, t, failed));
         }
         return out;
     }
@@ -94,10 +105,15 @@ public class MailTemplateService {
             adminStore.insertAdminLog(p.username(), p.displayName(), AdminAction.MAIL_NOTIFICATION_UPDATE, type.id(), type.label(),
                 String.join("；", changes), p.ip(), "ok");
         });
-        return view(type, store.find(type.id()));
+        return view(type, store.find(type.id()), failedByType());
     }
 
-    private Map<String, Object> view(MailType type, Template t) {
+    /** 寄信功能關閉時是 null（畫面不顯示失敗數）。 */
+    private Map<String, Long> failedByType() {
+        return smtp.enabled() ? deliveries.failedSinceByType(clock.instant().minus(FAILED_WITHIN)) : null;
+    }
+
+    private Map<String, Object> view(MailType type, Template t, Map<String, Long> failed) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", type.id());
         m.put("name", type.label());
@@ -111,6 +127,7 @@ public class MailTemplateService {
         m.put("recipients", store.recipients(t.id()));
         m.put("lastSentAt", t.lastSentAt() == null ? null : t.lastSentAt().toString());
         m.put("updatedAt", t.updatedAt() == null ? null : t.updatedAt().toString());
+        m.put("failedLast7Days", failed == null ? null : failed.getOrDefault(type.id(), 0L));
         return m;
     }
 

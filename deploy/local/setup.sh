@@ -7,7 +7,7 @@ STATE="$HERE/.state"
 export HSM_PKI_DIR="$STATE/pki" HSM_PKI_NOPASS=1 HSM_PKI_YES=1 HSM_PKI_CA_NAME="hsm-signing local test"
 PKI="$HERE/../pki/pki.sh"
 CONF="$STATE/config"
-mkdir -p "$CONF/tls" "$CONF/secrets" "$CONF/gateway" "$STATE/data/health" "$STATE/data/archive/call_log" "$STATE/clients"
+mkdir -p "$CONF/tls" "$CONF/secrets" "$CONF/gateway" "$CONF/mail" "$STATE/data/health" "$STATE/data/archive/call_log" "$STATE/clients"
 
 "$PKI" init
 [[ -f "$HSM_PKI_DIR/server-ca/issued/server-ip.crt" ]] || "$PKI" issue-server-ip 127.0.0.1

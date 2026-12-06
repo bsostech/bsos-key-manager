@@ -1,0 +1,22 @@
+# 本機用：後端開啟內建寄送通知信，寄到 Mailpit（收信的假 SMTP 伺服器），在 http://127.0.0.1:8025 看信。由 compose.sh 一律疊上。
+# 跟正式的 compose.mail.yaml 不同：Mailpit 不加密、不認證，所以不需要密碼的祕密檔
+services:
+  mailpit:
+    image: docker.io/axllent/mailpit:v1.33.1
+    restart: unless-stopped
+    ports:
+      - 127.0.0.1:8025:8025
+    networks:
+      hsm:
+        ipv4_address: 172.30.0.40
+
+  backend:
+    environment:
+      CUSTODY_MAIL_SMTP_ENABLED: "true"
+      CUSTODY_MAIL_SMTP_HOST: 172.30.0.40
+      CUSTODY_MAIL_SMTP_PORT: "1025"
+      CUSTODY_MAIL_SMTP_SECURITY: none
+      CUSTODY_MAIL_SMTP_FROM: 簽名服務 <noreply@bank.example>
+    depends_on:
+      mailpit:
+        condition: service_started
