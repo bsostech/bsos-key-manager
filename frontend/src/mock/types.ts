@@ -190,8 +190,8 @@ export type AdminAction =
   | '登記客戶端憑證' | '更換客戶端憑證'
   | '綁定驗證器' | '重新綁定驗證器' | '產生救援信封' | '重新產生救援信封' | '以備援碼登入' | '以密碼重設碼重設密碼'
   | '產生啟用碼' | '撤銷 API Key'
-  | '更新 IP 白名單' | '更新郵件通知'
-  | '匯出呼叫紀錄' | '匯出操作紀錄'
+  | '更新 IP 白名單' | '更新郵件通知' | '寄測試信'
+  | '匯出呼叫紀錄' | '匯出操作紀錄' | '匯出通知信寄送紀錄'
   | '新增簽核鎖位址' | '移除簽核鎖位址' | '開啟簽核鎖' | '關閉簽核鎖' | '調整簽核鎖門檻'
 
 /**
@@ -228,8 +228,50 @@ export interface MailNotification {
   toInstitutionContact: boolean
   /** 其他指定收件人 */
   recipients: string[]
+  /** 最近一次產生的時間（畫面寫「最近產生」）。 */
   lastSentAt?: string
   updatedAt?: string
+  /** 最近 7 天寄送失敗的收件人數；prod 由後端算（寄信功能關閉時是 null），mock 沒有這個欄位，由寄送紀錄算。 */
+  failedLast7Days?: number | null
+}
+
+/**
+ * 目前生效的寄信設定（部署時由維運人員設定，後台只能看、不能改）。密碼不給前端，只看有沒有帳號。
+ * certificate：system＝只信任系統內建的 CA；ca-file＝另外信任一張 CA 檔；skip-verify＝不驗證（應急）；none＝不加密，沒有憑證。
+ */
+export interface MailSmtpConfig {
+  host: string
+  port: number
+  security: 'starttls' | 'tls' | 'none'
+  username?: string
+  from: string
+  certificate: 'system' | 'ca-file' | 'skip-verify' | 'none'
+  /** 最近一次寄出、最近一次失敗（時間與錯誤）。prod 由後端從寄送紀錄查；mock 不存，畫面由寄送紀錄算。 */
+  lastSentAt?: string
+  lastFailedAt?: string
+  lastError?: string
+}
+
+/** 寄送狀態：sending 是正在寄、還沒寫回結果（後端算出來的，資料庫裡仍是 pending）。 */
+export type MailDeliveryStatus = 'pending' | 'sending' | 'sent' | 'failed'
+
+/** 內建寄送通知信的寄送紀錄：每封信的每個收件人一筆。 */
+export interface MailDelivery {
+  messageId: string
+  /** 通知信的 id（例如 call-anomaly）與名稱 */
+  type: string
+  typeName: string
+  institutionId?: string
+  subject: string
+  email: string
+  status: MailDeliveryStatus
+  attempts: number
+  lastError?: string
+  createdAt: string
+  /** 還沒寄出時的下次嘗試時間 */
+  nextAttemptAt?: string
+  sentAt?: string
+  failedAt?: string
 }
 
 export interface AdminSession {
@@ -242,7 +284,7 @@ export interface AdminSession {
 }
 
 export interface State {
-  version: 14
+  version: 15
   seededAt: string
   institutions: Institution[]
   addresses: SigningAddress[]
@@ -252,6 +294,12 @@ export interface State {
   callLogs: CallLog[]
   adminLogs: AdminLog[]
   mailNotifications: MailNotification[]
+  /** 寄信功能是否開啟（後端 CUSTODY_MAIL_SMTP_ENABLED）。 */
+  mailSendingEnabled: boolean
+  /** 寄信功能開啟時的設定；關閉時沒有。 */
+  mailSmtp?: MailSmtpConfig
+  /** mock：寄送紀錄。prod 不放在 store，「寄送紀錄」分頁依篩選向後端查。 */
+  mailDeliveries: MailDelivery[]
   /** 示範用：種子客戶的 API Key 明文（正式系統不存在此欄位）。 */
   demoSecrets: Record<string, string>
 }

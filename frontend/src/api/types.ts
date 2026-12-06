@@ -51,4 +51,6 @@ export interface AdminApi {
   updateMailNotification(session: AdminSession, id: string, patch: Partial<Pick<MailNotification, 'enabled' | 'toInstitutionContact' | 'recipients' | 'subject' | 'body'>>): Promise<void>
   /** 主旨與內文還原成預設並儲存，啟用與否、收件人不動。 */
   restoreMailDefault(session: AdminSession, id: string): Promise<void>
+  /** 寄一封固定內容的測試信；寄不出去丟 PasswordError（訊息可直接顯示）。寄信功能關閉時也是。 */
+  sendTestMail(session: AdminSession, email: string): Promise<void>
 }

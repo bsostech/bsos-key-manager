@@ -12,7 +12,7 @@ import { recoverBindingSigner } from './sign-lock'
 import { bindingProblem, LOCK_ADDRESS_RE, LOCK_NOTE_MAX, MAX_LOCK_KEYS, MAX_THRESHOLD, NO_SIGN_LOCK, shortAddress } from '@/lib/sign-lock'
 import { ACTIVATION_HOURS, IDLE_TIMEOUT_MINUTES, LOCK_POLICY, expireGraceKey, MFA_ISSUER, PasswordError, RESCUE_BACKUP_COUNT, formatFingerprint, nextInstitutionCode, normalizeFingerprint, passwordProblems } from '@/api/shared'
 import type { CompleteLoginResult, LoginFailure, LoginResult, NewInstitutionInput, RescueKit, RescueStatus, SecondFactor, SystemHealth } from '@/api/shared'
-import { todayTpe } from '@/lib/format'
+import { isValidEmail, todayTpe } from '@/lib/format'
 import { cleanProfile, profileProblems, type Profile } from '@/lib/institution-profile'
 import type { ActivationCode, AdminAction, AdminLog, AdminSession, ClientCert, Hex, Institution, MailNotification, SignLock, SigningAddress } from './types'
 import brand from '@brand/brand.json'
@@ -631,6 +631,7 @@ export function systemHealth(): SystemHealth {
   const day = 86_400_000
   const expiry = (days: number) => ({ expiresAt: new Date(checked + days * day).toISOString(), daysLeft: days })
   return {
+    mailDelivery: mailDeliveryHealth(now),
     status: 'ok',
     checkedAt: new Date(checked).toISOString(),
     items: [
@@ -666,7 +667,38 @@ export function restoreMailDefault(session: AdminSession, id: string) {
   updateMailNotification(session, id, { subject: d.subject, body: d.body }, '還原預設範本')
 }
 
-export function logExport(session: AdminSession, action: '匯出呼叫紀錄' | '匯出操作紀錄', detail: string) {
+/**
+ * 寄測試信：示範模式不真的寄，只照後端的規則檢查、寫操作紀錄。寄信功能關閉時不能寄；每分鐘最多 5 封。
+ */
+const testMailTimes = new Map<string, number[]>()
+export async function sendTestMail(session: AdminSession, raw: string) {
+  await sleep(400)
+  if (!getState().mailSendingEnabled) throw new PasswordError('寄信功能未開啟，無法寄測試信。')
+  const email = raw.trim()
+  if (!email) throw new PasswordError('請輸入收件信箱。')
+  if (email.length > 254 || !isValidEmail(email) || /[^\x00-\x7f]/.test(email)) throw new PasswordError(`收件信箱格式不正確：${email}`)
+  // 與後端相同：每位管理員各算
+  const nowMs = Date.now()
+  const times = (testMailTimes.get(session.username) ?? []).filter((t) => t > nowMs - 60_000)
+  if (times.length >= 5) throw new PasswordError('測試信每分鐘最多寄 5 封，請稍後再試。')
+  testMailTimes.set(session.username, [...times, nowMs])
+  log(session, '寄測試信', email)
+}
+
+/** 示範的寄送狀態：照後端的規則由寄送紀錄算；寄信功能關閉時是 null。 */
+function mailDeliveryHealth(nowMs: number): SystemHealth['mailDelivery'] {
+  const s = getState()
+  if (!s.mailSendingEnabled) return null
+  const pending = s.mailDeliveries.filter((d) => d.status === 'pending' || d.status === 'sending')
+  const oldest = pending.map((d) => d.createdAt).sort()[0] ?? null
+  const failedLast24h = s.mailDeliveries.filter((d) => d.status === 'failed' && d.failedAt && Date.parse(d.failedAt) >= nowMs - 86_400_000).length
+  const age = oldest ? nowMs - Date.parse(oldest) : 0
+  const overdue = age > 300_000
+  const level = age > 3_600_000 ? 'critical' : overdue || failedLast24h > 0 ? 'warning' : 'ok'
+  return { level, pending: pending.length, oldestPendingAt: oldest, failedLast24h, overdue }
+}
+
+export function logExport(session: AdminSession, action: '匯出呼叫紀錄' | '匯出操作紀錄' | '匯出通知信寄送紀錄', detail: string) {
   log(session, action, detail)
 }
 

@@ -7,29 +7,34 @@ import { BrandLockup } from '@/components/shared/BrandMark'
 import { cn } from '@/lib/utils'
 import { API_MODE, refreshInstitutions, refreshMail, RESCUE_LOW_WATERMARK, rescueStatus, systemHealth, type SystemHealth } from '@/api'
 import { fmtDateTime } from '@/lib/format'
-import { systemHealthItemsBySeverity, systemHealthItemValue, systemHealthLines, systemHealthSummary } from '@/lib/system-health'
+import { mailDeliveryLine, systemHealthItemsBySeverity, systemHealthItemValue, systemHealthLines, systemHealthSummary } from '@/lib/system-health'
 import { Badge } from '@/components/shared/Badge'
 import type { AdminSession } from '@/mock/types'
 import { watch, type Live } from './live-refresh'
+import type { DeliveriesPreset } from '@/lib/mail'
 
-export type TabKey = 'institutions' | 'calls' | 'audit' | 'mail'
+export type TabKey = 'institutions' | 'calls' | 'audit' | 'mail' | 'deliveries'
 
 export const TABS: { key: TabKey; label: string }[] = [
+  // 管理頁在前、紀錄頁在後
   { key: 'institutions', label: '客戶管理' },
+  { key: 'mail', label: '郵件通知管理' },
   { key: 'calls', label: '客戶 API 呼叫紀錄' },
   { key: 'audit', label: '管理員操作紀錄' },
-  { key: 'mail', label: '郵件通知管理' },
+  { key: 'deliveries', label: '通知信寄送紀錄' },
 ]
 
-/** 哪些頁籤自動重抓（規則見 live-refresh.ts）；兩個紀錄頁每次切過去自己會查，不在這裡。 */
+/** 哪些頁籤自動重抓（規則見 live-refresh.ts）；三個紀錄頁每次切過去自己會查，不在這裡。 */
 const LIVE: Partial<Record<TabKey, Live>> = {
   institutions: { load: refreshInstitutions, pollMs: 60_000 },
   mail: { load: refreshMail },
 }
 
-export function Shell({ tab, onTabChange, session, onLogout, demoMenu, onChangePassword, onResetMfa, onRegenerateRescue, children }: {
+export function Shell({ tab, onTabChange, onOpenMailDeliveries, session, onLogout, demoMenu, onChangePassword, onResetMfa, onRegenerateRescue, children }: {
   tab: TabKey
   onTabChange: (t: TabKey) => void
+  /** 頁首提示列的通知信寄送那一行，連到「通知信寄送紀錄」頁籤：有信卡著就預帶「等待寄出」，否則預帶「失敗」。 */
+  onOpenMailDeliveries: (preset?: DeliveriesPreset) => void
   session: AdminSession
   onLogout: () => void
   /** 示範項目，只有 mock 模式有；沒給就不出現在選單（字樣由呼叫端帶入，prod 的建置產物才不會含示範字樣） */
@@ -79,7 +84,8 @@ export function Shell({ tab, onTabChange, session, onLogout, demoMenu, onChangeP
     return watch(live, entered)
   }, [tab])
   const healthLines = health ? systemHealthLines(health) : []
-  const healthCritical = healthLines.some((l) => l.tone === 'critical')
+  const mailLine = health ? mailDeliveryLine(health.mailDelivery) : null
+  const healthCritical = healthLines.some((l) => l.tone === 'critical') || mailLine?.tone === 'critical'
 
   return (
     <div className="flex min-h-dvh flex-col bg-[var(--bg-page)] px-6 pt-6 pb-5 md:px-12 md:pt-8 md:pb-6">
@@ -126,7 +132,7 @@ export function Shell({ tab, onTabChange, session, onLogout, demoMenu, onChangeP
             </DropdownMenu.Root>
           </div>
         </div>
-        {healthLines.length > 0 && (
+        {(healthLines.length > 0 || mailLine) && (
           <div
             role="status"
             className={cn(
@@ -139,6 +145,17 @@ export function Shell({ tab, onTabChange, session, onLogout, demoMenu, onChangeP
             <Warning size={18} weight="fill" className="mt-0.5 shrink-0" />
             <ul className="min-w-0 flex-1 space-y-0.5">
               {healthLines.map((l) => <li key={l.text}>{l.text}</li>)}
+              {mailLine && (
+                <li className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                  <span>{mailLine.text}</span>
+                  {tab !== 'deliveries' && (
+                    <Button size="sm" variant="outline" className="shrink-0"
+                      onClick={() => onOpenMailDeliveries({ status: mailLine.preset })}>
+                      查看寄送紀錄
+                    </Button>
+                  )}
+                </li>
+              )}
             </ul>
           </div>
         )}

@@ -125,9 +125,27 @@ export interface SystemHealthItem {
   message?: string
 }
 
+/**
+ * 通知信寄送狀態（後端查資料庫算的，跟主機的系統檢查分開）：有信超過 5 分鐘沒寄出、或 24 小時內有寄送失敗是 warning，
+ * 有信超過 1 小時沒寄出是 critical。
+ */
+export interface MailDeliveryHealth {
+  level: 'ok' | 'warning' | 'critical'
+  /** 還沒寄出的收件人數 */
+  pending: number
+  /** 最舊一封還沒寄出的信產生的時間 */
+  oldestPendingAt: string | null
+  /** 最近 24 小時寄送失敗的收件人數 */
+  failedLast24h: number
+  /** 有信超過 5 分鐘還沒寄出（門檻在後端；提示文字與連到寄送紀錄時預帶的狀態看它） */
+  overdue: boolean
+}
+
 /** 系統檢查結果。status：最嚴重的等級；stale 是超過 2 天沒有更新；unreadable 是結果檔不存在或格式不對。 */
 export interface SystemHealth {
   status: 'ok' | 'warning' | 'critical' | 'stale' | 'unreadable'
   checkedAt: string | null
   items: SystemHealthItem[]
+  /** 通知信寄送狀態，不影響 status；寄信功能關閉時是 null。 */
+  mailDelivery?: MailDeliveryHealth | null
 }

@@ -1,5 +1,5 @@
 /**
- * prod：客戶管理與郵件通知的操作。每個動作的回應就是操作後的完整資料（新增客戶是新客戶的詳情，郵件通知是改完的那一種信），
+ * prod：客戶管理與郵件通知的操作（寄測試信沒有資料要套，只看成功與否）。每個動作的回應就是操作後的完整資料（新增客戶是新客戶的詳情，郵件通知是改完的那一種信），
  * 直接套進畫面讀的 store、不再重抓：操作後再重抓整份，列表讀取失敗或卡住時，剛完成的操作在畫面上就看不到。
  *
  * 後端的錯誤訊息本來就是寫給人看的，直接當 PasswordError 顯示。
@@ -11,7 +11,7 @@ import { ApiError, request } from './http'
 
 type Institutions = Pick<AdminApi, 'createInstitution' | 'updateInstitution' | 'suspendInstitution' | 'resumeInstitution' | 'changeAddress' | 'replaceClientCert'
   | 'regenerateActivationCode' | 'revokeApiKey' | 'updateIpAllowlist' | 'addSignLockKey' | 'removeSignLockKey' | 'updateSignLock'
-  | 'updateMailNotification' | 'restoreMailDefault'>
+  | 'updateMailNotification' | 'restoreMailDefault' | 'sendTestMail'>
 
 type Json = Record<string, unknown>
 const path = (id: string, rest = '') => `/admin/institutions/${encodeURIComponent(id)}${rest}`
@@ -92,5 +92,9 @@ export const institutions: Institutions = {
 
   restoreMailDefault: (_session, id) => run(async () => {
     applyMail(await request<Json>('POST', `/admin/mail-notifications/${encodeURIComponent(id)}/restore-default`))
+  }),
+
+  sendTestMail: (_session, email) => run(async () => {
+    await request<Json>('POST', '/admin/mail-notifications/test', { email })
   }),
 }
