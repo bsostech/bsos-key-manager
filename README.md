@@ -24,7 +24,7 @@ The documentation linked below is in Traditional Chinese.
 - **Sign lock** – a signing address can require signatures from the customer's own approvers; the request goes to the HSM only once the threshold is met.
 - **Admin console** – sign-in with a password and an authenticator app (TOTP), with the password asked again for high-risk actions. Recovery envelopes cover a lost authenticator or a forgotten password.
 - **Logs** – customer API calls and administrator actions. The action log is append-only: it cannot be changed or deleted, which database permissions enforce. Both can be filtered and exported as CSV.
-- **Notification emails** – 11 kinds, such as an expiring certificate, a changed address or unusual calls, with subject and body editable in the console. Emails are generated and stored in the database but not sent; to send them, connect your own mail system as described under 「通知信怎麼送出去」 in [`docs/design.md`](docs/design.md).
+- **Notification emails** – 11 kinds, such as an expiring certificate, a changed address or unusual calls, with subject and body editable in the console. Emails are stored in the database. With built-in sending turned on (SMTP, off by default) the backend sends them, retries when sending fails, and the console shows the delivery status of every recipient. You can instead leave it off and have your own mail system read and send them, as described under 「通知信怎麼送出去」 in [`docs/design.md`](docs/design.md); setup is under 「9. 寄出通知信」 in [`deploy/README.md`](deploy/README.md).
 
 The full rules for each feature are in [`docs/design.md`](docs/design.md).
 

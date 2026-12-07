@@ -521,6 +521,27 @@ abstract class AbstractMailTest extends AdminTestBase {
         assertThat(subject).endsWith("…");
     }
 
+    /** 寄信功能預設關閉：信只產生、不寄出，後台看得到但不能寄測試信。開啟時的行為在 AbstractMailDeliveryTest。 */
+    @Test
+    void withSendingOffMailIsOnlyStoredAndTheAdminSeesSendingIsOff() throws Exception {
+        setRecipients("hsm-health", "ops@bank.example");
+        assertThat(mail.generateOnce(MailType.HSM_HEALTH, null, "off:" + hex(8), Map.of("時間", "t", "連續失敗次數", "3"))).isTrue();
+        assertThat(app().queryForObject("select count(*) from custody.mail_delivery", Integer.class)).as("沒有寄送列，之後開啟也不會補寄").isZero();
+
+        Cookie in = signIn();
+        assertThat(systemHealth(in).get("mailDelivery").isNull()).isTrue();
+        JsonNode list = body(mvc.perform(admin(get("/admin/mail-notifications"), in)).andReturn());
+        assertThat(list.get("sendingEnabled").asBoolean()).isFalse();
+        assertThat(list.get("smtp").isNull()).as("關閉時不給設定").isTrue();
+        assertThat(list.get("data").get(0).get("failedLast7Days").isNull()).isTrue();
+        assertThat(body(mvc.perform(admin(get("/admin/mail-deliveries"), in)).andReturn()).get("data")).isEmpty();
+
+        MvcResult test = mvc.perform(admin(post("/admin/mail-notifications/test").contentType(MediaType.APPLICATION_JSON).content("{\"email\":\"a@bank.example\"}"), in)).andReturn();
+        assertThat(status(test)).isEqualTo(409);
+        assertThat(errorCode(test)).isEqualTo("MAIL_SENDING_DISABLED");
+        assertThat(logRows("MAIL_TEST_SEND", "ok") + logRows("MAIL_TEST_SEND", "failed")).isZero();
+    }
+
     @Test
     void theReminderDaysAreSortedAndDeduplicatedAndAWrongSettingStopsTheService() {
         assertThat(MailJobs.normalizeDays(new int[] {7, 30, 0, 7})).containsExactly(0, 7, 30);

@@ -77,6 +77,8 @@ services:
 
   backend:
     <<: *hardened
+    # 停止時給後端 40 秒：後端自己的關閉時限是 30 秒（進行中的簽名、寄到一半的通知信做完），compose 預設 10 秒就強制結束
+    stop_grace_period: 40s
     image: ${HSM_IMAGE_PREFIX:-localhost/hsm-signing}/backend:${HSM_VERSION:?設定映像檔標籤（版本或 git commit）}
     environment:
       CUSTODY_DB_URL: jdbc:postgresql://172.30.2.40:5432/custody

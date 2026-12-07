@@ -38,7 +38,7 @@ abstract class AbstractSchemaTest {
             String.class);
         assertThat(tables).contains(
             "institution", "institution_ip_allowlist", "signing_address", "activation_code", "api_key",
-            "sign_request", "call_log", "admin_log", "mail_notification", "mail_notification_recipient", "system_health_level",
+            "sign_request", "call_log", "admin_log", "mail_notification", "mail_notification_recipient", "mail_message", "mail_message_recipient", "mail_delivery", "system_health_level",
             "address_sign_lock", "sign_lock_key", "sign_request_approval");
     }
 
@@ -131,6 +131,37 @@ abstract class AbstractSchemaTest {
         assertThatThrownBy(() -> ro.update(
             "insert into custody.admin_log (admin, admin_name, action, detail, ip, result) values ('a', 'n', 'T', 'd', '127.0.0.1', 'ok')"))
             .isInstanceOf(DataAccessException.class);
+    }
+
+    /** 寄送紀錄：只能改寄送狀態的欄位，不能改是哪封信、寄給誰，也不能刪；唯讀帳號看得到。通知信本身仍然只能新增。 */
+    @Test
+    void mailDeliveryOnlyLetsTheApplicationUpdateDeliveryState() {
+        String notification = "mail-" + shortId(), message = "msg-" + shortId();
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        app().update("insert into custody.mail_notification (id, subject, body, enabled, to_institution_contact) values (?, 's', 'b', ?, ?)", notification, true, false);
+        app().update("insert into custody.mail_message (id, notification_id, dedupe_key, subject, body, created_at) values (?, ?, ?, 's', 'b', ?)", message, notification, message, now);
+        app().update("insert into custody.mail_message_recipient (message_id, email) values (?, 'a@bank.example')", message);
+        app().update("insert into custody.mail_delivery (message_id, email, status, attempts, next_attempt_at, created_at) values (?, 'a@bank.example', 'pending', 0, ?, ?)",
+            message, now, now);
+
+        assertThatThrownBy(() -> app().update("insert into custody.mail_delivery (message_id, email, status, attempts, next_attempt_at, created_at) values (?, 'other@bank.example', 'pending', 0, ?, ?)",
+            message, now, now)).as("收件人要是這封信的收件人").isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> app().update("update custody.mail_delivery set status = 'lost' where message_id = ?", message)).isInstanceOf(DataAccessException.class);
+
+        assertThatCode(() -> app().update("""
+            update custody.mail_delivery set status = 'failed', attempts = 3, next_attempt_at = ?, lease_until = ?, last_error = 'x', sent_at = ?, failed_at = ?
+            where message_id = ?""", now, now, now, now, message)).doesNotThrowAnyException();
+        assertThatThrownBy(() -> app().update("update custody.mail_delivery set email = 'b@bank.example' where message_id = ?", message))
+            .as("不能改收件人").isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> app().update("update custody.mail_delivery set created_at = ? where message_id = ?", now, message))
+            .as("不能改產生時間").isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> app().update("delete from custody.mail_delivery where message_id = ?", message)).as("不能刪").isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> app().execute("truncate table custody.mail_delivery")).isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> app().update("update custody.mail_message set subject = 'x' where id = ?", message)).as("信本身仍然只能新增").isInstanceOf(DataAccessException.class);
+
+        JdbcTemplate ro = as(TestDb.READONLY);
+        assertThat(ro.queryForObject("select count(*) from custody.mail_delivery where message_id = ?", Integer.class, message)).isEqualTo(1);
+        assertThatThrownBy(() -> ro.update("update custody.mail_delivery set status = 'sent' where message_id = ?", message)).isInstanceOf(DataAccessException.class);
     }
 
     @Test

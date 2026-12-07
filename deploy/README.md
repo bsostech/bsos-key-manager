@@ -10,8 +10,9 @@ BSOS Key Manager 用 compose 起七個容器（用 Let's Encrypt 時多一個）
 | 從原始碼建映像檔 | Docker Hub（基底映像檔）、Maven Central、npm registry、Ubuntu 與 Debian 的套件庫 | 用內部的鏡像站，或在能連外的電腦建好再推到內部的倉庫 |
 | 用網域連、憑證用 Let's Encrypt | Docker Hub（certbot 映像檔）、Let's Encrypt；Let's Encrypt 也要從外面連得到 80 埠 | 只用 IP 連，或用自有 CA 發的網域憑證 |
 | 校時 | 環境裡的 NTP | 指向內部的 NTP |
+| 開啟寄出通知信（見「9. 寄出通知信」） | 營運單位的 SMTP 伺服器（後端連出） | 信寄不出去，後台頁首提示「通知信寄送」異常，24 小時內恢復的信會補寄 |
 
-所以內網的環境可以部署：只用 IP 連，映像檔由內部的來源提供。只用 IP 連時，後端、資料庫與排程容器都不連外。
+所以內網的環境可以部署：只用 IP 連，映像檔由內部的來源提供。只用 IP 連、沒開寄出通知信時，後端、資料庫與排程容器都不連外。
 
 這份文件的順序：
 
@@ -33,7 +34,7 @@ deploy/local/compose.sh up -d --build           # 從原始碼建映像檔，再
 deploy/local/seed-test-client.sh                # 直接在資料庫建測試客戶（本機沒有 HSM，後台新增客戶會回 503；要接 SoftHSM 見下面的「本機接 SoftHSM」）
 ```
 
-`compose.sh` 只是帶上 `.state/env` 的 `docker compose`，兩種連法都開，並疊上 `compose.build.yaml`（從原始碼建映像檔）。本機的埠：客戶 API `https://127.0.0.1:10443`，後台 `https://127.0.0.1:18443`；用網域連時 `sign-api.localhost`、`sign-admin.localhost` 走 10443。伺服器憑證由本機產生的 CA 發，瀏覽器會警告，`curl` 要加 `--cacert deploy/local/.state/server-ca.pem`。
+`compose.sh` 只是帶上 `.state/env` 的 `docker compose`，兩種連法都開，並疊上 `compose.build.yaml`（從原始碼建映像檔）與 `local/compose.mailpit.yaml`（後端開啟寄出通知信，寄到收信用的 Mailpit，在 `http://127.0.0.1:8025` 看信）。要在本機寄到真正的 SMTP 伺服器（例如測試 Gmail），照「9. 寄出通知信」準備密碼檔，再把 `HSM_MAIL_SMTP_*` 寫進 `deploy/local/.state/mail.env`（`setup.sh` 不會覆寫它）：有這個檔時 `compose.sh` 改疊正式的 `compose.mail.yaml`，刪掉就回到 Mailpit。本機的埠：客戶 API `https://127.0.0.1:10443`，後台 `https://127.0.0.1:18443`；用網域連時 `sign-api.localhost`、`sign-admin.localhost` 走 10443。伺服器憑證由本機產生的 CA 發，瀏覽器會警告，`curl` 要加 `--cacert deploy/local/.state/server-ca.pem`。
 
 ```bash
 S=deploy/local/.state
@@ -105,7 +106,7 @@ deploy/local/seed-test-client.sh
 容器不是用 root 執行，各自要寫的資料夾得先建好、擁有者設對：
 
 ```bash
-install -d -m 755 /opt/hsm/config /opt/hsm/config/tls /opt/hsm/config/gateway
+install -d -m 755 /opt/hsm/config /opt/hsm/config/tls /opt/hsm/config/gateway /opt/hsm/config/mail   # mail/：寄出通知信用到內部 CA 時放 CA 憑證，平常是空的
 install -d -m 755 /opt/hsm/data /opt/hsm/data/postgres /opt/hsm/data/archive
 install -d -m 755 -o 10003 -g 10003 /opt/hsm/data/health                # 每日系統檢查的容器寫結果
 install -d -m 700 -o 10002 -g 10002 /opt/hsm/data/archive/call_log      # 分割維護的容器寫備份
@@ -273,6 +274,55 @@ getent group hsmusers | cut -d: -f3                            # 安裝時建的
 docker compose up -d --force-recreate --no-deps backend
 ```
 
+### 9. 寄出通知信（選用）
+
+預設信只產生、存進資料庫，不寄出（見 `docs/design.md`「通知信怎麼送出去」）。開啟內建寄送後，後端用 SMTP 把之後產生的每一封信，分別寄給每個收件人。開啟之前產生的信不會補寄。已經自己接了程式讀表寄信的，兩種做法只能選一種，不然收件人會收到兩封。
+
+只支援 SMTP。Microsoft 365 OAuth、Graph API、Teams、簡訊等其他管道屬於商業版功能或客製開發，見 repo 的 README「關於 BSOS」。
+
+① 向管理郵件的人拿到 SMTP 伺服器的位址、埠、加密方式，以及寄件人信箱。需要認證的話，另外拿一組帳號密碼。大部分機構的內部郵件 relay 用 IP 白名單放行，不需要帳號密碼，這時請對方把這台主機的 IP 加進白名單。
+
+用 Microsoft 365（Exchange Online）的話，自 2026 年 12 月底起，帳號密碼認證（SMTP AUTH Basic）預設停用。請改走內部的 relay，或請管理員在 Microsoft 365 設一個以 IP 放行的 connector，這兩種都不用帳號密碼。
+
+② 防火牆讓主機連得到 SMTP 伺服器。後端容器連出去時走的是主機的網路，所以主機連得到就可以。SMTP 伺服器裝在同一台主機上時，`HSM_MAIL_SMTP_HOST` 不能填 `localhost`（在容器裡指的是容器自己），要填主機的 IP。
+
+③ 放 SMTP 密碼的祕密檔。不需要認證時，放一個空檔：
+
+```bash
+D=/opt/hsm/config/secrets        # 祕密放別處時換成 HSM_SECRETS_DIR 的值
+put() { cat > "$D/$1"; chown root:root "$D/$1"; chmod 0440 "$D/$1"; setfacl -m "$2" "$D/$1"; }
+read -rsp 'SMTP 密碼（不需要認證就直接按 Enter）：' P && printf '%s' "$P" | put CUSTODY_MAIL_SMTP_PASSWORD g:10001:r; unset P
+```
+
+④ `.env` 的 `COMPOSE_FILE` 加上 `compose.mail.yaml`，並填 `HSM_MAIL_SMTP_*`：
+
+| 設定 | 預設 | 說明 |
+|---|---|---|
+| `HSM_MAIL_SMTP_HOST` | （必填） | SMTP 伺服器 |
+| `HSM_MAIL_SMTP_SECURITY` | `starttls` | `starttls`、`tls`（一連上就加密）或 `none`（不加密，只給內網不認證的 relay 用，啟動時會印警告） |
+| `HSM_MAIL_SMTP_PORT` | 依加密方式 | `starttls` 用 587，`tls` 用 465，`none` 用 25 |
+| `HSM_MAIL_SMTP_USERNAME` | （空） | 不填就不認證。填了就一定要有密碼檔；選 `none` 時不能填 |
+| `HSM_MAIL_SMTP_FROM` | （必填） | 寄件人，可以帶顯示名稱，例如 `簽名服務 <noreply@bank.example>` |
+| `HSM_MAIL_SMTP_CA_FILE` | （空） | SMTP 伺服器的憑證是內部 CA 或自簽發的時候，把 CA 憑證（PEM）放進 `/opt/hsm/config/mail/`（第 2 步建好的資料夾），這裡填容器裡的路徑，例如 `/opt/hsm/config/mail/smtp-ca.pem`。後端除了系統內建的 CA，也會信任這張 |
+| `HSM_MAIL_SMTP_TLS_SKIP_VERIFY` | `false` | 設成 `true` 就不驗證 SMTP 伺服器的憑證，有被中間人攔截的風險，只能臨時應急用，正式環境請改用 CA 檔。不能跟 CA 檔同時設定，啟動時會印警告 |
+
+設定不正確時後端不會啟動，日誌開頭是「內建寄送通知信的設定不正確」。啟動成功時，日誌有一行「內建寄送通知信：開啟，SMTP …」。
+
+⑤ 重建後端：`docker compose up -d --force-recreate --no-deps backend`。接著在後台「郵件通知管理」按「寄信設定」：確認彈窗裡的伺服器資訊跟你填的一樣，再用「寄測試信」寄一封到自己的信箱，確認收得到。
+
+**寄送規則**：
+- 每 10 秒寄一批。寄不出去時，依序在 1 分鐘、5 分鐘、30 分鐘、2 小時後重試，之後每 2 小時重試一次。
+- 信要在產生後 24 小時內寄出：寄不出去時，下一次重試會超過 24 小時就不再等、直接標記失敗（例如一直連不上時，最後一次嘗試在第 22 小時 36 分左右）；超過 24 小時還沒寄的信，寄出前就標記失敗，不補寄。
+- 每封信最多寄 25 秒，超過就斷線，算暫時失敗、照上面的規則重試。
+- 伺服器拒收某個收件人（5xx）時，直接標記失敗。認證失敗、寄件人被拒、連不上、逾時都會重試，設定修好之後 24 小時內的信會補寄。
+- 後台頁首的「通知信寄送」提示：有信超過 5 分鐘還沒寄出，或 24 小時內有寄送失敗，顯示警告；有信超過 1 小時還沒寄出，顯示嚴重。
+- 寄送失敗不會產生「系統檢查異常」信，因為信本來就寄不出去。
+- 寄送紀錄在後台的「通知信寄送紀錄」頁籤，也可以用唯讀帳號查 `mail_delivery` 資料表。
+
+**要關掉**：`COMPOSE_FILE` 拿掉 `compose.mail.yaml`，重建後端。關掉期間產生的信不會寄出，之後重新開啟也不會補寄。還沒寄出的信，重新開啟時如果已經超過 24 小時，會直接標記失敗。
+
+**多個後端**：所有後端的寄信設定要一致。同一封信只會由其中一個後端寄出。不過，如果後端剛把信寄出、還沒記下結果就掛了，10 分鐘後這封信會再寄一次，所以收件人偶爾可能收到重複的信。
+
 ### 升級與退版
 
 **升級**：把 repo 更新到新版（`.env` 留著），`.env` 的 `HSM_VERSION` 改成新版本，再 `docker compose up -d --build`（從倉庫拉映像檔的不用 `--build`）。migration 會先跑，跑完才換後端。資料在 `HSM_DATA`，只換容器。
@@ -426,7 +476,7 @@ done
 |---|---|---|
 | `gateway` | nginx：TLS、客戶端憑證驗證與撤銷檢查、Host 白名單、限速，轉給後端或後台頁面 | 主機 443（客戶 API）、8443（後台）；有網域時另開 80 |
 | `frontend` | 後台頁面與客戶 API 文件的靜態檔 | 無 |
-| `backend` | 後端服務 | 無 |
+| `backend` | 後端服務 | 無（開啟寄出通知信時連 SMTP 伺服器） |
 | `postgres` | PostgreSQL 18，資料放在 `HSM_DATA` | 無 |
 | `migrate` | 資料庫好了就跑一次 Flyway，結束後後端才啟動 | 無 |
 | `call-log-maintenance` | 排程：呼叫紀錄的分割維護 | 無 |
@@ -452,7 +502,7 @@ done
 ```
 /opt/hsm/
   deploy/   這個資料夾：compose 檔、.env、gateway/、postgres/、certbot/、host/
-  config/   設定與憑證：tls/、gateway/、letsencrypt/（用 Let's Encrypt 時）、luna/（接 HSM 時）；祕密放硬碟時在 secrets/
+  config/   設定與憑證：tls/、gateway/、letsencrypt/（用 Let's Encrypt 時）、luna/（接 HSM 時）、mail/（寄出通知信用到 CA 憑證時）；祕密放硬碟時在 secrets/
   data/     postgres/、health/（每日系統檢查結果）、archive/（呼叫紀錄的備份）、acme/（用 Let's Encrypt 時）
 ```
 
@@ -462,6 +512,7 @@ done
 |---|---|---|
 | `/opt/hsm/config/tls/` | `server-ip.crt`／`.key`、`server-domain.crt`／`.key`、`client-ca.pem`（信任的客戶端 CA）、`client-ca.crl`（撤銷清單） | 憑證 644；私鑰 600，擁有者 uid 101（閘道容器的使用者） |
 | `HSM_SECRETS_DIR` | 一個祕密一個檔（見下表），由維運人員或祕密管理工具放。預設 `/opt/hsm/config/secrets`（硬碟）；有祕密管理工具在每次開機時寫回來，可以改成記憶體裡的資料夾（例如 `/run/hsm/secrets`），不寫硬碟、不進備份。改了之後跑 `host/install.sh`，硬碟上原本的祕密要等新資料夾裡每一個都有了才會刪，缺的話只會警告 | 擁有者 root，資料夾 700，檔案 440，用 ACL 只給讀它的容器使用者 |
+| `/opt/hsm/config/mail/` | 開啟寄出通知信時：SMTP 伺服器的 CA 憑證（選用），唯讀掛進後端 | 644 |
 | `/opt/hsm/config/gateway/admin-allow.conf` | 後台的來源 IP 名單：`allow 203.0.113.0/24;` 一行一個，最後一行 `deny all;`，與防火牆的管理員 IP 名單相同 | 644 |
 | `/opt/hsm/data/postgres` | 資料庫 | 資料庫容器自己管理 |
 | `/opt/hsm/data/health`、`/opt/hsm/data/archive/call_log` | 每日系統檢查的結果、呼叫紀錄的備份 | 擁有者分別是 uid 10003、10002（兩個排程容器的使用者） |
@@ -487,6 +538,7 @@ done
 | `CUSTODY_ADMIN_TOTP_KEY` | backend | 10001 | 驗證器密鑰的加密鑰匙（Base64 的 32 bytes），**不能換**：換了已綁定的驗證器就解不開 |
 | `CUSTODY_ADMIN_INITIAL_PASSWORD` | backend | 10001 | 管理員初始密碼，綁定驗證器後把內容清空 |
 | `CUSTODY_GATEWAY_SHARED_SECRET` | backend | 10001 | 閘道共用祕密 |
+| `CUSTODY_MAIL_SMTP_PASSWORD` | backend | 10001 | 開啟寄出通知信時：SMTP 密碼，不需要認證就放空檔（疊 `compose.mail.yaml` 才用到） |
 | `CUSTODY_HSM_PIN` | backend | 10001 | 接 HSM 時：分割區的 PIN。分割區預設錯 10 次鎖住，後端錯一次就不再登入 |
 | `HSM_LUNA_CLIENT_KEY` | backend | 10001 | 接 Luna 時：連 HSM 的客戶端私鑰（NTLS）。後端容器把它掛在主機上同一個路徑，`Chrystoki.conf` 指向這裡 |
 | `gateway_secret.conf` | gateway | 101 | 同一個共用祕密，寫成 `proxy_set_header X-Gateway-Secret "…";` 一行。共用祕密只用十六進位字元（例如 `openssl rand -hex 32`）：`$`、`"` 會被 nginx 當成變數或弄壞設定 |

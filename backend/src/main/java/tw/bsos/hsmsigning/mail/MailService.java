@@ -25,8 +25,9 @@ import tw.bsos.hsmsigning.mail.MailStore.InstitutionInfo;
 import tw.bsos.hsmsigning.mail.MailStore.Template;
 
 /**
- * 產生通知信：依目前的範本與收件人設定，把主旨、內文、收件人算好存進 mail_message；不寄出。
- * 該種信停用、或收件人是空的（沒勾客戶技術聯絡人、也沒指定信箱）時不產生。產生時更新「最近寄送」。
+ * 產生通知信：依目前的範本與收件人設定，把主旨、內文、收件人算好存進 mail_message。
+ * 該種信停用、或收件人是空的（沒勾客戶技術聯絡人、也沒指定信箱）時不產生。產生時更新「最近產生」（last_sent_at）。
+ * 寄信功能開啟時，同一個交易裡每個收件人多寫一列 mail_delivery，由 {@link MailDelivery} 寄出；關閉時只產生、不寄出。
  * <ul>
  *   <li>{@link #generate}：事件觸發，跟著呼叫端的交易走：業務操作回滾，信也不會留下。</li>
  *   <li>{@link #generateOnce}：排程用，自己一個交易，以 dedupe_key 擋掉重複（排程重跑、服務重啟）。</li>
@@ -43,11 +44,15 @@ public class MailService {
     private static final int ELLIPSIS_UTF8_BYTES = "…".getBytes(StandardCharsets.UTF_8).length;
 
     private final MailStore store;
+    private final MailDeliveryStore deliveries;
+    private final SmtpSettings smtp;
     private final Clock clock;
     private final TransactionTemplate tx;
 
-    MailService(MailStore store, Clock clock, TransactionTemplate tx) {
+    MailService(MailStore store, MailDeliveryStore deliveries, SmtpSettings smtp, Clock clock, TransactionTemplate tx) {
         this.store = store;
+        this.deliveries = deliveries;
+        this.smtp = smtp;
         this.clock = clock;
         this.tx = tx;
     }
@@ -113,8 +118,9 @@ public class MailService {
             LOG.info("通知信沒有收件人，不產生：{}", type.id());
             return false;
         }
-        store.insertMessage(id, type.id(), institutionId, dedupeKey,
-            subject(render(t.subject(), all)), render(t.body(), all), clock.instant(), to);
+        Instant now = clock.instant();
+        store.insertMessage(id, type.id(), institutionId, dedupeKey, subject(render(t.subject(), all)), render(t.body(), all), now, to);
+        if (smtp.enabled()) deliveries.insert(id, to, now);
         return true;
     }
 

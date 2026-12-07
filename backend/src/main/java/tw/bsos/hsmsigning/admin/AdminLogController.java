@@ -21,7 +21,7 @@ import tw.bsos.hsmsigning.admin.LogQueryService.Export;
 import tw.bsos.hsmsigning.api.ClientErrorCodes;
 
 /**
- * 後台查紀錄與匯出 CSV（/admin/call-logs、/admin/admin-logs）。查詢只要已登入；
+ * 後台查紀錄與匯出 CSV（/admin/call-logs、/admin/admin-logs，以及通知信寄送紀錄的匯出 /admin/mail-deliveries/export）。查詢只要已登入；
  * 匯出會寫一筆操作紀錄，所以是 POST，要帶 X-Custody-Admin 標頭。
  */
 @RestController
@@ -41,12 +41,25 @@ public class AdminLogController extends AdminControllerBase {
         }
     }
 
+    record DeliveryExportBody(String type, String status, String from, String to) {
+        Map<String, String> toMap() {
+            Map<String, String> m = new LinkedHashMap<>();
+            m.put("type", type);
+            m.put("status", status);
+            m.put("from", from);
+            m.put("to", to);
+            return m;
+        }
+    }
+
     private final AdminAuthService auth;
     private final LogQueryService logs;
+    private final MailDeliveryAdminService deliveries;
 
-    AdminLogController(AdminAuthService auth, LogQueryService logs) {
+    AdminLogController(AdminAuthService auth, LogQueryService logs, MailDeliveryAdminService deliveries) {
         this.auth = auth;
         this.logs = logs;
+        this.deliveries = deliveries;
     }
 
     @GetMapping("/admin/call-logs")
@@ -84,6 +97,12 @@ public class AdminLogController extends AdminControllerBase {
     ResponseEntity<byte[]> exportAdminLogs(HttpServletRequest req, @RequestBody(required = false) ExportBody body) {
         Principal p = writer(req);
         return csv(logs.exportAdminLogs(p, body == null ? Map.of() : body.toMap()));
+    }
+
+    @PostMapping("/admin/mail-deliveries/export")
+    ResponseEntity<byte[]> exportMailDeliveries(HttpServletRequest req, @RequestBody(required = false) DeliveryExportBody body) {
+        Principal p = writer(req);
+        return csv(deliveries.export(p, body == null ? Map.of() : body.toMap()));
     }
 
     private static ResponseEntity<byte[]> csv(Export e) {

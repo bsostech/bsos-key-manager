@@ -214,22 +214,29 @@ Nonce: <16 碼小寫十六進位>
 
 ## 郵件通知管理
 
-十一種通知信的範本、啟用與否、收件人。查詢只要已登入；修改要帶 `X-Custody-Admin` 標頭。信只產生、不寄出：存在 `mail_message`（主旨、內文、收件人是產生當下算好的結果）。
+十一種通知信的範本、啟用與否、收件人，以及寄送紀錄與寄測試信。查詢只要已登入；修改與寄測試信要帶 `X-Custody-Admin` 標頭。信存在 `mail_message`（主旨、內文、收件人是產生當下算好的結果）；開啟內建寄送（`CUSTODY_MAIL_SMTP_ENABLED`，預設關閉）時由後端寄出，規則見 `docs/design.md`「通知信怎麼送出去」。
 
 | 端點 | 說明 |
 |---|---|
-| `GET /admin/mail-notifications` | 十一種信，每種有 `id`、`name`、`trigger`、`description`、`placeholders`（可代入的欄位）、`subject`、`body`、`enabled`、`toInstitutionContact`、`recipients`、`lastSentAt`（最近一次產生）、`updatedAt` |
+| `GET /admin/mail-notifications` | `data` 是十一種信，每種有 `id`、`name`、`trigger`、`description`、`placeholders`（可代入的欄位）、`subject`、`body`、`enabled`、`toInstitutionContact`、`recipients`、`lastSentAt`（最近一次產生，畫面寫「最近產生」）、`updatedAt`、`failedLast7Days`（最近 7 天寄送失敗的收件人數，寄信功能關閉時是 `null`）；`sendingEnabled` 是寄信功能是否開啟；`smtp` 是目前生效的寄信設定，寄信功能關閉時是 `null`：`host`、`port`、`security`（`starttls`、`tls`、`none`）、`username`（不認證時 `null`）、`from`、`certificate`（`system` 系統內建的 CA、`ca-file` 另加 CA 檔、`skip-verify` 不驗證、`none` 不加密），以及從寄送紀錄查的 `lastSentAt`、`lastFailedAt`、`lastError`。不含密碼，後台也不能修改這些設定（由部署設定決定） |
 | `PATCH /admin/mail-notifications/{id}` | 只送要改的欄位：`subject`、`body`、`enabled`、`toInstitutionContact`、`recipients`。回改完的那一種信。寫一筆操作紀錄 `MAIL_NOTIFICATION_UPDATE`（更新郵件通知），說明列出改了什麼；送來的內容和現有的一樣時不存、不寫操作紀錄，照樣回 200 與現有的那一種信 |
 | `POST /admin/mail-notifications/{id}/restore-default` | 主旨與內文還原成預設，啟用與否與收件人不動。回還原後的那一種信。同樣寫一筆操作紀錄；本來就是預設內容時不存、不寫 |
+| `GET /admin/mail-deliveries` | 寄送紀錄：每封信的每個收件人一列，依產生時間新的在前。篩選 `type`（通知信的 `id`）、`status`（`pending`、`sent`、`failed`）、`from`、`to`（產生日期，台北時間，規則同紀錄查詢），分頁 `page`、`pageSize`（預設 20、最多 100）。每列有 `messageId`、`type`、`typeName`、`institutionId`、`subject`、`email`、`status`（多一種 `sending`：正在寄、還沒寫回結果）、`attempts`、`lastError`、`createdAt`、`nextAttemptAt`（還沒寄出時的下次嘗試時間）、`sentAt`、`failedAt`；`page` 有 `page`、`pageSize`、`total`。寄信功能關閉時只看得到開啟期間的紀錄 |
+| `POST /admin/mail-deliveries/export` | 匯出寄送紀錄的 CSV：本文 `type`、`status`、`from`、`to`（同上）。規則同「匯出 CSV」（上限、公式防護、BOM 與 CRLF、先寫操作紀錄才交出內容）；欄位是產生時間、信件、客戶、主旨、收件人、狀態、嘗試次數、寄出時間、失敗時間、下次嘗試、最後錯誤，檔名 `mail-deliveries-<from>-<to>.csv`。操作紀錄 `MAIL_DELIVERY_EXPORT`（匯出通知信寄送紀錄），說明是期間、信件、狀態、筆數 |
+| `POST /admin/mail-notifications/test` | 寄測試信：`email`。內容固定、不含客戶資料，當下直接寄出，不存進 `mail_message`、不進寄送紀錄。成功回 `email`。成功與失敗都寫一筆操作紀錄 `MAIL_TEST_SEND`（寄測試信），說明是收件信箱，失敗時加上原因。不再驗一次密碼，每位管理員每分鐘最多 5 封 |
 
 - 主旨一行、最長 300 字；內文最長 10000 字；主旨與內文只能用該種信的 `placeholders` 列的欄位（`{{欄位}}`），用了別的欄位回 `400 INVALID_REQUEST`。收件人最多 20 個，不分大小寫去重。改範本不再驗一次密碼。
-- 產生一封信：客戶技術聯絡人（有勾選時）在前，指定信箱在後，不分大小寫去重。該種信停用、或收件人是空的時**不產生**。每次產生更新「最近寄送」。代入的值若有換行（例如停用原因），主旨裡換成空白。
+- 產生一封信：客戶技術聯絡人（有勾選時）在前，指定信箱在後，不分大小寫去重。該種信停用、或收件人是空的時**不產生**。每次產生更新「最近產生」（`lastSentAt`）。代入的值若有換行（例如停用原因），主旨裡換成空白。
 - 事件觸發的信：客戶建立、啟用完成、簽名地址變更、憑證更換、API Key 撤銷（含重新產生啟用碼）、客戶停用與恢復（含客戶自助凍結）。排程的信：憑證即將到期（到期前 30 天、7 天、當天各一封，停用與自助凍結的客戶不提醒，天數由設定 `custody.mail.cert-reminder-days` 調整）、呼叫異常（每個台北整點窗口，每家客戶：至少 15 次呼叫且 5xx 失敗率超過 10%，或因來源 IP 不在白名單被拒超過 20 次）、HSM 連線異常（每分鐘健康檢查，連續 3 次失敗）、系統檢查異常（見下一節）。
 
 | 狀態 | 代碼 | 什麼時候 |
 |---|---|---|
-| 400 | `INVALID_REQUEST` | 主旨或內文空白、主旨超過一行或長度、用了不支援的欄位、收件人格式不對或超過 20 個 |
+| 400 | `EXPORT_TOO_LARGE` | 匯出的寄送紀錄超過上限 |
+| 400 | `INVALID_REQUEST` | 主旨或內文空白、主旨超過一行或長度、用了不支援的欄位、收件人格式不對或超過 20 個；寄送紀錄（查詢與匯出）的 `type`、`status`、`from`、`to` 不合法；測試信的信箱空白或格式不對 |
 | 404 | `NOT_FOUND` | 沒有這種通知信 |
+| 409 | `MAIL_SENDING_DISABLED` | 寄信功能沒有開啟時寄測試信 |
+| 429 | `RATE_LIMITED` | 測試信超過每分鐘 5 封，附 `Retry-After` |
+| 502 | `MAIL_SEND_FAILED` | 測試信沒有寄出，訊息帶 SMTP 的錯誤（例如連不上、認證失敗、收件人被拒） |
 
 ## 系統檢查
 
@@ -237,7 +244,7 @@ Nonce: <16 碼小寫十六進位>
 
 | 端點 | 說明 |
 |---|---|
-| `GET /admin/system-health` | 已登入就能讀；只讀、不寫操作紀錄，也不算一次活動（前端定時讀取，不能讓開著的頁面永遠不閒置登出）。回 `status`、`checkedAt`、`items`，讀不到時另有 `message`「無法讀取系統檢查結果」 |
+| `GET /admin/system-health` | 已登入就能讀；只讀、不寫操作紀錄，也不算一次活動（前端定時讀取，不能讓開著的頁面永遠不閒置登出）。回 `status`、`checkedAt`、`items`，讀不到時另有 `message`「無法讀取系統檢查結果」；另有 `mailDelivery`（通知信寄送狀態，見下面） |
 
 ```json
 {
@@ -253,6 +260,7 @@ Nonce: <16 碼小寫十六進位>
 - `status`：`unreadable`（檔案不存在、不是 JSON、少了 `checkedAt` 或 `items`、項目的 `level` 不是 `ok`／`warning`／`critical`、`expiresAt` 不是合法時間；`checkedAt` 為 `null`、`items` 為空）；`stale`（`checkedAt` 超過 48 小時；項目照回）；其他情況是所有項目中最嚴重的 `ok`、`warning`、`critical`。
 - `items` 原樣轉交結果檔的每一項（欄位見 `deploy/README.md`「每日系統檢查」）。
 - 後台登入後讀一次、之後每 10 分鐘讀一次，有警告、嚴重、逾時或讀不到時在頁首顯示提示列，問題處理好之前不能關掉；全部正常不顯示。
+- `mailDelivery`：通知信寄送狀態，寄信功能關閉時是 `null`。有 `level`（`ok`、`warning`、`critical`）、`pending`（還沒寄出的收件人數）、`oldestPendingAt`（最舊一封還沒寄出的信產生的時間）、`failedLast24h`（最近 24 小時寄送失敗的收件人數）、`overdue`（是否有信超過 5 分鐘還沒寄出，前端據此決定提示文字與連到寄送紀錄時預帶的狀態）。有信超過 5 分鐘還沒寄出、或最近 24 小時有寄送失敗是 `warning`，有信超過 1 小時還沒寄出是 `critical`。它是後端自己查資料庫算的，跟主機的結果檔分開：不放進 `items`、不算進 `status`，不受檢查時間與逾時影響，也不產生「系統檢查異常」信（SMTP 壞了，信本來就寄不出去）。頁首提示列另外多一行，連到「通知信寄送紀錄」頁籤。
 
 「系統檢查異常」信（`system-health`）由每小時的排程產生：每一項這次的等級比上次記下的嚴重（`ok` < `warning` < `critical`）就產生一封，同一等級不重複；不論有沒有產生都記下這次的等級（`system_health_level`），降回正常後再變差會再產生一封。恢復不產生信。檢查逾時算一項，產生一封「逾時」；讀不到結果檔時，若曾經讀到過就同樣當成逾時，剛部署、從來沒讀到過的不產生（檔案在第一次檢查跑完前本來就不存在）。
 

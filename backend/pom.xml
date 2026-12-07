@@ -66,6 +66,11 @@
       <artifactId>mssql-jdbc</artifactId>
       <scope>runtime</scope>
     </dependency>
+    <!-- 內建寄送通知信（SMTP）；版本由 Spring Boot 管理 -->
+    <dependency>
+      <groupId>org.eclipse.angus</groupId>
+      <artifactId>angus-mail</artifactId>
+    </dependency>
 
     <dependency>
       <groupId>org.springframework.boot</groupId>
@@ -96,6 +101,20 @@
       <groupId>org.testcontainers</groupId>
       <artifactId>testcontainers-mssqlserver</artifactId>
       <scope>test</scope>
+    </dependency>
+    <!-- 測試用的 SMTP 伺服器（內建寄送通知信） -->
+    <dependency>
+      <groupId>com.icegreen</groupId>
+      <artifactId>greenmail</artifactId>
+      <version>2.1.15</version>
+      <scope>test</scope>
+      <exclusions>
+        <!-- 跟 angus-mail 是同一套類別（合併成一個 jar），留一份就好 -->
+        <exclusion>
+          <groupId>org.eclipse.angus</groupId>
+          <artifactId>jakarta.mail</artifactId>
+        </exclusion>
+      </exclusions>
     </dependency>
   </dependencies>
 
