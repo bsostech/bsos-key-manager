@@ -4,7 +4,7 @@ import type { AdminApi } from './types'
 export { API_MODE } from './mode'
 export { onSessionLost, refreshAll, refreshInstitutions, refreshMail, refreshRecentCalls } from './prod'
 export { logs } from './logs'
-export type { AdminLogFilters, CallLogFilters, CallsPreset } from './logs'
+export type { AdminLogFilters, CallLogFilters, CallsPreset, MailDeliveryFilters } from './logs'
 export * from './shared'
 export type { ActivationIssued, AdminApi } from './types'
 export { initStore, useStore } from '@/mock/store'
@@ -17,5 +17,5 @@ export const {
   rescueStatus, regenerateRescueKit, startMfaReset, finishMfaReset,
   createInstitution, updateInstitution, suspendInstitution, resumeInstitution, changeAddress, replaceClientCert, regenerateActivationCode, revokeApiKey, updateIpAllowlist,
   addSignLockKey, removeSignLockKey, updateSignLock,
-  systemHealth, updateMailNotification, restoreMailDefault,
+  systemHealth, updateMailNotification, restoreMailDefault, sendTestMail,
 } = api

@@ -1,10 +1,10 @@
 /**
  * prod：把後台 API 的資料放進畫面用的 store（mock/store.ts），畫面讀的方式和 mock 一樣。
- * 客戶、地址、API Key、啟用碼、郵件通知整份載入（客戶數量不大）；呼叫紀錄與操作紀錄量大，不放進 store，
- * 由兩個紀錄頁依篩選條件向後端查（api/prod/logs.ts）。
+ * 客戶、地址、API Key、啟用碼、郵件通知整份載入（客戶數量不大）；呼叫紀錄、操作紀錄與通知信寄送紀錄量大，不放進 store，
+ * 由三個紀錄頁依篩選條件向後端查（api/prod/logs.ts）。
  */
 import { getState, replaceState } from '@/mock/store'
-import type { ActivationCode, ApiKey, Institution, MailNotification, SignLock, SigningAddress } from '@/mock/types'
+import type { ActivationCode, ApiKey, Institution, MailNotification, MailSmtpConfig, SignLock, SigningAddress } from '@/mock/types'
 import { freshness } from './freshness'
 import { request } from './http'
 
@@ -70,6 +70,14 @@ function mail(m: Json): MailNotification {
     subject: str(m.subject), body: str(m.body), placeholders: (m.placeholders as string[] | undefined) ?? [],
     enabled: m.enabled === true, toInstitutionContact: m.toInstitutionContact === true, recipients: (m.recipients as string[] | undefined) ?? [],
     lastSentAt: opt(m.lastSentAt), updatedAt: opt(m.updatedAt),
+    failedLast7Days: typeof m.failedLast7Days === 'number' ? m.failedLast7Days : null,
+  }
+}
+
+function smtpConfig(s: Json): MailSmtpConfig {
+  return {
+    host: str(s.host), port: Number(s.port), security: s.security as MailSmtpConfig['security'], username: opt(s.username), from: str(s.from),
+    certificate: s.certificate as MailSmtpConfig['certificate'], lastSentAt: opt(s.lastSentAt), lastFailedAt: opt(s.lastFailedAt), lastError: opt(s.lastError),
   }
 }
 
@@ -164,9 +172,9 @@ export async function refreshRecentCalls(id: string): Promise<void> {
 /** 郵件通知的設定；signal 同 refreshInstitutions。郵件通知沒有背景重抓，所以不收 background。 */
 export async function refreshMail(opts: { signal?: AbortSignal } = {}): Promise<void> {
   const arrive = mailSeq.depart()
-  const { data } = await request<{ data: Json[] }>('GET', '/admin/mail-notifications', undefined, { signal: opts.signal })
+  const { data, sendingEnabled, smtp } = await request<{ data: Json[]; sendingEnabled?: boolean; smtp?: Json | null }>('GET', '/admin/mail-notifications', undefined, { signal: opts.signal })
   if (!arrive()) return
-  replaceState({ ...getState(), mailNotifications: data.map(mail) })
+  replaceState({ ...getState(), mailNotifications: data.map(mail), mailSendingEnabled: sendingEnabled === true, mailSmtp: smtp ? smtpConfig(smtp) : undefined })
 }
 
 /** 把郵件通知操作的回應（改完的那一種信）套進畫面的資料，不再重抓。 */
