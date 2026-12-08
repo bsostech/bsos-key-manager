@@ -7,7 +7,7 @@
 #   ${HSM_CONFIG}/gateway/  後台的來源 IP 名單 admin-allow.conf（nginx 的 allow／deny；掛資料夾，換檔後 docker compose exec gateway nginx -s reload 就生效，不必重建容器）
 #   ${HSM_SECRETS_DIR}   一個祕密一個檔，以 secrets 只掛給需要的容器（容器裡是 /run/secrets/<名稱>）；
 #                        預設 /opt/hsm/config/secrets（硬碟），開機會自動取回祕密的主機設成 /run/hsm/secrets（記憶體）
-#   ${HSM_DATA}/         資料磁碟：資料庫、每日系統檢查的結果、呼叫紀錄的備份
+#   ${HSM_DATA}/         資料磁碟：資料庫、呼叫紀錄的備份；health/ 是後端量資料磁碟用量的位置（空的）
 name: hsm-signing
 
 x-hardened: &hardened
@@ -20,7 +20,7 @@ x-hardened: &hardened
   logging:
     driver: ${HSM_LOG_DRIVER:-journald}
 
-# 排程容器：呼叫紀錄的分割維護與每日系統檢查，各自每天跑一次；不拿容器執行環境的 socket
+# 排程容器：呼叫紀錄的分割維護，每天跑一次；不拿容器執行環境的 socket
 x-ops: &ops
   <<: *hardened
   image: ${HSM_IMAGE_PREFIX:-localhost/hsm-signing}/ops:${HSM_VERSION:?設定映像檔標籤（版本或 git commit）}
@@ -91,10 +91,20 @@ services:
       CUSTODY_GATEWAY_CERTSOURCE: certificate
       CUSTODY_GATEWAY_TRUSTEDSOURCES: 172.30.0.10/32
       CUSTODY_HSM_KEYLABELPREFIX: ${HSM_KEY_LABEL_PREFIX:-KM-SIGN}
+      # 每日系統檢查（後端自己跑）：看下面唯讀掛進來的檔案，網域的伺服器憑證在 compose.domain.yaml 加
+      CUSTODY_HEALTH_INTERVAL: ${HSM_HEALTH_INTERVAL:-24h}
+      CUSTODY_HEALTH_CLIENTCACRLFILE: /opt/hsm/config/tls/client-ca.crl
+      CUSTODY_HEALTH_CLIENTCAFILE: /opt/hsm/config/tls/client-ca.pem
+      CUSTODY_HEALTH_SERVERIPCERTFILE: /opt/hsm/config/tls/server-ip.crt
+      CUSTODY_HEALTH_DATADISKPATH: /opt/hsm/data/health
+      # 填了才看校時：後端本來就在連得出去的 hsm 網路上，直接問它（UDP 123）
+      CUSTODY_HEALTH_NTPSERVER: ${HSM_NTP_SERVER:-}
     tmpfs:
       - /tmp
-    # 每日系統檢查（health-check 容器）的結果：後台提示列與「系統檢查異常」信讀它，唯讀
     volumes:
+      # 公開的憑證檔，整個資料夾唯讀掛進來（私鑰在 tls-keys/，不給後端）：換了檔案下一次檢查就讀到新的
+      - ${HSM_CONFIG:-/opt/hsm/config}/tls:/opt/hsm/config/tls:ro,z
+      # 量資料磁碟用量的位置，跟資料庫在同一個儲存上；裡面不放東西
       - ${HSM_DATA:-/opt/hsm/data}/health:/opt/hsm/data/health:ro,z
     secrets:
       - CUSTODY_APP_PASSWORD
@@ -197,24 +207,6 @@ services:
     networks:
       db:
         ipv4_address: 172.30.2.50
-
-  # 每日系統檢查：憑證與撤銷清單到期、資料磁碟用量、呼叫紀錄的分割；結果寫給後端讀。用唯讀帳號
-  health-check:
-    <<: *ops
-    command: ["every", "86400", "health-check"]
-    environment:
-      PGHOST: 172.30.2.40
-      HSM_API_DOMAIN: ${HSM_API_DOMAIN:-}
-      # 要檢查校時就填校時伺服器，並疊 compose.ntp.yaml 讓這個容器連得出去（db 網路不通外面）
-      HSM_NTP_SERVER: ${HSM_NTP_SERVER:-}
-    volumes:
-      - ${HSM_CONFIG:-/opt/hsm/config}/tls:/opt/hsm/config/tls:ro,z
-      - ${HSM_DATA:-/opt/hsm/data}/health:/opt/hsm/data/health:z
-    secrets:
-      - CUSTODY_READONLY_PASSWORD
-    networks:
-      db:
-        ipv4_address: 172.30.2.60
 
 networks:
   # 閘道與後端（後端連 HSM 也走這個網路）

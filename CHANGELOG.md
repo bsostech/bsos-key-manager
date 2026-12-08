@@ -20,6 +20,7 @@ Nothing has been released yet. The first release will be 0.0.1.
 - Notification emails: 11 kinds with editable subject and body, generated and stored in the database for your own mail system to send.
 - Databases: PostgreSQL and SQL Server.
 - Deployment: Docker Compose files that build the images from source and start everything in order, with scheduled jobs and certificate renewal in containers; Docker and Podman both work. Scripts for running your own CA. Server private keys live in their own folder (`tls-keys/`), apart from the certificates.
+- Daily system check run by the backend: certificate and revocation list expiry, data disk usage, time sync (when `HSM_NTP_SERVER` is set) and call log partitions, shown in the console header and sent as an alert email.
 - Notification emails can be sent by the backend over SMTP (off by default, `CUSTODY_MAIL_SMTP_*`): one email per recipient, retries for 24 hours, a delivery log and a test email in the console, and a delivery status in the console header. Only emails generated while sending is on are sent.
 - Demo mode: the admin console with the backend, the HSM and the customer API simulated in the browser.
 - Customer API documentation, an OpenAPI 3.1 specification and an example client.

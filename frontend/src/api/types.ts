@@ -45,7 +45,7 @@ export interface AdminApi {
   /** 開啟、關閉、調整門檻都用這一個。 */
   updateSignLock(session: AdminSession, institutionId: string, input: { required: boolean; threshold: number }, password: string): Promise<void>
 
-  /** 主機每日系統檢查的結果，後台頁首的提示列用。 */
+  /** 每日系統檢查的結果，後台頁首的提示列用。 */
   systemHealth(): Promise<SystemHealth>
 
   updateMailNotification(session: AdminSession, id: string, patch: Partial<Pick<MailNotification, 'enabled' | 'toInstitutionContact' | 'recipients' | 'subject' | 'body'>>): Promise<void>

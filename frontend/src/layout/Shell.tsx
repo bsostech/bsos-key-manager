@@ -203,11 +203,12 @@ export function Shell({ tab, onTabChange, onOpenMailDeliveries, session, onLogou
 
 const DOT = { ok: 'bg-[var(--success)]', warning: 'bg-[var(--warning)]', critical: 'bg-[var(--danger)]' }
 const TONE_TEXT = { ok: 'text-[color:var(--text-secondary)]', warning: 'text-[color:var(--warning-text)]', critical: 'text-[color:var(--danger-text)]' }
-const PROBLEM = { stale: '超過 48 小時未更新', unreadable: '結果檔不存在或格式錯誤' }
 
 function HealthIndicator({ health }: { health: SystemHealth }) {
   const summary = systemHealthSummary(health)
-  const problem = health.status === 'stale' || health.status === 'unreadable' ? PROBLEM[health.status] : null
+  const stale = health.status === 'stale'
+  // 還沒執行過時，上面的「未執行」已經說完了，不另加一行
+  const problem = stale && health.checkedAt ? '已超過 2 天沒有執行' : null
   return (
     <Popover.Root>
       <Popover.Trigger asChild>
@@ -238,24 +239,27 @@ function HealthIndicator({ health }: { health: SystemHealth }) {
               </>
             )}
           </dl>
-          {problem && <p className={cn('border-b border-[var(--border-hairline)] px-4 py-2', health.status === 'stale' ? 'bg-[var(--danger-bg)] text-[color:var(--danger-text)]' : 'bg-[var(--warning-bg)] text-[color:var(--warning-text)]')}>{problem}</p>}
+          {problem && <p className="border-b border-[var(--border-hairline)] bg-[var(--danger-bg)] px-4 py-2 text-[color:var(--danger-text)]">{problem}</p>}
+          {/* 逾時時的項目是最近一次的結果，不代表現在：全部灰色、不標等級，免得看成現在正常 */}
+          {stale && health.checkedAt && health.items.length > 0 && (
+            <p className="border-b border-[var(--border-hairline)] px-4 py-2 text-xs text-[color:var(--text-muted)]">以下是 {fmtDateTime(health.checkedAt).slice(0, 16)} 的結果，可能已經過時</p>
+          )}
           {health.items.length > 0 && (
             <ul className="divide-y divide-[var(--border-hairline)]">
               {systemHealthItemsBySeverity(health.items).map((item) => (
                 <li key={item.key} className="grid grid-cols-[8px_1fr_auto] items-center gap-x-3 px-4 py-2">
-                  <span aria-hidden className={cn('size-2 rounded-full', DOT[item.level])} />
-                  <span className={cn('min-w-0', item.level !== 'ok' && 'font-medium')}>{item.name}</span>
+                  <span aria-hidden className={cn('size-2 rounded-full', stale ? 'bg-[var(--text-muted)]' : DOT[item.level])} />
+                  <span className={cn('min-w-0', stale ? 'text-[color:var(--text-muted)]' : item.level !== 'ok' && 'font-medium')}>{item.name}</span>
                   <span className="flex items-center gap-2">
-                    {item.level === 'ok'
+                    {stale ? null : item.level === 'ok'
                       ? <span className="sr-only">正常</span>
                       : <Badge tone={item.level === 'critical' ? 'danger' : 'warning'}>{item.level === 'critical' ? '嚴重' : '警告'}</Badge>}
-                    <span className={cn('text-right tabular-nums', item.level === 'ok' ? 'text-[color:var(--text-secondary)]' : TONE_TEXT[item.level])}>{systemHealthItemValue(item)}</span>
+                    <span className={cn('text-right tabular-nums', stale ? 'text-[color:var(--text-muted)]' : item.level === 'ok' ? 'text-[color:var(--text-secondary)]' : TONE_TEXT[item.level])}>{systemHealthItemValue(item)}</span>
                   </span>
                 </li>
               ))}
             </ul>
           )}
-          <p className="border-t border-[var(--border-hairline)] bg-[var(--surface-muted)] px-4 py-2 text-xs text-[color:var(--text-muted)]">每 24 小時檢查一次</p>
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

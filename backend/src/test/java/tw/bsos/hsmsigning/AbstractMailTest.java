@@ -2,15 +2,17 @@ package tw.bsos.hsmsigning;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doReturn;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
-import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -20,16 +22,18 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MvcResult;
 
 import jakarta.servlet.http.Cookie;
 import tools.jackson.databind.JsonNode;
+import tw.bsos.hsmsigning.health.SystemHealth;
+import tw.bsos.hsmsigning.health.SystemHealth.Level;
 import tw.bsos.hsmsigning.hsm.FakeHsm;
 import tw.bsos.hsmsigning.mail.MailJobs;
 import tw.bsos.hsmsigning.mail.MailService;
 import tw.bsos.hsmsigning.mail.MailType;
 import tw.bsos.hsmsigning.support.TestDb;
-import tw.bsos.hsmsigning.support.TestProperties;
 
 abstract class AbstractMailTest extends AdminTestBase {
     static final ZoneId TAIPEI = ZoneId.of("Asia/Taipei");
@@ -37,6 +41,7 @@ abstract class AbstractMailTest extends AdminTestBase {
     @Autowired MailJobs jobs;
     @Autowired MailService mail;
     @Autowired FakeHsm hsm;
+    @MockitoSpyBean SystemHealth health;   // 平常照真的跑；「一直沒有跑完第一次」那個案例改它的回傳
 
     @BeforeEach
     void hsmUp() {
@@ -54,22 +59,28 @@ abstract class AbstractMailTest extends AdminTestBase {
     }
 
     @AfterEach
-    void clearSystemHealth() throws Exception {
-        Files.deleteIfExists(TestProperties.HEALTH_FILE);
+    void clearSystemHealthLevels() {
         new JdbcTemplate(db().dataSource(TestDb.OWNER)).update("delete from custody.system_health_level");   // 應用程式帳號沒有 DELETE
     }
 
-    void writeHealthFile(long ageHours, String... items) throws Exception {
+    /** 換上一次「ageHours 小時前跑完」的系統檢查結果（測試關掉了檢查的排程，直接給結果）。 */
+    void checked(long ageHours, SystemHealth.Item... items) {
         advance(Duration.ofMinutes(1));
-        Files.createDirectories(TestProperties.HEALTH_FILE.getParent());
-        Files.writeString(TestProperties.HEALTH_FILE, "{\"checkedAt\":\"" + clock.instant().minus(Duration.ofHours(ageHours)) + "\",\"items\":[" + String.join(",", items) + "]}");
+        health.record(clock.instant().minus(Duration.ofHours(ageHours)), List.of(items));
     }
 
-    static String disk(String level, int used) {
-        return "{\"key\":\"data-disk\",\"name\":\"資料磁碟\",\"level\":\"" + level + "\",\"usedPercent\":" + used + "}";
+    static SystemHealth.Item disk(Level level, int used) {
+        return new SystemHealth.Item("data-disk", "資料磁碟", level, Map.of("usedPercent", used));
     }
 
-    static final String CRL_OK = "{\"key\":\"client-ca-crl\",\"name\":\"撤銷清單\",\"level\":\"ok\",\"expiresAt\":\"2027-11-10T09:35:09Z\",\"daysLeft\":364}";
+    static final SystemHealth.Item CRL_OK = new SystemHealth.Item("client-ca-crl", "撤銷清單", Level.OK, crlFields());
+
+    private static Map<String, Object> crlFields() {
+        Map<String, Object> f = new LinkedHashMap<>();
+        f.put("expiresAt", "2027-11-10T09:35:09Z");
+        f.put("daysLeft", 364);
+        return f;
+    }
 
     JsonNode systemHealth(Cookie in) throws Exception {
         return body(mvc.perform(admin(get("/admin/system-health"), in)).andReturn());
@@ -236,45 +247,40 @@ abstract class AbstractMailTest extends AdminTestBase {
     }
 
     @Test
-    void theAdminSeesTheWorstLevelAStaleCheckOrThatTheFileCannotBeRead() throws Exception {
+    void theAdminSeesTheWorstLevelOrAStaleCheck() throws Exception {
         Cookie in = signIn();
-        JsonNode none = systemHealth(in);
-        assertThat(none.get("status").asString()).as("檔案不存在").isEqualTo("unreadable");
-        assertThat(none.get("message").asString()).isEqualTo("無法讀取系統檢查結果");
-        assertThat(none.get("checkedAt").isNull()).isTrue();
-
-        writeHealthFile(1, CRL_OK, disk("ok", 40));
+        checked(1, CRL_OK, disk(Level.OK, 40));
         JsonNode ok = systemHealth(in);
         assertThat(ok.get("status").asString()).isEqualTo("ok");
         assertThat(ok.has("message")).isFalse();
+        assertThat(ok.get("checkedAt").asString()).isEqualTo(clock.instant().minus(Duration.ofHours(1)).toString());
         assertThat(ok.get("items")).hasSize(2);
         assertThat(ok.get("items").get(0).get("daysLeft").asInt()).as("各項欄位原樣轉給前端").isEqualTo(364);
+        assertThat(ok.get("items").get(0).get("expiresAt").asString()).isEqualTo("2027-11-10T09:35:09Z");
+        assertThat(ok.get("items").get(1).get("name").asString()).isEqualTo("資料磁碟");
+        String raw = mvc.perform(admin(get("/admin/system-health"), in)).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(raw).as("每一項的欄位與順序不變：key、name、level，再接這一項的欄位")
+            .contains("\"items\":[{\"key\":\"client-ca-crl\",\"name\":\"撤銷清單\",\"level\":\"ok\",\"expiresAt\":\"2027-11-10T09:35:09Z\",\"daysLeft\":364},"
+                + "{\"key\":\"data-disk\",\"name\":\"資料磁碟\",\"level\":\"ok\",\"usedPercent\":40}]");
 
-        writeHealthFile(1, CRL_OK, disk("warning", 83));
+        checked(1, CRL_OK, disk(Level.WARNING, 83));
         assertThat(systemHealth(in).get("status").asString()).isEqualTo("warning");
-        writeHealthFile(1, disk("warning", 83), "{\"key\":\"time-sync\",\"name\":\"校時\",\"level\":\"critical\",\"message\":\"chrony 沒有在執行\"}");
+        checked(1, disk(Level.WARNING, 83), new SystemHealth.Item("time-sync", "校時", Level.CRITICAL, Map.of("message", "問不到校時伺服器 ntp.bank.example")));
         assertThat(systemHealth(in).get("status").asString()).isEqualTo("critical");
 
-        writeHealthFile(47, disk("ok", 40));
+        checked(47, disk(Level.OK, 40));
         assertThat(systemHealth(in).get("status").asString()).as("47 小時還沒逾時").isEqualTo("ok");
-        writeHealthFile(49, disk("warning", 83));
+        checked(49, disk(Level.WARNING, 83));
         JsonNode stale = systemHealth(in);
         assertThat(stale.get("status").asString()).isEqualTo("stale");
         assertThat(stale.get("items")).as("逾時照樣回傳項目").hasSize(1);
-
-        for (String bad : List.of("not json", "{\"items\":[]}", "{\"checkedAt\":\"2026-11-13T00:00:00Z\"}",
-                "{\"checkedAt\":\"2026-11-13T00:00:00Z\",\"items\":[{\"key\":\"x\",\"level\":\"bad\"}]}",
-                "{\"checkedAt\":\"2026-11-13T00:00:00Z\",\"items\":[{\"key\":\"x\",\"level\":\"ok\",\"expiresAt\":\"not a date\",\"daysLeft\":3}]}")) {
-            Files.writeString(TestProperties.HEALTH_FILE, bad);
-            assertThat(systemHealth(in).get("status").asString()).as(bad).isEqualTo("unreadable");
-        }
         assertThat(status(mvc.perform(get("/admin/system-health")).andReturn())).as("沒登入").isEqualTo(401);
     }
 
     @Test
     void readingTheSystemHealthEveryTenMinutesDoesNotKeepAnIdleSessionAlive() throws Exception {
         Cookie in = signIn();
-        writeHealthFile(1, disk("ok", 40));
+        checked(1, disk(Level.OK, 40));
         advance(Duration.ofMinutes(10));
         assertThat(status(mvc.perform(admin(get("/admin/system-health"), in)).andReturn())).isEqualTo(200);
         advance(Duration.ofMinutes(6));
@@ -286,21 +292,22 @@ abstract class AbstractMailTest extends AdminTestBase {
     @Test
     void aSystemHealthMailComesOncePerItemAndLevelAndAgainAfterRecovery() throws Exception {
         setRecipients("system-health", "oncall@bank.example");
-        writeHealthFile(1, CRL_OK, disk("ok", 40));
+        int before = messages("system-health");   // 信只能新增，同一個類別的其他測試留下的不算
+        checked(1, CRL_OK, disk(Level.OK, 40));
         assertThat(jobs.checkSystemHealth()).as("全部正常").isZero();
 
-        writeHealthFile(1, CRL_OK, disk("warning", 83));
+        checked(1, CRL_OK, disk(Level.WARNING, 83));
         assertThat(jobs.checkSystemHealth()).as("正常→警告").isEqualTo(1);
         assertThat(jobs.checkSystemHealth()).as("同一等級不重複").isZero();
-        writeHealthFile(1, CRL_OK, disk("warning", 85));
+        checked(1, CRL_OK, disk(Level.WARNING, 85));
         assertThat(jobs.checkSystemHealth()).as("隔天還是警告").isZero();
-        writeHealthFile(1, CRL_OK, disk("critical", 91));
+        checked(1, CRL_OK, disk(Level.CRITICAL, 91));
         assertThat(jobs.checkSystemHealth()).as("警告→嚴重").isEqualTo(1);
-        writeHealthFile(1, CRL_OK, disk("ok", 60));
+        checked(1, CRL_OK, disk(Level.OK, 60));
         assertThat(jobs.checkSystemHealth()).as("恢復不寄").isZero();
-        writeHealthFile(1, CRL_OK, disk("critical", 95));
+        checked(1, CRL_OK, disk(Level.CRITICAL, 95));
         assertThat(jobs.checkSystemHealth()).as("正常直接跳到嚴重也算").isEqualTo(1);
-        assertThat(messages("system-health")).isEqualTo(3);
+        assertThat(messages("system-health")).isEqualTo(before + 3);
 
         assertThat(app().queryForList("select subject from custody.mail_message where notification_id = 'system-health'", String.class))
             .contains("【簽名服務】系統檢查異常：資料磁碟（警告）", "【簽名服務】系統檢查異常：資料磁碟（嚴重）");
@@ -310,26 +317,41 @@ abstract class AbstractMailTest extends AdminTestBase {
     }
 
     @Test
-    void aStaleCheckMailsOnceAndAMissingFileOnlyCountsAfterItWasReadBefore() throws Exception {
+    void aStaleCheckMailsOnceAndAgainAfterRecovery() throws Exception {
         setRecipients("system-health", "oncall@bank.example");
-        assertThat(jobs.checkSystemHealth()).as("剛部署、還沒跑過第一次檢查").isZero();
-        assertThat(app().queryForObject("select count(*) from custody.system_health_level", Integer.class)).isZero();
-
-        writeHealthFile(49, disk("ok", 40));
+        int before = messages("system-health");
+        checked(49, disk(Level.OK, 40));
         assertThat(jobs.checkSystemHealth()).as("逾時").isEqualTo(1);
         assertThat(jobs.checkSystemHealth()).as("一直逾時也只一封").isZero();
-        writeHealthFile(1, disk("ok", 40));
+        checked(1, disk(Level.OK, 40));
         assertThat(jobs.checkSystemHealth()).as("恢復").isZero();
-        writeHealthFile(50, disk("ok", 40));
+        checked(50, disk(Level.OK, 40));
         assertThat(jobs.checkSystemHealth()).as("又逾時").isEqualTo(1);
-
-        writeHealthFile(1, disk("ok", 40));
-        jobs.checkSystemHealth();
-        Files.delete(TestProperties.HEALTH_FILE);
-        assertThat(jobs.checkSystemHealth()).as("讀到過之後讀不到，當成逾時").isEqualTo(1);
-        assertThat(jobs.checkSystemHealth()).as("持續讀不到不重複").isZero();
+        assertThat(messages("system-health")).isEqualTo(before + 2);
         assertThat(app().queryForList("select body from custody.mail_message where notification_id = 'system-health'", String.class))
-            .anyMatch(b -> b.contains("說明：無法讀取系統檢查結果")).anyMatch(b -> b.contains("已超過 2 天沒有執行"));
+            .anyMatch(b -> b.contains("項目：系統檢查") && b.contains("說明：已超過 2 天沒有執行（最近一次："));
+    }
+
+    /** 第一次檢查一直沒跑完（例如卡住）：還沒有結果時不判斷，但從服務啟動算起超過 48 小時就跟逾時一樣產生一封。 */
+    @Test
+    void aFirstCheckThatNeverFinishesMailsOnceTwoDaysAfterStartup() throws Exception {
+        setRecipients("system-health", "oncall@bank.example");
+        int before = messages("system-health");
+        Instant started = clock.instant();
+        doReturn(new SystemHealth.Result("stale", null, List.of())).when(health).read();
+        doReturn(started).when(health).startedAt();
+
+        assertThat(jobs.checkSystemHealth()).as("剛啟動").isZero();
+        advance(Duration.ofHours(48));
+        assertThat(jobs.checkSystemHealth()).as("剛好 48 小時").isZero();
+        advance(Duration.ofMinutes(1));
+        assertThat(jobs.checkSystemHealth()).as("超過 48 小時").isEqualTo(1);
+        assertThat(jobs.checkSystemHealth()).as("一直沒有結果也只一封").isZero();
+        assertThat(messages("system-health")).isEqualTo(before + 1);
+        assertThat(app().queryForObject("select level from custody.system_health_level where item_key = 'stale'", String.class)).isEqualTo("warning");
+        String at = MailService.taipeiTime(started).substring(0, 16);
+        assertThat(app().queryForList("select body from custody.mail_message where notification_id = 'system-health'", String.class))
+            .anyMatch(b -> b.contains("項目：系統檢查") && b.contains("說明：服務啟動後一直沒有跑完系統檢查（啟動時間：" + at + "）"));
     }
 
     @Test

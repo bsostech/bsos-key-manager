@@ -1,5 +1,9 @@
 package tw.bsos.hsmsigning.support;
 
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -60,5 +64,32 @@ public class PostgresDb extends TestDb {
     @Override
     public List<LocalDate> callLogPartitionMonths() {
         return owner().queryForList("select month from custody.call_log_partition_months()", LocalDate.class);
+    }
+
+    @Override
+    public void dropFuturePartitionsFrom(int fromMonthsAhead) {
+        LocalDate first = LocalDate.now(TAIPEI).withDayOfMonth(1).plusMonths(fromMonthsAhead);
+        for (LocalDate m : callLogPartitionMonths()) {
+            if (m.isBefore(first)) continue;
+            String name = "custody.call_log_" + m.toString().substring(0, 7).replace('-', '_');
+            owner().execute("alter table custody.call_log detach partition " + name + "; drop table " + name);
+        }
+    }
+
+    /**
+     * 以超級使用者鎖住 pg_inherits：系統檢查讀它要等。這是整個資料庫的系統目錄，但每個測試類別有自己的容器，
+     * 類別裡的測試依序跑（沒有開平行），鎖只擋到這個容器，查完就放開。
+     */
+    @Override
+    public AutoCloseable holdCallLogPartitionMetadata() throws SQLException {
+        Connection c = DriverManager.getConnection(adminUrl(), adminUser(), adminPassword());
+        c.setAutoCommit(false);
+        try (Statement st = c.createStatement()) {
+            st.execute("lock table pg_catalog.pg_inherits in access exclusive mode");
+        }
+        return () -> {
+            c.rollback();
+            c.close();
+        };
     }
 }

@@ -19,5 +19,3 @@ services:
       dockerfile: deploy/migrate/Dockerfile
   call-log-maintenance:
     build: ./ops
-  health-check:
-    build: ./ops

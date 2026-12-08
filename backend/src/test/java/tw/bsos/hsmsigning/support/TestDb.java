@@ -95,6 +95,12 @@ public abstract class TestDb {
 
     public abstract List<LocalDate> callLogPartitionMonths();
 
+    /** 卸下這個月之後第 fromMonthsAhead 個月起所有預建的分割（以擁有者帳號），系統檢查的分割那一項就會變少。 */
+    public abstract void dropFuturePartitionsFrom(int fromMonthsAhead);
+
+    /** 擋住查分割的中繼資料（開著一個交易不放），系統檢查的分割那一項會等到逾時；close 時放開。 */
+    public abstract AutoCloseable holdCallLogPartitionMetadata() throws SQLException;
+
     JdbcTemplate owner() {
         return new JdbcTemplate(dataSource(OWNER));
     }

@@ -1,5 +1,6 @@
 # 有網域時疊在 compose.yaml 上：docker compose -f compose.yaml -f compose.domain.yaml up -d
-# 多開「用網域連」的兩個入口與 80 埠（只回 Let's Encrypt 驗證檔）。閘道會自己發現 server-domain.crt 換了並 reload。
+# 多開「用網域連」的兩個入口與 80 埠（只回 Let's Encrypt 驗證檔）。閘道會自己發現 server-domain.crt 換了並 reload，
+# 後端的每日系統檢查也多看這張憑證的到期日。
 # 憑證要用 Let's Encrypt 自動申請與續期的話再疊 compose.certbot.yaml；用自有 CA 發的就不用疊。
 services:
   gateway:
@@ -14,3 +15,7 @@ services:
       - ./gateway/90-reload-on-cert-change.sh:/docker-entrypoint.d/90-reload-on-cert-change.sh:ro,z
       # certbot 寫入、nginx 只讀
       - ${HSM_DATA:-/opt/hsm/data}/acme:/var/www/acme:ro,z
+  backend:
+    environment:
+      # tls/ 整個資料夾已經唯讀掛進後端（compose.yaml）
+      CUSTODY_HEALTH_SERVERDOMAINCERTFILE: /opt/hsm/config/tls/server-domain.crt

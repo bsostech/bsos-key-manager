@@ -1,5 +1,9 @@
 package tw.bsos.hsmsigning.support;
 
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
@@ -85,5 +89,33 @@ public class SqlServerDb extends TestDb {
             join sys.partition_functions f on f.function_id = v.function_id where f.name = 'pf_call_log_month'""", OffsetDateTime.class)
             .stream().map(t -> t.atZoneSameInstant(TAIPEI).toLocalDate()).toList();
         return bounds.stream().filter(b -> bounds.contains(b.plusMonths(1))).toList();
+    }
+
+    /** 併掉第 fromMonthsAhead 個月之後的邊界：從那個月起都沒有自己的分割（少了下個月月初那個邊界）。 */
+    @Override
+    public void dropFuturePartitionsFrom(int fromMonthsAhead) {
+        LocalDate first = LocalDate.now(TAIPEI).withDayOfMonth(1).plusMonths(fromMonthsAhead);
+        List<OffsetDateTime> bounds = owner().queryForList("""
+            select cast(v.value as datetimeoffset(6)) from sys.partition_range_values v
+            join sys.partition_functions f on f.function_id = v.function_id where f.name = 'pf_call_log_month'""", OffsetDateTime.class);
+        for (OffsetDateTime b : bounds) {
+            if (!b.atZoneSameInstant(TAIPEI).toLocalDate().isAfter(first)) continue;
+            owner().execute("alter partition function pf_call_log_month() merge range ('" + b.format(LITERAL) + "')");
+        }
+    }
+
+    /** 以擁有者在交易裡切一個新的邊界不提交：分割函式被鎖住，讀它的中繼資料要等。 */
+    @Override
+    public AutoCloseable holdCallLogPartitionMetadata() throws SQLException {
+        Connection c = DriverManager.getConnection(url(OWNER), OWNER, password(OWNER));
+        c.setAutoCommit(false);
+        try (Statement st = c.createStatement()) {
+            st.execute("alter partition scheme ps_call_log_month next used [PRIMARY]; "
+                + "alter partition function pf_call_log_month() split range ('2099-01-01T00:00:00+08:00')");
+        }
+        return () -> {
+            c.rollback();
+            c.close();
+        };
     }
 }

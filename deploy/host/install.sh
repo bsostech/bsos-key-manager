@@ -15,8 +15,9 @@ for d in /opt/hsm/config "$TLS_DIR" /opt/hsm/config/gateway /opt/hsm/config/mail
 # 伺服器私鑰的資料夾（為什麼跟 tls/ 分開見 deploy/README.md「檔案放哪」）：只有閘道的群組 101 進得去，這個權限是保護用的，每次確認
 [[ -d "$KEYS_DIR" ]] || install -d -m 750 -o root -g 101 "$KEYS_DIR"
 [[ "$(stat -c %a:%u:%g "$KEYS_DIR")" == 750:0:101 ]] || { chown root:101 "$KEYS_DIR"; chmod 750 "$KEYS_DIR"; }
-# 每日系統檢查的容器以 10003 執行，結果由它寫；分割維護的容器以 10002 執行（跟 migrate 相同），備份由它寫
-install -d -m 755 -o 10003 -g 10003 /opt/hsm/data/health
+# 每日系統檢查由後端自己跑，這個資料夾只是唯讀掛進後端量資料磁碟用量，裡面不放東西
+install -d -m 755 /opt/hsm/data/health
+# 分割維護的容器以 10002 執行（跟 migrate 相同），備份由它寫
 install -d -m 755 /opt/hsm/data/archive
 install -d -m 700 -o 10002 -g 10002 /opt/hsm/data/archive/call_log
 SECRETS_DIR="${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}"
@@ -24,11 +25,6 @@ SECRETS_DIR="${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}"
 [[ "$(stat -c %a "$SECRETS_DIR")" == 700 ]] || chmod 700 "$SECRETS_DIR"
 # postgres 掛在容器的 /var/lib/postgresql，資料目錄在它底下由容器建立並改成 999 擁有；掛載點本身要能穿過
 install -d -m 755 /opt/hsm/data/acme /opt/hsm/data/postgres
-
-# 每日系統檢查用唯讀帳號查分割：讓它的容器使用者讀得到那個祕密檔（已經放好祕密的主機補上這一條）
-if [[ -f "$SECRETS_DIR/CUSTODY_READONLY_PASSWORD" ]] && ! getfacl -cp "$SECRETS_DIR/CUSTODY_READONLY_PASSWORD" 2>/dev/null | grep -q '^group:10003:r'; then
-  setfacl -m g:10003:r "$SECRETS_DIR/CUSTODY_READONLY_PASSWORD"
-fi
 
 # 日誌：本機保存 1 年；轉送到 SIEM 的範本放著，預設不啟用
 install -D -m 644 "$HERE/journald-hsm.conf" /etc/systemd/journald.conf.d/hsm.conf
