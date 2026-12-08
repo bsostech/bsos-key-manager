@@ -1,6 +1,6 @@
 # 網域憑證用 Let's Encrypt 自動申請與續期時，疊在 compose.yaml 與 compose.domain.yaml 上：
 #   docker compose -f compose.yaml -f compose.domain.yaml -f compose.certbot.yaml up -d
-# 先備好：${HSM_CONFIG}/tls/server-domain.crt 與 .key 兩個檔已存在（第一次放一張自簽的）、擁有者是 101；
+# 先備好：${HSM_CONFIG}/tls/server-domain.crt 與 ${HSM_CONFIG}/tls-keys/server-domain.key 兩個檔已存在（第一次放一張自簽的）、擁有者是 101；
 # ${HSM_CONFIG}/letsencrypt 與 ${HSM_DATA}/acme 兩個資料夾的擁有者也是 101。指令見 deploy/README.md「用網域連」；參考做法 host/install.sh 會一起做
 services:
   certbot:
@@ -35,7 +35,7 @@ services:
       - ${HSM_CONFIG:-/opt/hsm/config}/letsencrypt:/etc/letsencrypt:z
       - ${HSM_DATA:-/opt/hsm/data}/acme:/var/www/acme:z
       - ${HSM_CONFIG:-/opt/hsm/config}/tls/server-domain.crt:/tls/server-domain.crt:z
-      - ${HSM_CONFIG:-/opt/hsm/config}/tls/server-domain.key:/tls/server-domain.key:z
+      - ${HSM_CONFIG:-/opt/hsm/config}/tls-keys/server-domain.key:/tls/server-domain.key:z
     # 只需要連得出去（Let's Encrypt）；不在閘道、後端、資料庫的任何一個網路
     networks:
       - acme

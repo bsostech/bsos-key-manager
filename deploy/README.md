@@ -42,12 +42,12 @@ curl --cacert $S/server-ca.pem --cert $S/clients/test-client.crt --key $S/client
   -H "X-API-Key: $(cat $S/clients/test-client.apikey)" https://127.0.0.1:10443/v1/ping
 ```
 
-閘道驗證（38 項，包含撤銷、過期、SNI 與 Host、限速、後台登記的到期日不擋有效憑證）：先撤銷 `revoked-test` 再跑。
+閘道驗證（39 項，包含撤銷、過期、SNI 與 Host、限速、後台登記的到期日不擋有效憑證）：先撤銷 `revoked-test` 再跑。
 
 ```bash
 HSM_PKI_DIR=deploy/local/.state/pki deploy/pki/pki.sh revoke revoked-test
-HSM_PKI_DIR=deploy/local/.state/pki deploy/pki/pki.sh push --out deploy/local/.state/config/tls
-chmod 644 deploy/local/.state/config/tls/*
+HSM_PKI_DIR=deploy/local/.state/pki deploy/pki/pki.sh push --out deploy/local/.state/config
+chmod 644 deploy/local/.state/config/tls/* deploy/local/.state/config/tls-keys/*
 deploy/local/compose.sh exec gateway nginx -s reload    # reload 後等 1 秒再打，舊的 worker 還在收尾
 ```
 
@@ -99,7 +99,7 @@ deploy/local/seed-test-client.sh
 
 | 設定 | 預設 | 放什麼 |
 |---|---|---|
-| `HSM_CONFIG` | `/opt/hsm/config` | 憑證（`tls/`）、後台來源 IP 名單（`gateway/`） |
+| `HSM_CONFIG` | `/opt/hsm/config` | 憑證（`tls/`）、伺服器私鑰（`tls-keys/`）、後台來源 IP 名單（`gateway/`） |
 | `HSM_DATA` | `/opt/hsm/data` | 資料庫、每日系統檢查的結果、呼叫紀錄的備份。**要放在會留下來的儲存上**（見「主機的要求」） |
 | `HSM_SECRETS_DIR` | `/opt/hsm/config/secrets` | 祕密，一個一個檔 |
 
@@ -107,6 +107,7 @@ deploy/local/seed-test-client.sh
 
 ```bash
 install -d -m 755 /opt/hsm/config /opt/hsm/config/tls /opt/hsm/config/gateway /opt/hsm/config/mail   # mail/：寄出通知信用到內部 CA 時放 CA 憑證，平常是空的
+install -d -m 750 -o root -g 101 /opt/hsm/config/tls-keys               # 伺服器私鑰，只有閘道（群組 101）進得去
 install -d -m 755 /opt/hsm/data /opt/hsm/data/postgres /opt/hsm/data/archive
 install -d -m 755 -o 10003 -g 10003 /opt/hsm/data/health                # 每日系統檢查的容器寫結果
 install -d -m 700 -o 10002 -g 10002 /opt/hsm/data/archive/call_log      # 分割維護的容器寫備份
@@ -154,10 +155,10 @@ printf 'proxy_set_header X-Gateway-Secret "%s";\n' "$(cat "$D/CUSTODY_GATEWAY_SH
 deploy/pki/pki.sh init
 deploy/pki/pki.sh issue-server-ip <主機 IP>
 deploy/pki/pki.sh push <主機>            # 用 ssh 放上去，主機名稱是 ~/.ssh/config 裡取的
-# 或：deploy/pki/pki.sh push --out <資料夾>，自己把裡面的檔案放進 /opt/hsm/config/tls/
+# 或：deploy/pki/pki.sh push --out <資料夾>，自己把裡面 tls/、tls-keys/ 的檔案放進 /opt/hsm/config/ 底下同名的資料夾
 ```
 
-`push <主機>` 假設憑證放 `/opt/hsm/config/tls/`；放別處就用 `--out` 再自己搬。放好之後要有四個檔：`client-ca.pem`、`client-ca.crl`、`server-ip.crt`（644），`server-ip.key`（600，擁有者 uid 101）。
+`push <主機>` 假設憑證放 `/opt/hsm/config/`；放別處就用 `--out` 再自己搬。放好之後 `tls/` 有三個檔：`client-ca.pem`、`client-ca.crl`、`server-ip.crt`（644）；`tls-keys/` 有私鑰 `server-ip.key`（600，擁有者 uid 101）。為什麼分兩個資料夾見「檔案放哪」。
 
 ### 5. 填 `.env`
 
@@ -207,17 +208,17 @@ podman wait hsm-signing_migrate_1     # 等它跑完並印出結束碼；不是 
 
 #### 用網域連
 
-預設只用 IP 連。有網域時，下面的事在第一次啟動前做完。在 DNS 加 `sign-api.<網域>`、`sign-admin.<網域>` 兩筆 A 紀錄指到主機（不要加 IPv6 的 AAAA 紀錄，服務目前只聽 IPv4，見「對外只開兩個埠」），`.env` 填 `HSM_API_DOMAIN`、`HSM_ADMIN_DOMAIN`，`COMPOSE_FILE` 加上 `compose.domain.yaml`。閘道要讀 `tls/` 底下的 `server-domain.crt` 與 `server-domain.key`：
+預設只用 IP 連。有網域時，下面的事在第一次啟動前做完。在 DNS 加 `sign-api.<網域>`、`sign-admin.<網域>` 兩筆 A 紀錄指到主機（不要加 IPv6 的 AAAA 紀錄，服務目前只聽 IPv4，見「對外只開兩個埠」），`.env` 填 `HSM_API_DOMAIN`、`HSM_ADMIN_DOMAIN`，`COMPOSE_FILE` 加上 `compose.domain.yaml`。閘道要讀 `tls/server-domain.crt` 與 `tls-keys/server-domain.key`：
 
-- **自有 CA 發的**：把憑證與私鑰放成這兩個檔名（憑證 644；私鑰 600、擁有者 uid 101）。之後換新也是覆寫這兩個檔，閘道 5 分鐘內會發現並 reload。
-- **Let's Encrypt**：`COMPOSE_FILE` 再加上 `compose.certbot.yaml`。80 埠要從外面連得到。先放一張自簽的讓閘道起得來，certbot 容器拿到正式的就換掉：
+- **自有 CA 發的**：把憑證與私鑰放成這兩個檔名（憑證 644；私鑰 600、擁有者 uid 101）。之後換新放上同樣的檔名就好，閘道 5 分鐘內會發現並 reload。
+- **Let's Encrypt**：`COMPOSE_FILE` 再加上 `compose.certbot.yaml`。80 埠要從外面連得到。先放一張自簽的讓閘道起得來，certbot 容器拿到正式的就換掉。疊了 certbot 就不要手動換這兩個檔，certbot 只寫它啟動時掛進去的那兩個檔：
 
 ```bash
-T=/opt/hsm/config/tls
+C=/opt/hsm/config
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 7 -subj "/CN=<客戶 API 網域>" \
-  -keyout $T/server-domain.key -out $T/server-domain.crt
-# certbot 容器以 uid 101 執行（跟閘道相同）：只能覆寫這兩個檔的內容，沒有 tls 資料夾的寫入權限
-chown 101:101 $T/server-domain.crt $T/server-domain.key; chmod 644 $T/server-domain.crt; chmod 600 $T/server-domain.key
+  -keyout $C/tls-keys/server-domain.key -out $C/tls/server-domain.crt
+# certbot 容器以 uid 101 執行（跟閘道相同）：只能覆寫這兩個檔的內容，沒有資料夾的寫入權限
+chown 101:101 $C/tls/server-domain.crt $C/tls-keys/server-domain.key; chmod 644 $C/tls/server-domain.crt; chmod 600 $C/tls-keys/server-domain.key
 install -d -m 700 -o 101 -g 101 /opt/hsm/config/letsencrypt
 install -d -m 755 -o 101 -g 101 /opt/hsm/data/acme      # HSM_DATA 改過的話是 <HSM_DATA>/acme
 ```
@@ -397,7 +398,7 @@ done
 | `call-log-maintenance` | 每 24 小時 | 呼叫紀錄的分割：預建到四個月後；超過保存期限（`HSM_CALL_LOG_RETENTION_MONTHS`，預設 60 個月，連同當月共 61 個月份）的月份匯出成 `/opt/hsm/data/archive/call_log/call_log_YYYY_MM.csv.gz`（附 `.sha256`），用 CSV 解析器逐筆數過、與資料庫一致才卸下；任何一步失敗就不卸下，在容器的日誌記一筆 `hsm-call-log CRIT`。用擁有者帳號經資料庫網路連線，每一句都進資料庫稽核紀錄。備份放資料磁碟，要長期保存請搬離主機 |
 | `certbot`（疊 `compose.certbot.yaml` 才有） | 每 12 小時 | Let's Encrypt 申請與續期；換新就把內容寫進 `server-domain.crt`／`.key`，閘道在 5 分鐘內發現並 reload |
 
-兩個排程容器用同一個映像檔（`deploy/ops/`）。`health-check` 以 uid 10003 執行，`/opt/hsm/data/health` 的擁有者要是 10003；`call-log-maintenance` 以 uid 10002 執行（跟 `migrate` 相同，讀同一個擁有者密碼的祕密檔），`/opt/hsm/data/archive/call_log` 的擁有者要是 10002。指令見「準備資料夾」。`certbot` 以 uid 101 執行（跟閘道相同），只能覆寫那兩個憑證檔的內容，沒有 `tls` 資料夾的寫入權限。
+兩個排程容器用同一個映像檔（`deploy/ops/`）。`health-check` 以 uid 10003 執行，`/opt/hsm/data/health` 的擁有者要是 10003；`call-log-maintenance` 以 uid 10002 執行（跟 `migrate` 相同，讀同一個擁有者密碼的祕密檔），`/opt/hsm/data/archive/call_log` 的擁有者要是 10002。指令見「準備資料夾」。`certbot` 以 uid 101 執行（跟閘道相同），只能覆寫那兩個憑證檔的內容，沒有 `tls`、`tls-keys` 資料夾的寫入權限。
 
 ### 每日系統檢查
 
@@ -462,7 +463,7 @@ done
 | 環節 | 預設 | 可以換成 |
 |---|---|---|
 | 祕密 | 維運人員依這份文件放進 `HSM_SECRETS_DIR`（硬碟） | 祕密管理工具（例如 Vault 的 Agent）寫進記憶體資料夾，`HSM_SECRETS_DIR` 改成那個資料夾 |
-| 憑證 | 自建 CA（`pki.sh`）、Let's Encrypt | 自有 CA 發的放進 `tls/` |
+| 憑證 | 自建 CA（`pki.sh`）、Let's Encrypt | 自有 CA 發的放進 `tls/`，私鑰放 `tls-keys/` |
 | 閘道 | nginx | 自己的 API proxy（照下方「閘道介接規格」） |
 | 日誌 | journald 本機保存 | 有 SIEM 時打開轉送 |
 | 備份 | `HSM_DATA` 所在儲存的快照或主機備份 | 同左，要包含 `HSM_DATA` |
@@ -502,7 +503,7 @@ done
 ```
 /opt/hsm/
   deploy/   這個資料夾：compose 檔、.env、gateway/、postgres/、certbot/、host/
-  config/   設定與憑證：tls/、gateway/、letsencrypt/（用 Let's Encrypt 時）、luna/（接 HSM 時）、mail/（寄出通知信用到 CA 憑證時）；祕密放硬碟時在 secrets/
+  config/   設定與憑證：tls/、tls-keys/、gateway/、letsencrypt/（用 Let's Encrypt 時）、luna/（接 HSM 時）、mail/（寄出通知信用到 CA 憑證時）；祕密放硬碟時在 secrets/
   data/     postgres/、health/（每日系統檢查結果）、archive/（呼叫紀錄的備份）、acme/（用 Let's Encrypt 時）
 ```
 
@@ -510,7 +511,8 @@ done
 
 | 位置 | 內容 | 權限 |
 |---|---|---|
-| `/opt/hsm/config/tls/` | `server-ip.crt`／`.key`、`server-domain.crt`／`.key`、`client-ca.pem`（信任的客戶端 CA）、`client-ca.crl`（撤銷清單） | 憑證 644；私鑰 600，擁有者 uid 101（閘道容器的使用者） |
+| `/opt/hsm/config/tls/` | `server-ip.crt`、`server-domain.crt`、`client-ca.pem`（信任的客戶端 CA）、`client-ca.crl`（撤銷清單），只放公開的憑證檔 | 644 |
+| `/opt/hsm/config/tls-keys/` | 伺服器憑證的私鑰 `server-ip.key`、`server-domain.key`。跟 `tls/` 分開放：整個資料夾只掛給閘道（certbot 另外單檔掛 `server-domain.key`），要讀憑證的容器可以掛整個 `tls/`，換檔後也讀得到新的，又碰不到私鑰 | 資料夾 750、root:101；私鑰 600，擁有者 uid 101（閘道容器的使用者） |
 | `HSM_SECRETS_DIR` | 一個祕密一個檔（見下表），由維運人員或祕密管理工具放。預設 `/opt/hsm/config/secrets`（硬碟）；有祕密管理工具在每次開機時寫回來，可以改成記憶體裡的資料夾（例如 `/run/hsm/secrets`），不寫硬碟、不進備份。改了之後跑 `host/install.sh`，硬碟上原本的祕密要等新資料夾裡每一個都有了才會刪，缺的話只會警告 | 擁有者 root，資料夾 700，檔案 440，用 ACL 只給讀它的容器使用者 |
 | `/opt/hsm/config/mail/` | 開啟寄出通知信時：SMTP 伺服器的 CA 憑證（選用），唯讀掛進後端 | 644 |
 | `/opt/hsm/config/gateway/admin-allow.conf` | 後台的來源 IP 名單：`allow 203.0.113.0/24;` 一行一個，最後一行 `deny all;`，與防火牆的管理員 IP 名單相同 | 644 |
@@ -545,7 +547,7 @@ done
 
 同一個檔案給兩個不同使用者的容器時（例如 `CUSTODY_APP_PASSWORD`），權限設 444 或用 ACL。祕密不進映像檔、compose 檔、repo。
 
-不放在這裡的：自建 CA 的私鑰（維運人員的電腦）、伺服器憑證私鑰（`/opt/hsm/config/tls/`）、簽名私鑰（永遠在 HSM 裡）。
+不放在這裡的：自建 CA 的私鑰（維運人員的電腦）、伺服器憑證私鑰（`/opt/hsm/config/tls-keys/`）、簽名私鑰（永遠在 HSM 裡）。
 
 #### 換祕密
 

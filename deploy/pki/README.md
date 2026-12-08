@@ -71,14 +71,14 @@ E="easyrsa --pki=$HOME/hsm-pki/client-ca --vars=deploy/pki/client-ca/vars"
 
 放上主機（固定檔名，閘道設定不用改）：
 
-| 來源 | 主機上的檔名（`/opt/hsm/config/tls/`） | 權限 |
+| 來源 | 主機上的位置（`/opt/hsm/config/` 底下） | 權限 |
 |---|---|---|
-| `client-ca/ca.crt` | `client-ca.pem` | 644 |
-| `client-ca/crl.pem` | `client-ca.crl` | 644 |
-| `server-ca/issued/server-ip.crt` | `server-ip.crt` | 644 |
-| `server-ca/private/server-ip.key` | `server-ip.key` | 600，擁有者 uid 101（閘道容器的使用者） |
+| `client-ca/ca.crt` | `tls/client-ca.pem` | 644 |
+| `client-ca/crl.pem` | `tls/client-ca.crl` | 644 |
+| `server-ca/issued/server-ip.crt` | `tls/server-ip.crt` | 644 |
+| `server-ca/private/server-ip.key` | `tls-keys/server-ip.key` | 600，擁有者 uid 101（閘道容器的使用者） |
 
-先把檔案整理成主機用的檔名：照上表複製並改名，或用 `deploy/pki/pki.sh push --out <資料夾>`，它會照上表改名，並把客戶自帶的 CA 與撤銷清單併進去。`--out` 的資料夾裡也會有伺服器憑證的私鑰 `server-ip.key`，放上主機後把這個資料夾刪掉。下面以換 CA 憑證與撤銷清單為例，`server-ip.crt`、`server-ip.key` 照上表的權限與擁有者放。在放這些檔的資料夾裡：
+先把檔案整理成主機用的檔名：照上表複製並改名，或用 `deploy/pki/pki.sh push --out <資料夾>`，它會照上表改名、分成 `tls/`、`tls-keys/` 兩個子資料夾，並把客戶自帶的 CA 與撤銷清單併進去。`--out` 的 `tls-keys/` 裡有伺服器憑證的私鑰 `server-ip.key`，放上主機後把整個資料夾刪掉。下面以換 CA 憑證與撤銷清單為例，在 `<資料夾>/tls` 裡：
 
 ```bash
 scp client-ca.pem client-ca.crl hsm-vm:
@@ -87,6 +87,7 @@ cd /opt/hsm/config/tls
 sudo cp -p client-ca.pem client-ca.pem.bak; sudo cp -p client-ca.crl client-ca.crl.bak   # 留一份舊的，出錯可以換回
 sudo install -m 644 ~/client-ca.crl client-ca.crl
 sudo install -m 644 ~/client-ca.pem client-ca.pem
+# 換伺服器憑證時：sudo install -m 644 ~/server-ip.crt server-ip.crt; sudo install -m 600 -o 101 -g 101 ~/server-ip.key ../tls-keys/server-ip.key
 cd /opt/hsm/deploy                                  # 放 compose 檔與 .env 的資料夾；Podman 先 set -a; . ./.env; set +a，指令換成 podman compose
 sudo docker compose exec gateway nginx -t           # 設定與檔案都正確才 reload
 sudo docker compose exec gateway nginx -s reload

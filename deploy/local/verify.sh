@@ -107,6 +107,16 @@ else
   trap - EXIT INT TERM
 fi
 
+echo "== 私鑰只在 tls-keys/"
+# 看閘道容器裡實際掛進去的內容；進不了容器就算失敗，不能當成「沒有私鑰」
+if ! listing="$(../compose.sh exec -T gateway ls -A /etc/nginx/tls 2>&1)"; then
+  echo "FAIL  進不了閘道容器，沒辦法檢查 tls/：$listing"; fail=1
+elif keys="$(grep -E '[.]key([.]bak)?$' <<<"$listing")"; then
+  echo "FAIL  閘道的 tls/ 裡有私鑰：$(tr '\n' ' ' <<<"$keys")"; fail=1
+else
+  echo "ok    閘道的 tls/ 裡沒有私鑰"
+fi
+
 echo "== 資料庫稽核：擁有者停用觸發器再改一筆（交易最後撤銷，不動到資料）"
 mark="verify-$(date +%s)"
 ../compose.sh exec -T -e PGPASSWORD="$(cat config/secrets/CUSTODY_OWNER_PASSWORD)" postgres psql -h 127.0.0.1 -U custody_owner -d custody -q \

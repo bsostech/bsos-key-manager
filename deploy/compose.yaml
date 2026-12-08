@@ -2,7 +2,8 @@
 # 映像檔預設用本機建好的（疊 compose.build.yaml 從原始碼建）；要從映像檔倉庫拉就設 HSM_IMAGE_PREFIX。
 #
 # 主機上的固定位置（本機測試用 deploy/local/ 產生的資料夾代替，見 README）：
-#   ${HSM_CONFIG}/tls/      閘道的伺服器憑證、client-ca.pem、client-ca.crl
+#   ${HSM_CONFIG}/tls/      公開的憑證檔：伺服器憑證、client-ca.pem、client-ca.crl
+#   ${HSM_CONFIG}/tls-keys/ 伺服器憑證的私鑰，只掛給閘道（為什麼跟 tls/ 分開見 README「檔案放哪」）
 #   ${HSM_CONFIG}/gateway/  後台的來源 IP 名單 admin-allow.conf（nginx 的 allow／deny；掛資料夾，換檔後 docker compose exec gateway nginx -s reload 就生效，不必重建容器）
 #   ${HSM_SECRETS_DIR}   一個祕密一個檔，以 secrets 只掛給需要的容器（容器裡是 /run/secrets/<名稱>）；
 #                        預設 /opt/hsm/config/secrets（硬碟），開機會自動取回祕密的主機設成 /run/hsm/secrets（記憶體）
@@ -48,6 +49,7 @@ services:
       - ./gateway/snippets:/etc/nginx/snippets:ro,z
       - ./gateway/templates/ip.conf.template:/etc/nginx/templates/ip.conf.template:ro,z
       - ${HSM_CONFIG:-/opt/hsm/config}/tls:/etc/nginx/tls:ro,z
+      - ${HSM_CONFIG:-/opt/hsm/config}/tls-keys:/etc/nginx/tls-keys:ro,z
       - ${HSM_CONFIG:-/opt/hsm/config}/gateway:/etc/nginx/hsm:ro,z
     tmpfs:
       - /tmp
