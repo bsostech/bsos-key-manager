@@ -157,7 +157,8 @@ cmd_status() {
   [[ -f "$ROOT/client-ca/crl.pem" ]] && echo "撤銷清單下次更新：$(crl_next_update)"
 }
 
-# 整理成主機 /opt/hsm/config/tls/ 的固定檔名。--out 只整理到資料夾（交給有主機權限的維運人員），否則 scp 到主機並 reload 閘道
+# 整理成主機 /opt/hsm/config/ 底下的固定檔名：公開的憑證檔放 tls/，伺服器私鑰放 tls-keys/（為什麼分開見 deploy/README.md「檔案放哪」）。
+# --out 只整理到資料夾（交給有主機權限的維運人員），否則 scp 到主機並 reload 閘道
 cmd_push() {
   need_ca client-ca
   local out="" host=""
@@ -166,26 +167,31 @@ cmd_push() {
   # 掛在腳本結束時：確認時回答不是 yes、ssh 失敗都是直接結束，不會走到函式返回。路徑現在就展開（結束時 stage 這個區域變數已經不在）
   # shellcheck disable=SC2064
   trap "rm -rf '$stage'" EXIT
-  cp "$ROOT/client-ca/ca.crt" "$stage/client-ca.pem"
-  cp "$ROOT/client-ca/crl.pem" "$stage/client-ca.crl"
+  mkdir "$stage/tls" "$stage/tls-keys"
+  cp "$ROOT/client-ca/ca.crt" "$stage/tls/client-ca.pem"
+  cp "$ROOT/client-ca/crl.pem" "$stage/tls/client-ca.crl"
+  local has_key=0
   if [[ -f "$ROOT/server-ca/issued/server-ip.crt" ]]; then
-    cat "$ROOT/server-ca/issued/server-ip.crt" > "$stage/server-ip.crt"
-    cp "$ROOT/server-ca/private/server-ip.key" "$stage/server-ip.key"
+    cat "$ROOT/server-ca/issued/server-ip.crt" > "$stage/tls/server-ip.crt"
+    install -m 600 "$ROOT/server-ca/private/server-ip.key" "$stage/tls-keys/server-ip.key"
+    has_key=1
   fi
   # 客戶自帶憑證：它們的 CA 憑證與撤銷清單放 ~/hsm-pki/extra/，一起併進信任清單
-  if compgen -G "$ROOT/extra/*.pem" >/dev/null; then cat "$ROOT"/extra/*.pem >> "$stage/client-ca.pem"; fi
-  if compgen -G "$ROOT/extra/*.crl" >/dev/null; then cat "$ROOT"/extra/*.crl >> "$stage/client-ca.crl"; fi
-  chmod 644 "$stage"/*; [[ -f "$stage/server-ip.key" ]] && chmod 600 "$stage/server-ip.key"
+  if compgen -G "$ROOT/extra/*.pem" >/dev/null; then cat "$ROOT"/extra/*.pem >> "$stage/tls/client-ca.pem"; fi
+  if compgen -G "$ROOT/extra/*.crl" >/dev/null; then cat "$ROOT"/extra/*.crl >> "$stage/tls/client-ca.crl"; fi
+  chmod 644 "$stage"/tls/*
 
   if [[ -n "$out" ]]; then
-    mkdir -p "$out"; cp -p "$stage"/* "$out"/
+    mkdir -p "$out/tls" "$out/tls-keys"; cp -p "$stage"/tls/* "$out/tls/"
+    if (( has_key )); then cp -p "$stage"/tls-keys/* "$out/tls-keys/"; fi
     audit "push --out $out"
-    echo "已整理到 ${out}，交給有主機權限的維運人員放進主機的 /opt/hsm/config/tls/（步驟見 deploy/pki/README.md）"
+    echo "已整理到 ${out}/tls 與 ${out}/tls-keys，交給有主機權限的維運人員放進主機的 /opt/hsm/config/ 底下同名的資料夾（步驟見 deploy/pki/README.md）"
     return
   fi
   if [[ $CONFIRMED == 0 ]]; then
-    local srv="（沒有）"; [[ -f "$stage/server-ip.crt" ]] && srv="$(cert_line "$stage/server-ip.crt")"
-    confirm "放上 ${host} 的 /opt/hsm/config/tls/：$(cd "$stage" && echo *)" \
+    local srv="（沒有）"; [[ -f "$stage/tls/server-ip.crt" ]] && srv="$(cert_line "$stage/tls/server-ip.crt")"
+    confirm "放上 ${host} 的 /opt/hsm/config/tls/：$(cd "$stage/tls" && echo *)" \
+      "放上 ${host} 的 /opt/hsm/config/tls-keys/：$( (( has_key )) && echo server-ip.key || echo （沒有）)" \
       "伺服器憑證：${srv}" \
       "撤銷清單下次更新：$(crl_next_update)" \
       "主機上原本的檔案留一份 .bak；閘道設定檢查通過才 reload，現有連線不中斷"
@@ -193,19 +199,25 @@ cmd_push() {
   # 只用一般 ssh，連線方式由 ~/.ssh/config 決定；共用一條連線，金鑰有密碼的話只問一次
   local cm; cm="$(mktemp -d)"
   local so=(-o ControlMaster=auto -o ControlPath="$cm/cm" -o ControlPersist=60)
-  ssh "${so[@]}" "$host" 'mkdir -p ~/hsm-tls-incoming && rm -f ~/hsm-tls-incoming/*'
-  scp -q "${so[@]}" "$stage"/* "$host":hsm-tls-incoming/
+  ssh "${so[@]}" "$host" 'rm -rf ~/hsm-tls-incoming && mkdir -p ~/hsm-tls-incoming'
+  scp -q -r "${so[@]}" "$stage"/tls "$stage"/tls-keys "$host":hsm-tls-incoming/
   # 部署資料夾由本機帶過去（heredoc 裡的變數在遠端展開）；Docker 或 Podman、要疊哪些 compose 檔都看那裡的 .env
   ssh "${so[@]}" "$host" "HSM_DEPLOY_DIR='${HSM_DEPLOY_DIR:-/opt/hsm/deploy}' bash -s" <<'REMOTE'
     set -e
-    [ -d /opt/hsm/config/tls ] || sudo install -d -m 755 /opt/hsm/config/tls   # 已存在就不建，免得主機稽核留 success=no
-    cd /opt/hsm/config/tls
-    for f in ~/hsm-tls-incoming/*; do b=$(basename "$f")
-      [ -f "$b" ] && sudo cp -p "$b" "$b.bak"
-      if [ "${b##*.}" = key ]; then sudo install -m 600 -o 101 -g 101 "$f" "$b"; else sudo install -m 644 "$f" "$b"; fi
+    C=/opt/hsm/config
+    # 已存在就不建，免得主機稽核留 success=no。tls-keys/ 只有 root 與閘道的群組（101）進得去，下面看它裡面的檔都要 sudo
+    [ -d $C/tls ] || sudo install -d -m 755 $C/tls
+    [ -d $C/tls-keys ] || sudo install -d -m 750 -o root -g 101 $C/tls-keys
+    for d in tls tls-keys; do
+      for f in ~/hsm-tls-incoming/$d/*; do
+        if [ ! -f "$f" ]; then continue; fi
+        b="$C/$d/$(basename "$f")"
+        if sudo test -f "$b"; then sudo cp -p "$b" "$b.bak"; fi
+        if [ $d = tls-keys ]; then sudo install -m 600 -o 101 -g 101 "$f" "$b"; else sudo install -m 644 "$f" "$b"; fi
+      done
     done
     # 暫放的私鑰跟下面舊私鑰的備份一樣用覆寫刪除
-    for k in ~/hsm-tls-incoming/*.key; do if [ -f "$k" ]; then shred -u "$k"; fi; done
+    for k in ~/hsm-tls-incoming/tls-keys/*; do if [ -f "$k" ]; then shred -u "$k"; fi; done
     rm -rf ~/hsm-tls-incoming
     # 第一次啟動前還沒有閘道，檔案放好就好，閘道起來時會讀到
     gw() { sudo sh -c 'cd "$1" && set -a && . ./.env && set +a && shift && exec ${HSM_COMPOSE:-docker compose} exec -T gateway "$@"' sh "$HSM_DEPLOY_DIR" "$@" </dev/null; }
@@ -216,7 +228,7 @@ cmd_push() {
       echo "主機上的閘道還沒啟動，略過 reload"
     fi
     # 換上新的才刪舊私鑰的備份（檢查失敗時上面就停了，備份還在）；舊私鑰不留在主機上
-    for k in *.key.bak; do if [ -f "$k" ]; then sudo shred -u "$k"; fi; done
+    sudo find $C/tls-keys -maxdepth 1 -name '*.key.bak' -exec shred -u {} +
 REMOTE
   ssh "${so[@]}" -O exit "$host" >/dev/null 2>&1 || true; rm -rf "$cm"
   audit "push $host crl-next-update=$(crl_next_update)"

@@ -10,7 +10,11 @@ warn() { echo "警告：$1" >&2; logger -t hsm-deploy -p user.warning "$1"; }
 
 # 這幾個資料夾在主機稽核的監看範圍內：已經存在就不再建，否則每次部署都會留下 success=no 的紀錄。
 # 755 不是保護用的權限，已存在時不再校正；祕密資料夾的 700 才要每次確認
-for d in /opt/hsm/config /opt/hsm/config/tls /opt/hsm/config/gateway /opt/hsm/config/mail; do [[ -d "$d" ]] || install -d -m 755 "$d"; done
+TLS_DIR=/opt/hsm/config/tls KEYS_DIR=/opt/hsm/config/tls-keys
+for d in /opt/hsm/config "$TLS_DIR" /opt/hsm/config/gateway /opt/hsm/config/mail; do [[ -d "$d" ]] || install -d -m 755 "$d"; done
+# 伺服器私鑰的資料夾（為什麼跟 tls/ 分開見 deploy/README.md「檔案放哪」）：只有閘道的群組 101 進得去，這個權限是保護用的，每次確認
+[[ -d "$KEYS_DIR" ]] || install -d -m 750 -o root -g 101 "$KEYS_DIR"
+[[ "$(stat -c %a:%u:%g "$KEYS_DIR")" == 750:0:101 ]] || { chown root:101 "$KEYS_DIR"; chmod 750 "$KEYS_DIR"; }
 # 每日系統檢查的容器以 10003 執行，結果由它寫；分割維護的容器以 10002 執行（跟 migrate 相同），備份由它寫
 install -d -m 755 -o 10003 -g 10003 /opt/hsm/data/health
 install -d -m 755 /opt/hsm/data/archive
@@ -84,13 +88,14 @@ systemctl enable hsm-block-metadata.service >/dev/null
 systemctl start hsm-block-metadata.service
 if [[ -n "${HSM_API_DOMAIN:-}" ]]; then
   # 第一次還沒有網域憑證時先放一張自簽的，閘道才起得來回應 HTTP-01 驗證；certbot 容器拿到正式的就換掉
-  if [[ ! -f /opt/hsm/config/tls/server-domain.crt ]]; then
+  if [[ ! -f "$TLS_DIR/server-domain.crt" ]]; then
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 7 -subj "/CN=$HSM_API_DOMAIN" \
-      -keyout /opt/hsm/config/tls/server-domain.key -out /opt/hsm/config/tls/server-domain.crt 2>/dev/null
+      -keyout "$KEYS_DIR/server-domain.key" -out "$TLS_DIR/server-domain.crt" 2>/dev/null
   fi
-  # certbot 容器以 101 執行（跟閘道相同）：只覆寫這兩個檔的內容，不給它 tls 資料夾的寫入權限
-  chown 101:101 /opt/hsm/config/tls/server-domain.crt /opt/hsm/config/tls/server-domain.key
-  chmod 644 /opt/hsm/config/tls/server-domain.crt; chmod 600 /opt/hsm/config/tls/server-domain.key
+  [[ -f "$KEYS_DIR/server-domain.key" ]] || { echo "有 $TLS_DIR/server-domain.crt 但沒有 $KEYS_DIR/server-domain.key：把網域憑證的私鑰放進去再跑一次" >&2; exit 1; }
+  # certbot 容器以 101 執行（跟閘道相同）：只覆寫這兩個檔的內容，不給它資料夾的寫入權限
+  chown 101:101 "$TLS_DIR/server-domain.crt" "$KEYS_DIR/server-domain.key"
+  chmod 644 "$TLS_DIR/server-domain.crt"; chmod 600 "$KEYS_DIR/server-domain.key"
   [[ -d /opt/hsm/config/letsencrypt ]] || install -d -m 700 -o 101 -g 101 /opt/hsm/config/letsencrypt
   chown -R 101:101 /opt/hsm/config/letsencrypt /opt/hsm/data/acme
 fi

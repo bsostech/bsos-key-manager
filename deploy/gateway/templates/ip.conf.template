@@ -5,7 +5,7 @@
 server {
     listen 8443 ssl default_server;
     ssl_certificate /etc/nginx/tls/server-ip.crt;
-    ssl_certificate_key /etc/nginx/tls/server-ip.key;
+    ssl_certificate_key /etc/nginx/tls-keys/server-ip.key;
     include /etc/nginx/snippets/api.conf;
 }
 
@@ -13,7 +13,7 @@ server {
 server {
     listen 9443 ssl default_server;
     ssl_certificate /etc/nginx/tls/server-ip.crt;
-    ssl_certificate_key /etc/nginx/tls/server-ip.key;
+    ssl_certificate_key /etc/nginx/tls-keys/server-ip.key;
 
     # Host 白名單：只接受「主機 IP:埠」，其他回 421
     if ($http_host != "${HSM_ADMIN_HOST}") {

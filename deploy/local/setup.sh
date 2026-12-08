@@ -7,7 +7,7 @@ STATE="$HERE/.state"
 export HSM_PKI_DIR="$STATE/pki" HSM_PKI_NOPASS=1 HSM_PKI_YES=1 HSM_PKI_CA_NAME="hsm-signing local test"
 PKI="$HERE/../pki/pki.sh"
 CONF="$STATE/config"
-mkdir -p "$CONF/tls" "$CONF/secrets" "$CONF/gateway" "$CONF/mail" "$STATE/data/health" "$STATE/data/archive/call_log" "$STATE/clients"
+mkdir -p "$CONF/tls" "$CONF/tls-keys" "$CONF/secrets" "$CONF/gateway" "$CONF/mail" "$STATE/data/health" "$STATE/data/archive/call_log" "$STATE/clients"
 
 "$PKI" init
 [[ -f "$HSM_PKI_DIR/server-ca/issued/server-ip.crt" ]] || "$PKI" issue-server-ip 127.0.0.1
@@ -39,9 +39,9 @@ if [[ ! -f "$STATE/clients/expired-test.crt" ]]; then
   cp "$HSM_PKI_DIR/client-ca/issued/expired-test.crt" "$STATE/clients/expired-test.crt"
 fi
 
-"$PKI" push --out "$CONF/tls" >/dev/null
+"$PKI" push --out "$CONF" >/dev/null
 cp "$HSM_PKI_DIR/server-ca/issued/server-domain.crt" "$CONF/tls/server-domain.crt"
-cp "$HSM_PKI_DIR/server-ca/private/server-domain.key" "$CONF/tls/server-domain.key"
+cp "$HSM_PKI_DIR/server-ca/private/server-domain.key" "$CONF/tls-keys/server-domain.key"
 cp "$HSM_PKI_DIR/server-ca/ca.crt" "$STATE/server-ca.pem"
 
 # 祕密：一個祕密一個檔。本機測試才用隨機值自動產生；主機上由維運人員或祕密管理工具放
@@ -56,7 +56,7 @@ secret CUSTODY_ADMIN_INITIAL_PASSWORD "$(rand)"
 secret CUSTODY_GATEWAY_SHARED_SECRET "$(rand)"
 printf 'proxy_set_header X-Gateway-Secret "%s";\n' "$(cat "$CONF/secrets/CUSTODY_GATEWAY_SHARED_SECRET")" > "$CONF/secrets/gateway_secret.conf"
 # 容器以非 root 執行，本機測試讓檔案可讀；主機上依 deploy/README.md 設擁有者與權限
-chmod 644 "$CONF/secrets"/* "$CONF/tls"/*
+chmod 644 "$CONF/secrets"/* "$CONF/tls"/* "$CONF/tls-keys"/*
 
 cat > "$STATE/env" <<EOF
 HSM_CONFIG=$CONF
