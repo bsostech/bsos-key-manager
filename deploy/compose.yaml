@@ -32,6 +32,8 @@ services:
     environment:
       # 只代入 HSM_ 開頭的變數，nginx 自己的 $host 等不受影響
       NGINX_ENVSUBST_FILTER: "^HSM_"
+      # 代入後的設定寫到專用的 tmpfs（見 tmpfs 那段）
+      NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx/rendered
       # 後台 Host 白名單（用 IP 連時）：主機 IP 加後台埠，例如 203.0.113.10:8443
       HSM_ADMIN_HOST: ${HSM_ADMIN_HOST:?設定主機 IP:後台埠}
     volumes:
@@ -43,7 +45,9 @@ services:
       - ${HSM_CONFIG:-/opt/hsm/config}/gateway:/etc/nginx/hsm:ro,z
     tmpfs:
       - /tmp
-      - /etc/nginx/conf.d:mode=1777
+      # 不蓋在映像檔原有的 /etc/nginx/conf.d 上：Podman 的 crun 把 tmpfs 蓋在映像檔裡已有的資料夾時，沿用那個資料夾的權限（root 0775），
+      # mode 不生效，閘道（uid 101）寫不進去。映像檔裡沒有的路徑，Docker 與 Podman 建出來都是 1777
+      - /etc/nginx/rendered
     secrets:
       - gateway_secret.conf
     depends_on:
