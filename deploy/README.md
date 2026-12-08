@@ -196,7 +196,7 @@ docker compose logs backend | grep 'hsm-health 檢查完成'          # 每日�
 docker compose logs --tail 1 call-log-maintenance                  # 有一行「完成」
 ```
 
-**Podman 有兩個地方不一樣**（實測 `podman-compose` 1.5.0）：
+**Podman 有兩個地方不一樣**（實測 Podman 6.1、`podman-compose` 1.6.0，以 root 執行、SELinux enforcing）：
 
 - `.env` 的 `HSM_CLI` 改成 `podman`、`HSM_COMPOSE` 改成 `"podman compose"`。`host/install.sh` 看 `HSM_CLI` 決定要不要啟用 `podman-restart`（沒有它，重開機後容器不會自己起來）；`pki.sh push`、`pki.sh revoke <名稱> <主機>` 用 `HSM_COMPOSE` 找閘道，沒改的話只會印「主機上的閘道還沒啟動，略過 reload」，新的撤銷清單不會生效。
 - 它不會從 `.env` 讀 `COMPOSE_FILE`。每次開新的 shell 先執行 `set -a; . ./.env; set +a`，再下 `podman compose`。
