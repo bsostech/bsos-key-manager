@@ -78,7 +78,17 @@ backend/src/main/resources/db/migration/
 1. 每天呼叫 `call_log_ensure_partitions(4)`，把這個月到四個月後的分割先建好。PostgreSQL 遇到沒建的月份會寫入失敗。SQL Server 不會失敗（兩端各有一個不設限的分割），但資料會全堆在同一個分割裡。
 2. 卸下到期的月份：先把那個月匯出備份、數出筆數，再呼叫 `call_log_drop_month(<月份第一天>, <筆數>)`。筆數跟資料庫對不上就不卸；這個月和還沒到的月份也不讓卸。
 
-用 `deploy/` 部署（PostgreSQL）的話不用管：排程容器 `call-log-maintenance`（`deploy/ops/`）每天做這兩件事，保存幾個月看 `HSM_CALL_LOG_RETENTION_MONTHS`（`deploy/README.md`「排程」）。
+PostgreSQL 可以用後端的維護模式做這兩件事：同一個 jar 或映像檔，啟動參數給 `call-log-maintenance`（`java -jar app.jar call-log-maintenance`，容器是 `command: ["call-log-maintenance"]`）。它不建立 Spring context、不開服務的埠，只用擁有者帳號開一條連線，啟動時先跑一輪，之後每 24 小時一輪；失敗記一行 `hsm-call-log CRIT`，5 分鐘後再試。到期的月份匯出到固定的資料夾 `/archive`（`call_log_YYYY_MM.csv.gz`，附 `.sha256`），逐筆數過、跟資料庫一致才卸下；跑在容器裡時把備份資料夾掛到 `/archive`。要的環境變數：
+
+| 名稱 | 內容 | 必要 |
+|---|---|---|
+| `CUSTODY_DB_URL` | JDBC 網址，`jdbc:postgresql:` 開頭 | 是 |
+| `CUSTODY_OWNER_USER`、`CUSTODY_OWNER_PASSWORD` | 擁有者帳號。密碼也可以放祕密檔 `/run/secrets/CUSTODY_OWNER_PASSWORD`（沒設環境變數時讀它） | 是 |
+| `HSM_CALL_LOG_RETENTION_MONTHS` | 保存幾個月，1 到 1200 的整數，預設 60 | 否 |
+
+設定錯的話一啟動就印出哪個設定錯並結束（結束碼 1），不會連資料庫。JVM 選項建議加上 `-XX:+ExitOnOutOfMemoryError`（compose 裡的寫法見 `deploy/compose.yaml`）：記憶體不夠時由 JVM 印出原因再結束，不然可能只看到結束碼、沒有任何一行說明。
+
+用 `deploy/` 部署的話不用管：排程容器 `call-log-maintenance` 就是用後端的映像檔跑維護模式（`deploy/README.md`「排程」）。PostgreSQL 由資料庫管理員自己準備、不用 `deploy/` 的 compose 時，可以照上面跑維護模式，也可以不跑，用自己的排程工具做這兩件事：每天以擁有者帳號跑 `select custody.call_log_ensure_partitions(4)`；到期的月份用 `copy (select * from custody.call_log_YYYY_MM order by seq) to stdout with (format csv, header)` 匯出、用 CSV 解析器數過筆數（本文可能有換行，不能數行數），再跑 `select custody.call_log_drop_month('<月份第一天>', <筆數>)`。
 
 SQL Server 沒有現成的排程，要自己建。例如用 SQL Server Agent 每天跑 `EXEC custody.call_log_ensure_partitions 4`；到期的月份用 `bcp` 匯出、數過筆數，再跑 `EXEC custody.call_log_drop_month '<月份第一天>', <筆數>`。卸下是擁有者帳號在改結構，記得開 SQL Server Audit 留紀錄。
 

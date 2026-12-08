@@ -129,4 +129,11 @@ else
   echo "FAIL  稽核紀錄缺停用觸發器或修改"; fail=1
 fi
 
+echo "== 資料庫稽核：分割維護（維護模式）的每一句記成 statement:，app=call-log-maintenance"
+if grep -qE 'user=custody_owner db=custody client=172\.30\.2\.50 app=call-log-maintenance LOG:  statement: select custody\.call_log_ensure_partitions\(4\)' <<<"$pglog"; then
+  echo "ok    稽核紀錄有分割維護的語句"
+else
+  echo "FAIL  稽核紀錄沒有分割維護的語句（call-log-maintenance 跑完第一輪了嗎？）"; fail=1
+fi
+
 exit $fail

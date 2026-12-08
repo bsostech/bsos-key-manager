@@ -89,7 +89,7 @@ deploy/local/seed-test-client.sh
 
 - **容器執行環境**：Docker Engine 加 Docker Compose v2，或 Podman 加 `podman-compose`。Podman 要以 root 執行（原因見「參考」的「主機上的注意事項」）。
 - **這個 repo**：clone 到要跑服務的機器上，例如 `/opt/hsm/src`，再把它的 `deploy/` 用符號連結接到 `/opt/hsm/deploy`（`ln -s src/deploy /opt/hsm/deploy`）。下面的指令與參考腳本都用 `/opt/hsm/deploy` 這個位置。compose 檔會掛載同一層的 `gateway/`、`postgres/`、`certbot/`。
-- **四個映像檔**（後端、後台頁面、migration、排程）。目前沒有公開發布的映像檔，兩種做法擇一：
+- **三個映像檔**（後端、後台頁面、migration；排程容器 `call-log-maintenance` 用後端的映像檔）。目前沒有公開發布的映像檔，兩種做法擇一：
   - **從原始碼建**（預設的做法）：`.env` 的 `COMPOSE_FILE` 加上 `compose.build.yaml`、`HSM_SRC` 填 repo 的絕對路徑，啟動時用 `docker compose up -d --build`。建置要連外，見最上面的表；Docker 要有 buildx（Ubuntu 是 `docker-buildx` 套件）。
   - **自己建好放進內部的映像檔倉庫**：在能連外的電腦建好、推到倉庫，跑服務的機器只要 `deploy/` 這個資料夾，`.env` 的 `HSM_IMAGE_PREFIX` 填倉庫位置、`HSM_VERSION` 填版本，並把 `COMPOSE_FILE` 裡的 `compose.build.yaml` 拿掉。
 - **維運人員的電腦**（發憑證用，不是跑服務的那一台）：easy-rsa 3.2 以上、openssl。CA 的私鑰留在這台，不放到跑服務的機器上。
@@ -336,6 +336,8 @@ read -rsp 'SMTP 密碼（不需要認證就直接按 Enter）：' P && printf '%
 - 舊版的映像檔不會自動刪：`docker image ls` 看，留這一版與前一版，更舊的 `docker image rm`。
 - 要留部署紀錄（哪天換成哪一版）的話自己記，compose 不會記。
 
+後端容器的 stderr 啟動時會有一行 `Picked up JAVA_TOOL_OPTIONS: -Xmx768m`：JVM 自己印的，記憶體上限改用環境變數給，不是錯誤（`call-log-maintenance` 也有一行，值是 `-Xmx64m -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError`）。
+
 **退版**：`HSM_VERSION` 改回前一版，`docker compose up -d`。只適用於資料庫結構沒變的版本：migration 只往前不往回，新版改過資料表之後，舊版的後端不一定能用。這種情況要從升級前的備份還原。
 
 ## 主機的要求
@@ -396,10 +398,19 @@ done
 
 | 容器 | 間隔 | 做什麼 |
 |---|---|---|
-| `call-log-maintenance` | 每 24 小時 | 呼叫紀錄的分割：預建到四個月後；超過保存期限（`HSM_CALL_LOG_RETENTION_MONTHS`，預設 60 個月，連同當月共 61 個月份）的月份匯出成 `/opt/hsm/data/archive/call_log/call_log_YYYY_MM.csv.gz`（附 `.sha256`），用 CSV 解析器逐筆數過、與資料庫一致才卸下；任何一步失敗就不卸下，在容器的日誌記一筆 `hsm-call-log CRIT`。用擁有者帳號經資料庫網路連線，每一句都進資料庫稽核紀錄。備份放資料磁碟，要長期保存請搬離主機 |
+| `call-log-maintenance` | 每 24 小時 | 呼叫紀錄的分割：預建到四個月後；超過保存期限（`HSM_CALL_LOG_RETENTION_MONTHS`，預設 60 個月，連同當月共 61 個月份）的月份匯出成 `/opt/hsm/data/archive/call_log/call_log_YYYY_MM.csv.gz`（附 `.sha256`，在那個資料夾可以直接 `sha256sum -c`），依 CSV 的規則逐筆數過（引號裡的換行不算新的一筆）、與資料庫一致，備份檔與資料夾都寫進磁碟（fsync）才卸下；任何一步失敗就不卸下，在容器的日誌記一筆 `hsm-call-log CRIT`，那個月份下一輪重新匯出。用擁有者帳號經資料庫網路連線，每一句都進資料庫稽核紀錄。備份放資料磁碟，要長期保存請搬離主機 |
 | `certbot`（疊 `compose.certbot.yaml` 才有） | 每 12 小時 | Let's Encrypt 申請與續期；換新就把內容寫進 `server-domain.crt`／`.key`，閘道在 5 分鐘內發現並 reload |
 
-`call-log-maintenance` 用 `deploy/ops/` 的映像檔，以 uid 10002 執行（跟 `migrate` 相同，讀同一個擁有者密碼的祕密檔），`/opt/hsm/data/archive/call_log` 的擁有者要是 10002。指令見「準備資料夾」。`certbot` 以 uid 101 執行（跟閘道相同），只能覆寫那兩個憑證檔的內容，沒有 `tls`、`tls-keys` 資料夾的寫入權限。
+`call-log-maintenance` 用後端的映像檔，`command` 給 `call-log-maintenance` 以維護模式啟動：不建立 Spring context、不開 18080 埠，日誌只有 `<時間> hsm-call-log …` 這種行；JVM 自己印的另有兩種，啟動時的 `Picked up JAVA_TOOL_OPTIONS`，與 Java 堆積用完時的 `Terminating due to java.lang.OutOfMemoryError`。以 uid 10002 執行（跟 `migrate` 相同，讀同一個擁有者密碼的祕密檔），`/opt/hsm/data/archive/call_log` 的擁有者要是 10002。指令見「準備資料夾」。它的幾種狀況：
+
+- **設定錯**（例如 `HSM_CALL_LOG_RETENTION_MONTHS` 不是 1 到 1200 的整數）：一啟動就結束，日誌每一行寫明是哪個設定錯，compose 會反覆重啟它，改好設定再 `docker compose up -d call-log-maintenance`。
+- **資料庫連不上**：每 5 秒再試，最多等 5 分鐘；還是連不上就記一筆 `hsm-call-log CRIT`，5 分鐘後再試。容器不會結束，資料庫恢復後下一次就會成功。
+- **備份資料夾有問題**（沒掛上、沒權限）：分割照樣預建（不碰備份資料夾），之後的步驟才失敗，記 `CRIT`，5 分鐘後再試。
+- **預建或卸下時其他連線佔著 `call_log`**（例如還沒結束的大查詢）：兩者都要拿 `call_log` 最強的鎖，每次最多等 5 秒就放棄，客戶 API 寫呼叫紀錄也就最多多等 5 秒；隔 10 秒再試，最多重試 3 次（卸下時不重新匯出）。還是拿不到，這一輪記 `CRIT`，5 分鐘後整輪重來。
+- **記憶體不夠**（Java 堆積用完）：JVM 印一行 `Terminating due to java.lang.OutOfMemoryError` 就結束（結束碼 3），compose 立刻再啟動它並重跑一輪，那個月份重新匯出；卸下已經送出的話同下一項。這時沒有 `hsm-call-log CRIT`（記憶體耗盡時程式連要印的那一行都配置不出來），告警只看 `CRIT` 的話要另外看這一行或容器的結束碼。每次都在同一個月份結束的話，調高 compose 裡的 `-Xmx`。
+- **跑到一半被停掉**（重啟、升級）：留下的暫存檔（`.call_log_` 開頭）下一輪預建完分割就清掉，那個月份還在資料庫，下一輪重新匯出再卸下。卸下已經送出才停掉的話，資料庫可能照樣做完；這樣也安全，備份與 `.sha256` 在送出卸下之前就已經寫進磁碟。
+
+`certbot` 以 uid 101 執行（跟閘道相同），只能覆寫那兩個憑證檔的內容，沒有 `tls`、`tls-keys` 資料夾的寫入權限。
 
 ### 每日系統檢查
 
@@ -484,7 +495,7 @@ done
 | `backend` | 後端服務，含每日系統檢查 | 無（開啟寄出通知信時連 SMTP 伺服器；填了 `HSM_NTP_SERVER` 時問校時伺服器） |
 | `postgres` | PostgreSQL 18，資料放在 `HSM_DATA` | 無 |
 | `migrate` | 資料庫好了就跑一次 Flyway，結束後後端才啟動 | 無 |
-| `call-log-maintenance` | 排程：呼叫紀錄的分割維護 | 無 |
+| `call-log-maintenance` | 排程：呼叫紀錄的分割維護（後端的映像檔，以維護模式啟動） | 無 |
 | `certbot` | 有網域且用 Let's Encrypt 時才有：憑證申請與續期 | 連 Let's Encrypt |
 
 容器用固定 IP，分三個內部網路：`172.30.0.0/24` 放閘道 `.10` 與後端 `.20`；`172.30.1.0/24` 放閘道 `.10` 與後台頁面 `.30`；`172.30.2.0/24` 放後端 `.20`、migration `.30`、資料庫 `.40`、分割維護 `.50`，設成 `internal`（連不出容器網路）。後台頁面只放靜態檔案，連不到後端與資料庫；閘道連不到資料庫。資料庫另外以 `deploy/postgres/pg_hba.conf` 只接受後端、migration 與分割維護容器的 IP，就算容器環境沒有擋住跨網路的連線（例如 OrbStack），其他容器也登不進資料庫。後端只信任閘道 `172.30.0.10` 帶的標頭。

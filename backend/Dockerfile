@@ -21,7 +21,10 @@ COPY --from=repo third_party/NOTICES-backend.txt /licenses/third_party/
 USER 10001:10001
 EXPOSE 18080
 # -Xmx768m：以 2 GB 記憶體的主機為準，其餘留給資料庫與閘道；主機記憶體較大時可以調高。
+# 放在環境變數，用同一個映像檔跑維護模式（command 給 call-log-maintenance）的容器換成較小的值，ENTRYPOINT 的其他參數照用。
+ENV JAVA_TOOL_OPTIONS="-Xmx768m"
 # --add-modules 與 --add-opens 給 HSM 用（Pkcs11HsmClient 用 JDK 的 PKCS#11 底層介面）；沒接 HSM 時沒有作用。
 # -XX:-UseBASE64Intrinsics 暫時避開 CVE-2026-114938（支援 AVX-512 VBMI 的 x86 CPU 上，Base64 解碼會寫超出陣列）；
 # Temurin 出修正版、上面兩個映像檔更新後拿掉。
-ENTRYPOINT ["java", "-Xmx768m", "-XX:-UseBASE64Intrinsics", "--add-modules", "jdk.crypto.cryptoki", "--add-opens", "jdk.crypto.cryptoki/sun.security.pkcs11.wrapper=ALL-UNNAMED", "-jar", "/app/app.jar"]
+# command 的參數接在後面傳給 main：call-log-maintenance 是呼叫紀錄的分割維護，不啟動服務（見 HsmSigningApplication）。
+ENTRYPOINT ["java", "-XX:-UseBASE64Intrinsics", "--add-modules", "jdk.crypto.cryptoki", "--add-opens", "jdk.crypto.cryptoki/sun.security.pkcs11.wrapper=ALL-UNNAMED", "-jar", "/app/app.jar"]
