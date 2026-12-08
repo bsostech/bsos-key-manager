@@ -6,10 +6,9 @@ import { fmtDate, fmtDateTime } from './format'
  * 說明的組法與後端 SystemHealth.detail 相同（通知信的「說明」）。全部正常回空陣列，不顯示提示列。
  */
 export function systemHealthLines(h: SystemHealth): { tone: 'warning' | 'critical'; text: string }[] {
-  if (h.status === 'unreadable') return [{ tone: 'warning', text: '無法讀取系統檢查結果' }]
   const lines: { tone: 'warning' | 'critical'; text: string }[] = []
   if (h.status === 'stale') {
-    lines.push({ tone: 'critical', text: `系統檢查已超過 2 天沒有執行（最近一次：${fmtDateTime(h.checkedAt).slice(0, 16)}）` })
+    lines.push({ tone: 'critical', text: h.checkedAt ? `系統檢查已超過 2 天沒有執行（最近一次：${fmtDateTime(h.checkedAt).slice(0, 16)}）` : '系統檢查未執行' })
   }
   for (const item of h.items) {
     if (item.level === 'ok') continue
@@ -18,14 +17,20 @@ export function systemHealthLines(h: SystemHealth): { tone: 'warning' | 'critica
   return lines
 }
 
-const STATUS_LABEL = { ok: '正常', warning: '警告', critical: '嚴重', stale: '逾時', unreadable: '無法讀取' }
-
-/** 頁首右上角的常駐標示：等級與檢查時間，平常也看得到；點開列出每一項。 */
+/**
+ * 頁首右上角的常駐標示，平常也看得到；點開列出每一項。text 是頁首的字，label 是點開後最上面那一行：
+ * 有問題時寫幾項要處理（顏色看最嚴重的一項），不寫等級名稱。
+ */
 export function systemHealthSummary(h: SystemHealth): { tone: 'ok' | 'warning' | 'critical'; label: string; text: string } {
-  const tone = h.status === 'stale' ? 'critical' : h.status === 'unreadable' ? 'warning' : h.status
-  const label = STATUS_LABEL[h.status]
   const at = h.checkedAt ? `・${fmtDateTime(h.checkedAt).slice(5, 16)}` : ''
-  return { tone, label, text: `系統檢查：${label}${at}` }
+  if (h.status === 'stale') return h.checkedAt
+    ? { tone: 'critical', label: '逾時', text: `系統檢查逾時${at}` }
+    : { tone: 'critical', label: '未執行', text: '系統檢查未執行' }
+  if (h.status === 'ok') return { tone: 'ok', label: '正常', text: `系統正常${at}` }
+  const critical = h.items.filter((i) => i.level === 'critical').length
+  const warning = h.items.filter((i) => i.level === 'warning').length
+  const label = [critical && `${critical} 項嚴重`, warning && `${warning} 項警告`].filter(Boolean).join('、')
+  return { tone: h.status, label, text: `${critical + warning} 項需要處理${at}` }
 }
 
 /** 點開後每一項的數值：到期日（剩餘天數）、用量、時間偏差或錯誤訊息。 */

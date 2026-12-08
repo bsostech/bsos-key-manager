@@ -621,8 +621,8 @@ export async function updateSignLock(session: AdminSession, institutionId: strin
 }
 
 /**
- * 主機每日系統檢查的示範結果：今天稍早檢查過，全部正常（示範資料不放警告，頁首不出現提示列）。
- * prod 模式由後端讀主機的結果檔（GET /admin/system-health）。
+ * 每日系統檢查的示範結果：今天稍早檢查過，全部正常（示範資料不放警告，頁首不出現提示列）。
+ * prod 模式是後端自己檢查的結果（GET /admin/system-health）。
  */
 export function systemHealth(): SystemHealth {
   const now = Date.now()

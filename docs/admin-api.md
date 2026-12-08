@@ -240,11 +240,11 @@ Nonce: <16 碼小寫十六進位>
 
 ## 系統檢查
 
-每日系統檢查的容器（`deploy/ops/health-check`）把結果寫成 `/opt/hsm/data/health/status.json`，唯讀掛進後端容器（設定 `custody.health.file`）。後端只讀這個檔，不自己檢查主機。
+後端自己做每日系統檢查（項目、門檻與設定見 `deploy/README.md`「每日系統檢查」）：啟動時先跑完第一次才開始接請求，之後每 24 小時一次（設定 `custody.health.interval`），結果放在記憶體。這支 API 只回最近一次的結果，不會觸發檢查。
 
 | 端點 | 說明 |
 |---|---|
-| `GET /admin/system-health` | 已登入就能讀；只讀、不寫操作紀錄，也不算一次活動（前端定時讀取，不能讓開著的頁面永遠不閒置登出）。回 `status`、`checkedAt`、`items`，讀不到時另有 `message`「無法讀取系統檢查結果」；另有 `mailDelivery`（通知信寄送狀態，見下面） |
+| `GET /admin/system-health` | 已登入就能讀；只讀、不寫操作紀錄，也不算一次活動（前端定時讀取，不能讓開著的頁面永遠不閒置登出）。回 `status`、`checkedAt`、`items`；另有 `mailDelivery`（通知信寄送狀態，見下面） |
 
 ```json
 {
@@ -257,12 +257,13 @@ Nonce: <16 碼小寫十六進位>
 }
 ```
 
-- `status`：`unreadable`（檔案不存在、不是 JSON、少了 `checkedAt` 或 `items`、項目的 `level` 不是 `ok`／`warning`／`critical`、`expiresAt` 不是合法時間；`checkedAt` 為 `null`、`items` 為空）；`stale`（`checkedAt` 超過 48 小時；項目照回）；其他情況是所有項目中最嚴重的 `ok`、`warning`、`critical`。
-- `items` 原樣轉交結果檔的每一項（欄位見 `deploy/README.md`「每日系統檢查」）。
-- 後台登入後讀一次、之後每 10 分鐘讀一次，有警告、嚴重、逾時或讀不到時在頁首顯示提示列，問題處理好之前不能關掉；全部正常不顯示。
-- `mailDelivery`：通知信寄送狀態，寄信功能關閉時是 `null`。有 `level`（`ok`、`warning`、`critical`）、`pending`（還沒寄出的收件人數）、`oldestPendingAt`（最舊一封還沒寄出的信產生的時間）、`failedLast24h`（最近 24 小時寄送失敗的收件人數）、`overdue`（是否有信超過 5 分鐘還沒寄出，前端據此決定提示文字與連到寄送紀錄時預帶的狀態）。有信超過 5 分鐘還沒寄出、或最近 24 小時有寄送失敗是 `warning`，有信超過 1 小時還沒寄出是 `critical`。它是後端自己查資料庫算的，跟主機的結果檔分開：不放進 `items`、不算進 `status`，不受檢查時間與逾時影響，也不產生「系統檢查異常」信（SMTP 壞了，信本來就寄不出去）。頁首提示列另外多一行，連到「通知信寄送紀錄」頁籤。
+- `checkedAt`：最近一次檢查跑完的時間。
+- `status`：`stale`（逾時：最近一次跑完超過 48 小時，項目照回；或服務啟動後還沒跑完第一次，這時 `checkedAt` 為 `null`、`items` 為空，平常不會看到，只有關掉排程或第一次檢查超過 60 秒還沒跑完時才會）；其他情況是所有項目中最嚴重的 `ok`、`warning`、`critical`。
+- `items`：每一項有 `key`、`name`、`level`（`ok`、`warning`、`critical`），依項目再有 `expiresAt`（到期時間，UTC）與 `daysLeft`（剩幾天，向下取整，過期不到一天是 `-1`）、`usedPercent`（資料磁碟用量）、`offsetSeconds`（與校時伺服器的偏差，秒）或 `message`（說明，例如「檔案不存在」「讀不出到期日」「已預建到 4 個月後」）。`key` 是 `client-ca-crl`、`client-ca`、`server-ip`、`server-domain`、`data-disk`、`time-sync`、`call-log-partitions`，沒設定的項目不出現。
+- 後台登入後讀一次、之後每 10 分鐘讀一次，有警告、嚴重或逾時時在頁首顯示提示列，問題處理好之前不能關掉；全部正常不顯示。
+- `mailDelivery`：通知信寄送狀態，寄信功能關閉時是 `null`。有 `level`（`ok`、`warning`、`critical`）、`pending`（還沒寄出的收件人數）、`oldestPendingAt`（最舊一封還沒寄出的信產生的時間）、`failedLast24h`（最近 24 小時寄送失敗的收件人數）、`overdue`（是否有信超過 5 分鐘還沒寄出，前端據此決定提示文字與連到寄送紀錄時預帶的狀態）。有信超過 5 分鐘還沒寄出、或最近 24 小時有寄送失敗是 `warning`，有信超過 1 小時還沒寄出是 `critical`。它是後端自己查資料庫算的，跟每日系統檢查分開：不放進 `items`、不算進 `status`，不受檢查時間與逾時影響，也不產生「系統檢查異常」信（SMTP 壞了，信本來就寄不出去）。頁首提示列另外多一行，連到「通知信寄送紀錄」頁籤。
 
-「系統檢查異常」信（`system-health`）由每小時的排程產生：每一項這次的等級比上次記下的嚴重（`ok` < `warning` < `critical`）就產生一封，同一等級不重複；不論有沒有產生都記下這次的等級（`system_health_level`），降回正常後再變差會再產生一封。恢復不產生信。檢查逾時算一項，產生一封「逾時」；讀不到結果檔時，若曾經讀到過就同樣當成逾時，剛部署、從來沒讀到過的不產生（檔案在第一次檢查跑完前本來就不存在）。
+「系統檢查異常」信（`system-health`）由每小時的排程產生：每一項這次的等級比上次記下的嚴重（`ok` < `warning` < `critical`）就產生一封，同一等級不重複；不論有沒有產生都記下這次的等級（`system_health_level`），降回正常後再變差會再產生一封。恢復不產生信。檢查逾時算一項，產生一封「逾時」。服務啟動後還沒跑完第一次檢查時不判斷；從啟動算起超過 48 小時還是沒有結果，同樣產生一封「逾時」，說明是「服務啟動後一直沒有跑完系統檢查（啟動時間：…）」。
 
 ## 給後台操作的開發者
 

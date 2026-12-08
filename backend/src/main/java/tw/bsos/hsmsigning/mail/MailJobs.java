@@ -18,6 +18,8 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import tw.bsos.hsmsigning.health.SystemHealth;
+import tw.bsos.hsmsigning.health.SystemHealth.Level;
 import tw.bsos.hsmsigning.hsm.HsmService;
 import tw.bsos.hsmsigning.mail.MailStore.CallStats;
 import tw.bsos.hsmsigning.mail.MailStore.CertRow;
@@ -128,22 +130,24 @@ public class MailJobs {
         Instant now = clock.instant();
         Map<String, String> before = store.healthLevels();
         SystemHealth.Result r = health.read();
-        if (!r.readable()) {
-            boolean healthFileNeverRead = before.isEmpty();
-            if (healthFileNeverRead) {
-                LOG.info("還沒有系統檢查結果（第一次檢查前是正常的）：{}", health.file());
+        if (r.checkedAt() == null) {
+            // 服務啟動後還沒跑完第一次檢查：平常在開始接請求之前就跑完，只有關掉排程或第一次卡住時會到這裡。
+            // 從啟動算起超過 48 小時還是沒有結果，跟逾時一樣產生一封
+            Instant started = health.startedAt();
+            if (!started.plus(SystemHealth.STALE_AFTER).isBefore(now)) {
+                LOG.info("還沒有系統檢查結果，這次不判斷");
                 return 0;
             }
-            LOG.warn("讀不到系統檢查結果：{}", health.file());
-            return escalate(before, STALE_ITEM_KEY, "warning", "系統檢查", "逾時", "無法讀取系統檢查結果", "unreadable:" + now, now, now) ? 1 : 0;
+            String at = MailService.taipeiTime(started).substring(0, 16);
+            return escalate(before, STALE_ITEM_KEY, Level.WARNING, "系統檢查", "逾時", "服務啟動後一直沒有跑完系統檢查（啟動時間：" + at + "）", "started:" + started, now, now) ? 1 : 0;
         }
         int generated = 0;
         boolean stale = "stale".equals(r.status());
         String last = MailService.taipeiTime(r.checkedAt()).substring(0, 16);
-        if (escalate(before, STALE_ITEM_KEY, stale ? "warning" : "ok", "系統檢查", "逾時", "已超過 2 天沒有執行（最近一次：" + last + "）", r.checkedAt().toString(), r.checkedAt(), now)) generated++;
+        if (escalate(before, STALE_ITEM_KEY, stale ? Level.WARNING : Level.OK, "系統檢查", "逾時", "已超過 2 天沒有執行（最近一次：" + last + "）", r.checkedAt().toString(), r.checkedAt(), now)) generated++;
         for (SystemHealth.Item item : r.items()) {
-            String label = "critical".equals(item.level()) ? "嚴重" : "警告";
-            if (escalate(before, item.key(), item.level(), item.name(), label, SystemHealth.detail(item).replaceFirst("^：", ""), r.checkedAt().toString(), r.checkedAt(), now)) generated++;
+            String label = item.level() == Level.CRITICAL ? "嚴重" : "警告";
+            if (escalate(before, item.key(), item.level(), item.name(), label, SystemHealth.description(item), r.checkedAt().toString(), r.checkedAt(), now)) generated++;
         }
         return generated;
     }
@@ -152,18 +156,18 @@ public class MailJobs {
      * 一項的等級比上次嚴重就產生一封；不論有沒有產生都記下這次的等級（降回正常就重設，之後再變差會再產生）。
      * 信被停用或沒有收件人時不補發：等級已經記下，與事件觸發的信相同。
      */
-    private boolean escalate(Map<String, String> before, String key, String level, String name, String label, String detail, String dedupeSuffix, Instant when, Instant now) {
-        String prev = before.getOrDefault(key, "ok");
+    private boolean escalate(Map<String, String> before, String key, Level level, String name, String label, String detail, String dedupeSuffix, Instant when, Instant now) {
+        Level prev = Level.of(before.getOrDefault(key, Level.OK.code()));
         boolean made = false;
-        if (SystemHealth.rank(level) > SystemHealth.rank(prev)) {
+        if (level.compareTo(prev) > 0) {
             Map<String, String> values = new LinkedHashMap<>();
             values.put("項目", name);
             values.put("等級", label);
             values.put("說明", detail);
             values.put("時間", MailService.taipeiTime(when));
-            made = mail.generateOnce(MailType.SYSTEM_HEALTH, null, "health:" + key + ":" + level + ":" + dedupeSuffix, values);
+            made = mail.generateOnce(MailType.SYSTEM_HEALTH, null, "health:" + key + ":" + level.code() + ":" + dedupeSuffix, values);
         }
-        if (!level.equals(before.get(key))) store.saveHealthLevel(key, level, now);
+        if (!level.code().equals(before.get(key))) store.saveHealthLevel(key, level.code(), now);
         return made;
     }
 

@@ -16,9 +16,7 @@ public final class TestProperties {
         r.add("custody.admin.totp-encryption-key", () -> "dGVzdC1vbmx5LWFkbWluLXRvdHAta2V5LTMyYnl0ZXM=");   // "test-only-admin-totp-key-32bytes"
         // 通知信的排程不在測試裡自己跑，由測試直接呼叫 MailJobs
         r.add("custody.mail.schedule.enabled", () -> "false");
-        r.add("custody.health.file", () -> HEALTH_FILE.toString());
+        // 每日系統檢查也不跑（連啟動時的第一次都不跑），測試直接給結果（SystemHealth.record）或呼叫 SystemHealthChecker
+        r.add("custody.health.schedule.enabled", () -> "false");
     }
-
-    /** 系統檢查結果檔：每個 JVM 一個暫存位置，測試自己寫進要的內容。 */
-    public static final java.nio.file.Path HEALTH_FILE = java.nio.file.Path.of(System.getProperty("java.io.tmpdir"), "hsm-health-test-" + ProcessHandle.current().pid(), "status.json");
 }

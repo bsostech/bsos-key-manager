@@ -9,7 +9,7 @@ import java.util.Map;
 import org.springframework.stereotype.Component;
 
 /**
- * 後台頁首的「通知信寄送」狀態。只給 GET /admin/system-health 用，跟主機的每日系統檢查分開：不進 items、不算進 status、
+ * 後台頁首的「通知信寄送」狀態。只給 GET /admin/system-health 用，跟每日系統檢查分開：不進 items、不算進 status、
  * 不受檢查時間與逾時影響，也不會產生「系統檢查異常」信（SMTP 壞了的時候寄信通知也寄不出去）。寄信功能關閉時是 null。
  * <ul>
  *   <li>嚴重：有信超過 1 小時還沒寄出。</li>

@@ -113,7 +113,7 @@ export function institutionDisplayStatus(institution: Institution, apiKeys: ApiK
   return apiKeys.some((k) => k.institutionId === institution.id && (k.status === 'active' || k.status === 'grace')) ? 'active' : 'pending'
 }
 
-/** 主機每日系統檢查的一項：欄位照主機的結果檔（見 deploy/README.md「每日系統檢查」），依項目不同有到期日、用量、時間偏差或錯誤訊息。 */
+/** 每日系統檢查的一項（後端自己檢查，見 deploy/README.md「每日系統檢查」）：依項目不同有到期日、用量、時間偏差或說明。 */
 export interface SystemHealthItem {
   key: string
   name: string
@@ -126,7 +126,7 @@ export interface SystemHealthItem {
 }
 
 /**
- * 通知信寄送狀態（後端查資料庫算的，跟主機的系統檢查分開）：有信超過 5 分鐘沒寄出、或 24 小時內有寄送失敗是 warning，
+ * 通知信寄送狀態（後端查資料庫算的，跟每日系統檢查分開）：有信超過 5 分鐘沒寄出、或 24 小時內有寄送失敗是 warning，
  * 有信超過 1 小時沒寄出是 critical。
  */
 export interface MailDeliveryHealth {
@@ -141,9 +141,12 @@ export interface MailDeliveryHealth {
   overdue: boolean
 }
 
-/** 系統檢查結果。status：最嚴重的等級；stale 是超過 2 天沒有更新；unreadable 是結果檔不存在或格式不對。 */
+/**
+ * 系統檢查結果。status：最嚴重的等級；stale 是最近一次檢查超過 2 天前。
+ * checkedAt 是最近一次跑完的時間；服務啟動後還沒跑完第一次時是 null（status 是 stale，平常在開始接請求之前就跑完了）。
+ */
 export interface SystemHealth {
-  status: 'ok' | 'warning' | 'critical' | 'stale' | 'unreadable'
+  status: 'ok' | 'warning' | 'critical' | 'stale'
   checkedAt: string | null
   items: SystemHealthItem[]
   /** 通知信寄送狀態，不影響 status；寄信功能關閉時是 null。 */

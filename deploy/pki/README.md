@@ -47,7 +47,7 @@ deploy/pki/pki.sh push --out ./to-operator          # 只整理檔案，交給�
 撤銷清單過期時，nginx 會拒絕 `client-ca` 發的**所有**憑證。撤銷清單有效 1 年：
 
 - 每年重簽一次（`pki.sh crl`、`pki.sh push`），在行事曆設提醒。
-- 主機上的每日系統檢查在到期前 30 天開始警告（`deploy/ops/health-check`）。
+- 後端的每日系統檢查在到期前 30 天開始警告（`deploy/README.md`「每日系統檢查」）。
 - `pki.sh status` 與 `pki.sh push` 都會印出下次更新日。
 
 ## 手動操作（不用 pki.sh）
