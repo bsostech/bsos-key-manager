@@ -20,16 +20,6 @@ x-hardened: &hardened
   logging:
     driver: ${HSM_LOG_DRIVER:-journald}
 
-# 排程容器：呼叫紀錄的分割維護，每天跑一次；不拿容器執行環境的 socket
-x-ops: &ops
-  <<: *hardened
-  image: ${HSM_IMAGE_PREFIX:-localhost/hsm-signing}/ops:${HSM_VERSION:?設定映像檔標籤（版本或 git commit）}
-  tmpfs:
-    - /tmp
-  depends_on:
-    migrate:
-      condition: service_completed_successfully
-
 services:
   gateway:
     <<: *hardened
@@ -190,20 +180,31 @@ services:
       db:
         ipv4_address: 172.30.2.30
 
-  # 呼叫紀錄的分割維護：預建到四個月後的分割；超過保存期限的月份先備份成 CSV 再卸下。
+  # 排程：呼叫紀錄的分割維護，每 24 小時一輪。預建到四個月後的分割；超過保存期限的月份先備份成 CSV 再卸下。
+  # 用後端的映像檔以維護模式啟動（command），不建立 Spring context、不開服務的埠，也不拿容器執行環境的 socket。
   # 分割是結構變更，要用擁有者帳號；後端執行期不拿這組密碼，所以獨立成一個容器
   call-log-maintenance:
-    <<: *ops
+    <<: *hardened
+    image: ${HSM_IMAGE_PREFIX:-localhost/hsm-signing}/backend:${HSM_VERSION:?設定映像檔標籤（版本或 git commit）}
+    command: ["call-log-maintenance"]
     # 跟 migrate 同一個使用者：擁有者密碼的祕密檔只開放給它讀
     user: "10002:10002"
-    command: ["every", "86400", "call-log-maintenance"]
     environment:
-      PGHOST: 172.30.2.40
+      CUSTODY_DB_URL: jdbc:postgresql://172.30.2.40:5432/custody
+      CUSTODY_OWNER_USER: custody_owner
       HSM_CALL_LOG_RETENTION_MONTHS: ${HSM_CALL_LOG_RETENTION_MONTHS:-60}
+      # 只開一條連線、邊匯出邊寫檔：堆積 64 MB、單執行緒的 GC 就夠（整個容器約 100 MB），不用映像檔給後端的 768 MB。
+      # 記憶體不夠時由 JVM 自己印一行再結束：那時程式可能連要印的 CRIT 都配置不出來
+      JAVA_TOOL_OPTIONS: -Xmx64m -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError
+    tmpfs:
+      - /tmp
     volumes:
       - ${HSM_DATA:-/opt/hsm/data}/archive/call_log:/archive:z
     secrets:
       - CUSTODY_OWNER_PASSWORD
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     networks:
       db:
         ipv4_address: 172.30.2.50

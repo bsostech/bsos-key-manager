@@ -56,10 +56,10 @@
       <groupId>org.flywaydb</groupId>
       <artifactId>flyway-sqlserver</artifactId>
     </dependency>
+    <!-- compile：呼叫紀錄的分割維護用驅動程式的 COPY 介面（CopyManager）匯出備份 -->
     <dependency>
       <groupId>org.postgresql</groupId>
       <artifactId>postgresql</artifactId>
-      <scope>runtime</scope>
     </dependency>
     <dependency>
       <groupId>com.microsoft.sqlserver</groupId>
