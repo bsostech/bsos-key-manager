@@ -1,4 +1,4 @@
-import type { SystemHealth, SystemHealthItem } from '@/api/shared'
+import type { MailDeliveryHealth, SystemHealth, SystemHealthItem } from '@/api/shared'
 import { fmtDate, fmtDateTime } from './format'
 
 /**
@@ -52,4 +52,20 @@ function detail(item: SystemHealthItem): string {
   if (item.usedPercent != null) return `用量 ${item.usedPercent}%`
   if (item.offsetSeconds != null) return `時間偏差 ${Number(item.offsetSeconds.toFixed(3))} 秒`
   return ''
+}
+
+/**
+ * 頁首提示列的通知信寄送那一行（跟系統檢查分開，連到「通知信寄送紀錄」）；正常或寄信功能關閉時回 null。
+ * 等級與「卡著」（overdue）都由後端算，這裡只組文字：嚴重是有信超過 1 小時沒寄出，警告是超過 5 分鐘或 24 小時內有失敗。
+ * preset 是「查看寄送紀錄」要預帶的狀態：有信卡著就看等待寄出，否則看失敗。
+ */
+export function mailDeliveryLine(m: MailDeliveryHealth | null | undefined): { tone: 'warning' | 'critical'; text: string; preset: 'pending' | 'failed' } | null {
+  if (!m || m.level === 'ok') return null
+  const parts: string[] = []
+  if (m.overdue) {
+    parts.push(`${m.pending} 封等待寄出，最舊的一封 ${fmtDateTime(m.oldestPendingAt).slice(0, 16)} 產生，已超過 ${m.level === 'critical' ? '1 小時' : '5 分鐘'}`)
+  }
+  if (m.failedLast24h > 0) parts.push(`最近 24 小時有 ${m.failedLast24h} 封寄送失敗`)
+  if (!parts.length) parts.push('有信沒有順利寄出')
+  return { tone: m.level, text: `通知信寄送：${parts.join('；')}（${m.level === 'critical' ? '嚴重' : '警告'}）`, preset: m.overdue ? 'pending' : 'failed' }
 }

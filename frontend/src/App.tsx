@@ -8,6 +8,8 @@ import { AdminLogsPage } from '@/pages/AdminLogsPage'
 import { CallLogsPage } from '@/pages/CallLogsPage'
 import { InstitutionsPage } from '@/pages/InstitutionsPage'
 import { LoginPage } from '@/pages/LoginPage'
+import { MailDeliveriesPage } from '@/pages/MailDeliveriesPage'
+import type { DeliveriesPreset } from '@/lib/mail'
 import { MailNotificationsPage } from '@/pages/MailNotificationsPage'
 import { API_MODE, IDLE_TIMEOUT_MINUTES, initStore, keepAlive, lockedUntil, logout, onSessionLost, refreshAll, restoreSession, type CallsPreset } from '@/api'
 import type { AdminSession } from '@/mock/types'
@@ -29,6 +31,7 @@ export default function App() {
   const setSession = (s: AdminSession | null) => { sessionRef.current = s; setSessionState(s) }
   const [tab, setTab] = useState<TabKey>('institutions')
   const [callsPreset, setCallsPreset] = useState<CallsPreset | undefined>()
+  const [deliveriesPreset, setDeliveriesPreset] = useState<DeliveriesPreset | undefined>()
   const [playground, setPlayground] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [changingPassword, setChangingPassword] = useState(false)
@@ -119,13 +122,15 @@ export default function App() {
     return <LoginPage key={loginAttempt} onLogin={enter} />
   }
 
-  const changeTab = (t: TabKey) => { setCallsPreset(undefined); setTab(t) }
+  const changeTab = (t: TabKey) => { setCallsPreset(undefined); setDeliveriesPreset(undefined); setTab(t) }
+  const viewDeliveries = (preset?: DeliveriesPreset) => { setCallsPreset(undefined); setDeliveriesPreset(preset); setTab('deliveries') }
 
   return (
     <>
       <Shell
         tab={tab}
         onTabChange={changeTab}
+        onOpenMailDeliveries={viewDeliveries}
         session={session}
         onLogout={() => { void logout(session); setSession(null); setTab('institutions') }}
         demoMenu={import.meta.env.MODE === 'prod' ? undefined : [
@@ -139,7 +144,8 @@ export default function App() {
         {tab === 'institutions' && <InstitutionsPage session={session} onViewCalls={(preset) => { setCallsPreset(preset); setTab('calls') }} />}
         {tab === 'calls' && <CallLogsPage key={callsPreset ? JSON.stringify(callsPreset) : 'all'} session={session} preset={callsPreset} />}
         {tab === 'audit' && <AdminLogsPage session={session} />}
-        {tab === 'mail' && <MailNotificationsPage session={session} />}
+        {tab === 'mail' && <MailNotificationsPage session={session} onViewDeliveries={viewDeliveries} />}
+        {tab === 'deliveries' && <MailDeliveriesPage key={deliveriesPreset ? JSON.stringify(deliveriesPreset) : 'all'} session={session} preset={deliveriesPreset} />}
       </Shell>
       {DemoTools && <Suspense fallback={null}><DemoTools playground={playground} onPlaygroundChange={setPlayground} resetting={resetting} onResettingChange={setResetting} /></Suspense>}
       <ChangePasswordDialog open={changingPassword} onOpenChange={setChangingPassword} session={session} />

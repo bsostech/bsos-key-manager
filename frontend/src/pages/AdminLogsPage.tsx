@@ -16,7 +16,7 @@ const ACTION_GROUPS: { label: string; actions: AdminAction[] }[] = [
   { label: '客戶管理', actions: ['新增客戶', '編輯客戶資料', '停用客戶', '恢復客戶', '新增簽名地址', '變更簽名地址', '更新 IP 白名單'] },
   { label: '憑證與 API Key', actions: ['登記客戶端憑證', '更換客戶端憑證', '產生啟用碼', '撤銷 API Key'] },
   { label: '簽核鎖', actions: ['新增簽核鎖位址', '移除簽核鎖位址', '開啟簽核鎖', '關閉簽核鎖', '調整簽核鎖門檻'] },
-  { label: '紀錄與設定', actions: ['更新郵件通知', '匯出呼叫紀錄', '匯出操作紀錄'] },
+  { label: '紀錄與設定', actions: ['更新郵件通知', '寄測試信', '匯出呼叫紀錄', '匯出操作紀錄', '匯出通知信寄送紀錄'] },
 ]
 const ACTION_OPTIONS = ACTION_GROUPS.map((g) => ({ label: g.label, options: g.actions.map((a) => ({ value: a, label: a })) }))
 

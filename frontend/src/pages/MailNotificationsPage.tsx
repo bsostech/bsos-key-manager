@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { ShieldWarning } from '@phosphor-icons/react'
+import { ArrowRight, GearSix, ShieldWarning } from '@phosphor-icons/react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -8,6 +8,8 @@ import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/shared/Badge'
 import { Field, FieldGrid, FormField, Section } from '@/components/shared/Detail'
 import { PageHeader } from '@/components/shared/PageHeader'
+import { MailSettingsDialog } from '@/components/mail/MailSettingsDialog'
+import { MAIL_SENDING_OFF, type DeliveriesPreset } from '@/lib/mail'
 import { fmtDateTime, isValidEmail } from '@/lib/format'
 import { PasswordError, restoreMailDefault, updateMailNotification } from '@/api'
 import { renderTemplate } from '@/lib/mail-preview'
@@ -20,12 +22,40 @@ const INSTITUTION_RELATED = new Set(['institution-created', 'activation-done', '
 
 const hasNoRecipients = (m: MailNotification) => !m.toInstitutionContact && m.recipients.length === 0
 
-export function MailNotificationsPage({ session }: { session: AdminSession }) {
+export function MailNotificationsPage({ session, onViewDeliveries }: { session: AdminSession; onViewDeliveries: (preset?: DeliveriesPreset) => void }) {
+  const { mailSendingEnabled } = useStore()
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  return (
+    <div className="flex flex-col gap-4">
+      <PageHeader title="郵件通知管理" actions={<Button size="lg" variant="outline" onClick={() => setSettingsOpen(true)}><GearSix /> 寄信設定</Button>} />
+      {!mailSendingEnabled && (
+        <p className="text-[13px] text-[color:var(--text-secondary)]">{MAIL_SENDING_OFF}</p>
+      )}
+      <MailTemplateTable session={session} sendingEnabled={mailSendingEnabled} onViewDeliveries={onViewDeliveries} />
+      <MailSettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} session={session} onViewDeliveries={onViewDeliveries} />
+    </div>
+  )
+}
+
+/** 最近 7 天寄送失敗的收件人數：prod 由後端算好；mock 由寄送紀錄算。 */
+function useFailedLast7Days(): (m: MailNotification) => number {
+  const { mailDeliveries } = useStore()
+  return useMemo(() => {
+    const since = new Date(Date.now() - 7 * 86_400_000).toISOString()
+    const counts = new Map<string, number>()
+    for (const d of mailDeliveries) if (d.status === 'failed' && d.failedAt && d.failedAt >= since) counts.set(d.type, (counts.get(d.type) ?? 0) + 1)
+    return (m: MailNotification) => m.failedLast7Days ?? counts.get(m.id) ?? 0
+  }, [mailDeliveries])
+}
+
+/** 每一種通知信的清單與詳情（範本、收件人、啟用與否）。 */
+function MailTemplateTable({ session, sendingEnabled, onViewDeliveries }: { session: AdminSession; sendingEnabled: boolean; onViewDeliveries: (preset?: DeliveriesPreset) => void }) {
   const { mailNotifications, institutions } = useStore()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [editing, setEditing] = useState<'recipients' | 'content' | null>(null)
   const selected = mailNotifications.find((m) => m.id === selectedId) ?? null
   const activeInstitutions = useMemo(() => institutions.filter((i) => i.status === 'active').length, [institutions])
+  const failed = useFailedLast7Days()
 
   function recipientsText(m: MailNotification) {
     const parts: string[] = []
@@ -35,12 +65,11 @@ export function MailNotificationsPage({ session }: { session: AdminSession }) {
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <PageHeader title="郵件通知管理" />
+    <>
       <div className="-mx-3 overflow-auto">
         <table className="data-table">
           <thead>
-            <tr><th>信件</th><th>寄送時機</th><th>收件人</th><th>狀態</th><th>最近寄送</th></tr>
+            <tr><th>信件</th><th>寄送時機</th><th>收件人</th><th>狀態</th><th>最近產生</th>{sendingEnabled && <th className="text-right">近 7 天寄送失敗</th>}</tr>
           </thead>
           <tbody>
             {mailNotifications.map((m) => (
@@ -55,6 +84,9 @@ export function MailNotificationsPage({ session }: { session: AdminSession }) {
                 </td>
                 <td>{m.enabled ? <Badge tone="success">啟用</Badge> : <Badge tone="neutral">停用</Badge>}</td>
                 <td className="whitespace-nowrap text-[color:var(--text-secondary)]">{fmtDateTime(m.lastSentAt)}</td>
+                {sendingEnabled && (
+                  <td className="text-right whitespace-nowrap tabular-nums">{failed(m) > 0 ? <span className="text-[color:var(--danger-text)]">{failed(m)} 封</span> : <span className="text-[color:var(--text-muted)]">0 封</span>}</td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -76,8 +108,18 @@ export function MailNotificationsPage({ session }: { session: AdminSession }) {
                     <Field label="狀態">{selected.enabled ? <Badge tone="success">啟用</Badge> : <Badge tone="neutral">停用</Badge>}</Field>
                     <Field label="寄送時機" span>{selected.trigger}</Field>
                     <Field label="用途" span>{selected.description}</Field>
-                    <Field label="最近寄送">{fmtDateTime(selected.lastSentAt)}</Field>
+                    <Field label="最近產生">{fmtDateTime(selected.lastSentAt)}</Field>
                     <Field label="最近修改">{fmtDateTime(selected.updatedAt)}</Field>
+                    {sendingEnabled && (
+                      <Field label="近 7 天寄送失敗">
+                        {failed(selected) > 0 ? (
+                          <span className="inline-flex flex-wrap items-center gap-2">
+                            <span className="text-[color:var(--danger-text)]">{failed(selected)} 封</span>
+                            <Button size="sm" variant="outline" onClick={() => { const type = selected.id; setSelectedId(null); onViewDeliveries({ type, status: 'failed' }) }}>查看寄送紀錄 <ArrowRight /></Button>
+                          </span>
+                        ) : '0 封'}
+                      </Field>
+                    )}
                   </FieldGrid>
                 </Section>
                 <Section title="收件人" actions={<Button size="sm" variant="outline" onClick={() => setEditing('recipients')}>編輯</Button>}>
@@ -131,7 +173,7 @@ export function MailNotificationsPage({ session }: { session: AdminSession }) {
           )}
         </DialogContent>
       </Dialog>
-    </div>
+    </>
   )
 }
 

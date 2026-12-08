@@ -7,7 +7,7 @@ import { hsm } from './hsm'
 import { defaultMailNotifications } from './mail-defaults'
 import { demoApprovals, SEED_LOCK_KEYS } from './sign-lock'
 import { activationHint, keyHint, maskedActivationRequest, newActivationCode, newApiKeySecret, newId, randomHex, sha256Hex } from './ids'
-import type { ActivationCode, AdminLog, ApiKey, CallLog, ClientCert, Hex, Institution, SignRequest, SigningAddress, State } from './types'
+import type { ActivationCode, AdminLog, ApiKey, CallLog, ClientCert, Hex, Institution, MailDelivery, SignRequest, SigningAddress, State } from './types'
 
 function mulberry32(seed: number) {
   return () => {
@@ -323,5 +323,52 @@ export async function buildSeed(): Promise<State> {
   signRequests.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   adminLogs.sort((a, b) => b.seq - a.seq)
 
-  return { version: 14, seededAt: nowIso, institutions, addresses, activationCodes, apiKeys, signRequests, callLogs, adminLogs, mailNotifications: defaultMailNotifications(), demoSecrets }
+  const mailDeliveries = seedMailDeliveries(Date.parse(nowIso), institutions)
+
+  // 「最近產生」與寄送紀錄對得上：有較新的示範寄送紀錄就用它的時間
+  const mailNotifications = defaultMailNotifications().map((m) => {
+    const latest = mailDeliveries.filter((d) => d.type === m.id).map((d) => d.createdAt).sort().at(-1)
+    return latest && (!m.lastSentAt || latest > m.lastSentAt) ? { ...m, lastSentAt: latest } : m
+  })
+
+  return {
+    version: 15, seededAt: nowIso, institutions, addresses, activationCodes, apiKeys, signRequests, callLogs, adminLogs,
+    mailNotifications, mailSendingEnabled: true, mailDeliveries, demoSecrets,
+    mailSmtp: { host: 'mail-relay.bank.example', port: 587, security: 'starttls', username: 'custody-notify', from: '簽名服務 <noreply@bank.example>', certificate: 'system' },
+  }
+}
+
+/**
+ * 示範的寄送紀錄（示範模式的寄信功能是開的）：最近幾天幾封信，大多寄出；呼叫異常有一個收件人被伺服器拒收（5xx，不重試），
+ * 所以「郵件通知管理」看得到 7 天內的失敗數。都超過 24 小時，頁首不出現寄送的提示。
+ */
+function seedMailDeliveries(nowMs: number, institutions: Institution[]): MailDelivery[] {
+  const at = (hoursAgo: number, plusSeconds = 0) => new Date(nowMs - hoursAgo * 3_600_000 + plusSeconds * 1000).toISOString()
+  const contact = institutions[0]
+  const second = institutions[1] ?? institutions[0]
+  const out: MailDelivery[] = []
+  const sent = (messageId: string, type: string, typeName: string, subject: string, email: string, hoursAgo: number, institutionId?: string) =>
+    out.push({ messageId, type, typeName, subject, email, institutionId, status: 'sent', attempts: 1, createdAt: at(hoursAgo), sentAt: at(hoursAgo, 4) })
+
+  // 台北時間的日期與整點（主旨裡的欄位）
+  const tpe = (iso: string) => new Date(Date.parse(iso) + 8 * 3_600_000).toISOString()
+  const certSubject = `【簽名服務】客戶端憑證將於 ${tpe(at(30 - 30 * 24)).slice(0, 10)} 到期（${contact.name}）`
+  const hour = tpe(at(75)).slice(0, 13).replace('T', ' ')
+  const anomalySubject = `【簽名服務】呼叫異常：${second.name}（${hour}:00～${String((Number(hour.slice(-2)) + 1) % 24).padStart(2, '0')}:00）`
+  const addressSubject = `【簽名服務】簽名地址已變更（${second.name}）`
+
+  const certMsg = newId('mail')
+  sent(certMsg, 'cert-expiring', '客戶端憑證即將到期', certSubject, contact.contactEmail, 30, contact.id)
+  sent(certMsg, 'cert-expiring', '客戶端憑證即將到期', certSubject, 'ops-custody@bank.example', 30, contact.id)
+  const addrMsg = newId('mail')
+  sent(addrMsg, 'address-changed', '簽名地址變更', addressSubject, second.contactEmail, 52, second.id)
+  sent(addrMsg, 'address-changed', '簽名地址變更', addressSubject, 'audit@bank.example', 52, second.id)
+  const anomalyMsg = newId('mail')
+  sent(anomalyMsg, 'call-anomaly', '呼叫異常警示', anomalySubject, 'ops-custody@bank.example', 75, second.id)
+  out.push({
+    messageId: anomalyMsg, type: 'call-anomaly', typeName: '呼叫異常警示', subject: anomalySubject, email: 'old-ops@bank.example',
+    institutionId: second.id, status: 'failed', attempts: 1, createdAt: at(75), failedAt: at(75, 3),
+    lastError: 'SMTP 伺服器拒絕：550 5.1.1 <old-ops@bank.example>: Recipient address rejected: User unknown',
+  })
+  return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
 }

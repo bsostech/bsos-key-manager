@@ -3,8 +3,8 @@ import { fmtDateTime, tpeDayEnd, tpeDayStart } from '@/lib/format'
 import { logExport } from '@/mock/admin-api'
 import { getState } from '@/mock/store'
 import { KEYWORD_RANGE_DAYS, LOG_COUNT_CAP, isRequestId } from './shared'
-import type { AdminLog, CallLog } from '@/mock/types'
-import type { AdminLogFilters, CallLogFilters, LogsApi } from './logs'
+import type { AdminLog, CallLog, MailDelivery } from '@/mock/types'
+import type { AdminLogFilters, CallLogFilters, LogsApi, MailDeliveryFilters } from './logs'
 
 // 以 = + - @ 或 Tab／換行開頭的值前面加單引號，避免試算表把客戶送來的字串當公式執行。
 const esc = (v: unknown) => { const t = String(v ?? ''); return `"${(/^[=+\-@\t\r]/.test(t) ? `'${t}` : t).replace(/"/g, '""')}"` }
@@ -69,7 +69,37 @@ function adminRows(f: AdminLogFilters): AdminLog[] {
   )
 }
 
+/** 與後端相同：日期是產生時間的台北日期，sending 算在 pending。 */
+function deliveryRows(f: MailDeliveryFilters): MailDelivery[] {
+  const from = f.from ? tpeDayStart(f.from) : ''
+  const to = f.to ? tpeDayEnd(f.to) : ''
+  return getState().mailDeliveries.filter((d) =>
+    (!f.type || d.type === f.type)
+    && (!f.status || (f.status === 'pending' ? d.status === 'pending' || d.status === 'sending' : d.status === f.status))
+    && (!from || d.createdAt >= from)
+    && (!to || d.createdAt <= to),
+  )
+}
+
 export const mockLogs: LogsApi = {
+  queryMailDeliveries: async (f, page, pageSize) => {
+    const rows = deliveryRows(f)
+    return { rows: rows.slice((page - 1) * pageSize, page * pageSize), total: rows.length }
+  },
+  exportMailDeliveries: async (session, f) => {
+    const rows = deliveryRows(f)
+    const names = Object.fromEntries(getState().institutions.map((t) => [t.id, t.name]))
+    const label = { pending: '等待寄出', sending: '寄送中', sent: '已寄出', failed: '失敗' }
+    save(`mail-deliveries-${f.from || 'all'}-${f.to || 'all'}.csv`,
+      ['產生時間', '信件', '客戶', '主旨', '收件人', '狀態', '嘗試次數', '寄出時間', '失敗時間', '下次嘗試', '最後錯誤'],
+      rows.map((d) => [fmtDateTime(d.createdAt), d.typeName, d.institutionId ? names[d.institutionId] ?? d.institutionId : '', d.subject, d.email, label[d.status], d.attempts,
+        d.sentAt ? fmtDateTime(d.sentAt) : '', d.failedAt ? fmtDateTime(d.failedAt) : '', d.nextAttemptAt ? fmtDateTime(d.nextAttemptAt) : '', d.lastError ?? ''].map(esc).join(',')))
+    const typeName = getState().mailNotifications.find((m) => m.id === f.type)?.name
+    const state = f.status ? label[f.status as keyof typeof label] : '全部狀態'
+    const scope = [f.from || f.to ? `${f.from || '…'}～${f.to || '…'}` : '全部期間', typeName ?? '全部信件', state].join('，')
+    logExport(session, '匯出通知信寄送紀錄', `${scope}，共 ${rows.length} 筆，CSV`)
+    toast.success(`已匯出 ${rows.length} 筆`)
+  },
   queryCallLogs: async (f, page, pageSize) => {
     const rows = callRows(f)
     return { rows: rows.slice((page - 1) * pageSize, page * pageSize), total: Math.min(rows.length, LOG_COUNT_CAP), more: rows.length > LOG_COUNT_CAP }
