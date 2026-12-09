@@ -53,6 +53,9 @@ class SmtpSettingsTest {
         SmtpSettings s = of("smtp.bank.example", "", "starttls", "", "", "簽名服務 <noreply@bank.example>", false, "");
         assertThat(s.from().getAddress()).isEqualTo("noreply@bank.example");
         assertThat(s.from().getPersonal()).isEqualTo("簽名服務");
+        assertThat(s.from().toString()).as("顯示名稱照 RFC 2047 編碼").startsWith("=?UTF-8?").endsWith(" <noreply@bank.example>");
+        assertThat(of("smtp.bank.example", "", "starttls", "", "", "Signing Service <noreply@bank.example>", false, "").from().toString())
+            .as("ASCII 的顯示名稱不編碼").isEqualTo("Signing Service <noreply@bank.example>");
     }
 
     @Test

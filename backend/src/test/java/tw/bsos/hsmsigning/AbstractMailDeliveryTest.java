@@ -28,6 +28,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MvcResult;
 
+import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 import jakarta.servlet.http.Cookie;
 import tools.jackson.databind.JsonNode;
@@ -135,6 +136,8 @@ abstract class AbstractMailDeliveryTest extends AdminTestBase {
             assertThat(m.getSentDate().toInstant()).isEqualTo(clock.instant().truncatedTo(java.time.temporal.ChronoUnit.SECONDS));
             assertThat(m.getHeader("Subject")[0]).as("主旨以 UTF-8 編碼").containsIgnoringCase("=?UTF-8?");
             assertThat(m.getFrom()[0].toString()).contains("noreply@bank.example");
+            assertThat(m.getHeader("From")[0]).as("寄件人的顯示名稱以 UTF-8 編碼").containsIgnoringCase("=?UTF-8?").matches("\\p{ASCII}*");
+            assertThat(((InternetAddress) m.getFrom()[0]).getPersonal()).isEqualTo("簽名服務");
         }
         assertThat(to).containsExactlyInAnyOrder(A, B);
         assertThat(got[0].getHeader("Message-ID")[0]).isNotEqualTo(got[1].getHeader("Message-ID")[0]);
