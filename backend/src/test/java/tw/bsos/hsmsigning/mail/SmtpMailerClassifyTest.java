@@ -54,12 +54,14 @@ class SmtpMailerClassifyTest {
         }
     }
 
+    /** Angus 回報寄件人被拒的形狀：外層 SMTPSendFailedException，下一層才是 SMTPSenderFailedException。 */
     @Test
     void senderRejectedIsAConfigurationProblemAndIsRetried() throws Exception {
-        SMTPSenderFailedException e = new SMTPSenderFailedException(new InternetAddress("noreply@bank.example"), "MAIL FROM", 550, "550 5.7.1 Sender not allowed");
+        SMTPSenderFailedException sender = new SMTPSenderFailedException(new InternetAddress("noreply@bank.example"), "MAIL FROM", 550, "550 5.7.1 Sender not allowed");
+        SMTPSendFailedException e = new SMTPSendFailedException("MAIL FROM", 550, "550 5.7.1 Sender not allowed", sender, null, null, null);
         SmtpMailer.Outcome o = SmtpMailer.classify(e);
         assertThat(o.kind()).isEqualTo(Kind.RETRY);
-        assertThat(o.error()).contains("寄件人");
+        assertThat(o.error()).contains("寄件人", "550 5.7.1 Sender not allowed");
     }
 
     @Test

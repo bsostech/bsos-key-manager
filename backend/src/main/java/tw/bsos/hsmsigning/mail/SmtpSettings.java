@@ -2,6 +2,7 @@ package tw.bsos.hsmsigning.mail;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UnsupportedEncodingException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.cert.CertificateException;
@@ -179,7 +180,10 @@ public class SmtpSettings {
             InternetAddress a = parsed[0];
             a.validate();
             if (a.getAddress().indexOf('@') < 1) throw fail("CUSTODY_MAIL_SMTP_FROM 格式不正確：" + v);
-            return a;
+            // parseHeader 把顯示名稱當成已編碼原樣保留，中文會以未編碼的 UTF-8 寫進 From 標頭；重建一次，非 ASCII 才照 RFC 2047 編碼
+            return a.getPersonal() == null ? a : new InternetAddress(a.getAddress(), a.getPersonal(), "UTF-8");
+        } catch (UnsupportedEncodingException e) {
+            throw new IllegalStateException(e);
         } catch (AddressException e) {
             throw fail("CUSTODY_MAIL_SMTP_FROM 格式不正確：" + v);
         }

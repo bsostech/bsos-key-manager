@@ -138,6 +138,8 @@ public class SmtpMailer {
     static Outcome classify(MessagingException e) {
         Integer code = null;
         boolean senderRejected = false;
+        // 寄件人被拒時，Angus 丟的是外層 SMTPSendFailedException，SMTPSenderFailedException 在下一層：
+        // 外層只是概括，先記下回應碼，繼續往下找寄件人或收件人被拒
         for (Exception x = e; x != null; x = x instanceof MessagingException me ? me.getNextException() : null) {
             if (x instanceof SMTPAddressFailedException a) {
                 code = a.getReturnCode();
@@ -148,9 +150,8 @@ public class SmtpMailer {
                 senderRejected = true;
                 break;
             }
-            if (x instanceof SMTPSendFailedException s) {
+            if (code == null && x instanceof SMTPSendFailedException s) {
                 code = s.getReturnCode();
-                break;
             }
         }
         if (e instanceof AuthenticationFailedException) return new Outcome(Kind.RETRY, error("SMTP 認證失敗：" + e.getMessage()));
