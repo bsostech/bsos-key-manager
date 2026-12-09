@@ -32,16 +32,21 @@ systemctl restart systemd-journald
 install -m 644 "$HERE/rsyslog-hsm-forward.conf.example" /opt/hsm/config/rsyslog-hsm-forward.conf.example
 
 # 祕密放記憶體時，開機就先建好空資料夾（稽核規則要監看的路徑得先存在），內容由祕密管理工具寫入；
-# 硬碟上若還留著之前的祕密檔，確認每一個都已經在新的資料夾裡（而且不是空檔）才覆寫後刪掉。
+# 硬碟上若還留著之前的祕密檔，確認每一個都已經在新的資料夾裡（原本有內容的，新的也不能是空檔）才覆寫後刪掉。
 # 有缺的就整批不刪：CUSTODY_ADMIN_TOTP_KEY 這類祕密沒辦法重新產生，刪了就救不回來
 if [[ "$SECRETS_DIR" == /run/* ]]; then
   printf 'd %s 0700 root root -\n' "$SECRETS_DIR" > /etc/tmpfiles.d/hsm-secrets.conf
   if [[ -d /opt/hsm/config/secrets ]]; then
-    # 檢查與刪除看同一批檔案（含隱藏檔與子資料夾）：沒檢查過的不刪
+    # 檢查與刪除看同一批檔案（含隱藏檔與子資料夾）：沒檢查過的不刪。
+    # 硬碟上是空檔的（例如 SMTP 不認證時的 CUSTODY_MAIL_SMTP_PASSWORD）新資料夾裡有同名檔就算數，否則永遠算缺、整批刪不掉
     missing=()
     while IFS= read -r -d '' f; do
       rel="${f#/opt/hsm/config/secrets/}"
-      [[ -s "$SECRETS_DIR/$rel" ]] || missing+=("$rel")
+      if [[ -s "$f" ]]; then
+        [[ -s "$SECRETS_DIR/$rel" ]] || missing+=("$rel")
+      else
+        [[ -f "$SECRETS_DIR/$rel" ]] || missing+=("$rel")
+      fi
     done < <(find /opt/hsm/config/secrets -type f -print0)
     if (( ${#missing[@]} == 0 )); then
       find /opt/hsm/config/secrets -type f -exec shred -u {} +

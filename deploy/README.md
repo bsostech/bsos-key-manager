@@ -190,7 +190,7 @@ docker compose up -d --build      # 從倉庫拉映像檔的不用 --build
 確認：
 
 ```bash
-docker compose ps -a                              # migrate 是 Exited (0)，其他都 Up，postgres 與 backend 是 healthy
+docker compose ps -a                              # migrate 是 Exited (0)，其他都 Up，postgres、backend 與 gateway 是 healthy
 curl -sk https://127.0.0.1/v1/ping                # 沒帶憑證，要回 403 CLIENT_CERT_REQUIRED：閘道有在擋
 docker compose logs backend | grep 'hsm-health 檢查完成'          # 每日系統檢查的第一次，後端開始接請求之前就跑完
 docker compose logs --tail 1 call-log-maintenance                  # 有一行「完成」
