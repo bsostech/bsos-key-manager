@@ -33,6 +33,7 @@ import sun.security.pkcs11.wrapper.CK_ATTRIBUTE;
 import sun.security.pkcs11.wrapper.CK_C_INITIALIZE_ARGS;
 import sun.security.pkcs11.wrapper.PKCS11;
 
+
 /**
  * 用 SoftHSM2（開源的軟體 PKCS#11）測 {@link Pkcs11HsmClient}：Luna 走的是同一套 PKCS#11 呼叫。
  * 沒裝 SoftHSM2 就略過（macOS：brew install softhsm；Ubuntu：apt install softhsm2；路徑不同時設 SOFTHSM2_LIB）。
@@ -151,8 +152,11 @@ class Pkcs11HsmClientTest {
     }
 
     @Test
-    void 健康檢查() {
-        client.health();
+    void 健康檢查回報廠商型號與韌體() {
+        HsmInfo info = client.health();
+        assertThat(info.manufacturer()).startsWith("SoftHSM");
+        assertThat(info.model()).startsWith("SoftHSM").doesNotEndWith(" ");
+        assertThat(info.firmware()).matches("\\d+\\.\\d+");
     }
 
     @Test

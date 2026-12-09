@@ -37,9 +37,12 @@ for dir in frontend tools/example-client; do
 done
 own_version_after backend/pom.xml 1 "專案的 <version>" "<artifactId>hsm-signing-backend</artifactId>" "<version>$VERSION</version>"
 expect_lines docs/openapi.yaml 1 "info.version" -xF -- "  version: $VERSION"
+# 下面兩項比對的是文件裡的原文，改了措辭或欄位順序要一起改這裡
+expect_lines docs/openapi.yaml 1 "/ping 回應範例的 version" -F -- "description: 本服務的版本, example: $VERSION }"
 DOC=frontend/public/docs/institution-api.html
 expect_lines "$DOC" 1 "側欄的版本" -F -- "機構 API 文件 v$VERSION<"
 expect_lines "$DOC" 1 "頁首的版本" -F -- "<b>v$VERSION</b>"
+expect_lines "$DOC" 2 "/v1/ping 範例回應的 version" -F -- "\"version\": \"$VERSION\", \"keyStore\""
 # 版本紀錄每一版一列，最新的那一列要是現在這一版
 expect_lines "$DOC" 1 "版本紀錄裡這一版的那一列" -F -- "<td>v$VERSION</td>"
 

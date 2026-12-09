@@ -3,6 +3,7 @@ package tw.bsos.hsmsigning;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.time.Duration;
@@ -28,6 +29,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tw.bsos.hsmsigning.api.SigningService;
 import tw.bsos.hsmsigning.hsm.FakeHsm;
+import tw.bsos.hsmsigning.hsm.HsmService;
 import tw.bsos.hsmsigning.hsm.Secp256k1;
 import tw.bsos.hsmsigning.hsm.Signature;
 
@@ -36,6 +38,7 @@ abstract class AbstractSigningTest extends ClientApiTestBase {
 
     @Autowired FakeHsm hsm;
     @Autowired SigningService signing;
+    @Autowired HsmService hsmService;
 
     @BeforeEach
     void resetHsm() {
@@ -45,6 +48,15 @@ abstract class AbstractSigningTest extends ClientApiTestBase {
     }
 
     record Signer(Seeded seeded, String address, String label) {}
+
+    @Test
+    void pingReportsTheHsmFromTheLastHealthCheck() throws Exception {
+        hsmService.health();
+        mvc.perform(ping(seed())).andExpect(status().isOk())
+            .andExpect(jsonPath("$.keyStore.manufacturer").value(FakeHsm.INFO.manufacturer()))
+            .andExpect(jsonPath("$.keyStore.model").value(FakeHsm.INFO.model()))
+            .andExpect(jsonPath("$.keyStore.firmware").value(FakeHsm.INFO.firmware()));
+    }
 
     Signer signer() {
         Seeded s = seed();

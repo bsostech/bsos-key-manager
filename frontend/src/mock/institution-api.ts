@@ -180,7 +180,7 @@ async function newKey(institutionId: string, createdBy: ApiKey['createdBy']): Pr
 const handlers: Record<string, (ctx: Ctx) => Promise<unknown>> = {
   async ping(ctx) {
     ctx.summary = '確認連線'
-    return { ok: true, customerCode: ctx.institution.code, apiKeyId: ctx.apiKey.id, serverTime: now() }
+    return { ok: true, customerCode: ctx.institution.code, apiKeyId: ctx.apiKey.id, serverTime: now(), version: __APP_VERSION__, keyStore: { manufacturer: 'SoftHSM project', model: 'SoftHSM v2', firmware: '2.6' } }
   },
 
   async addresses(ctx) {

@@ -112,6 +112,16 @@ class HsmServiceTest {
     }
 
     @Test
+    void healthRemembersWhatTheHsmReports() {
+        assertThat(service.info()).isNull();
+        service.health();
+        assertThat(service.info()).isEqualTo(FakeHsm.INFO);
+        hsm.down = true;
+        assertThatThrownBy(service::health).isInstanceOf(HsmUnavailableException.class);
+        assertThat(service.info()).as("連不上時保留上次的值").isEqualTo(FakeHsm.INFO);
+    }
+
+    @Test
     void hsmThatIsDownFailsWithAClearError() {
         hsm.down = true;
         assertThatThrownBy(service::health).isInstanceOf(HsmUnavailableException.class);

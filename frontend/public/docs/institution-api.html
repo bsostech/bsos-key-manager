@@ -221,7 +221,7 @@ section > p, section > ul, section > ol { max-width: none; }
 curl https://sign-api.bank.example/v1/ping --cert client.pem --key client.key \
   -H "X-API-Key: ak_live_…"
 
-{ "ok": true, "customerCode": "IN-0001", "apiKeyId": "key_8f2k1m9x0b3c7d", "serverTime": "2026-10-24T08:12:30.102Z" }</code></pre>
+{ "ok": true, "customerCode": "IN-0001", "apiKeyId": "key_8f2k1m9x0b3c7d", "serverTime": "2026-10-24T08:12:30.102Z", "version": "0.0.1", "keyStore": { "manufacturer": "SoftHSM project", "model": "SoftHSM v2", "firmware": "2.6" } }</code></pre>
         </div>
       </section>
 
@@ -359,9 +359,10 @@ X-Request-Id: req_4t2v8x1k0m9p3q
       <section id="ping">
         <h2>連線</h2>
         <div class="endpoint">
-          <header><span class="method get">GET</span><h3>/v1/ping</h3><span class="desc">確認 API Key 有效、取得伺服器時間。適合部署後的健康檢查。</span></header>
+          <header><span class="method get">GET</span><h3>/v1/ping</h3><span class="desc">確認 API Key 有效、取得伺服器時間、本服務的版本與金鑰存放位置。適合部署後的健康檢查。</span></header>
           <div class="body">
-<pre><code>{ "ok": true, "customerCode": "IN-0001", "apiKeyId": "key_8f2k1m9x0b3c7d", "serverTime": "2026-10-24T08:12:30.102Z" }</code></pre>
+<pre><code>{ "ok": true, "customerCode": "IN-0001", "apiKeyId": "key_8f2k1m9x0b3c7d", "serverTime": "2026-10-24T08:12:30.102Z", "version": "0.0.1", "keyStore": { "manufacturer": "SoftHSM project", "model": "SoftHSM v2", "firmware": "2.6" } }</code></pre>
+<p><code>keyStore</code> 是金鑰存放位置：HSM 回報的廠商（<code>manufacturer</code>）、型號（<code>model</code>）與韌體版本（<code>firmware</code>，主版號.次版號），原樣轉出，取自本服務最近一次成功的 HSM 檢查。本服務剛啟動時可能不帶；有帶也不代表 HSM 目前可用。</p>
           </div>
         </div>
       </section>

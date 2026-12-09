@@ -8,6 +8,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.Map;
@@ -27,6 +29,8 @@ abstract class AbstractClientApiTest extends ClientApiTestBase {
             .andExpect(jsonPath("$.customerCode").value(s.code()))
             .andExpect(jsonPath("$.apiKeyId").value(s.keyId()))
             .andExpect(jsonPath("$.serverTime").value(clock.instant().toString()))
+            .andExpect(jsonPath("$.version").value(Files.readAllLines(Path.of("../VERSION")).getFirst()))
+            .andExpect(jsonPath("$.keyStore").doesNotExist())   // 這組測試沒有設定 HSM
             .andExpect(header().string("X-RateLimit-Limit", "600"))
             .andExpect(header().string("X-RateLimit-Remaining", "599"))
             .andReturn();

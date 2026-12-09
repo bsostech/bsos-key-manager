@@ -10,6 +10,8 @@ import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -22,6 +24,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tw.bsos.hsmsigning.api.ApiStore.CallLogEntry;
 import tw.bsos.hsmsigning.api.ClientAuthenticator.Authenticated;
+import tw.bsos.hsmsigning.hsm.HsmService;
 import tw.bsos.hsmsigning.security.ActivationCodes;
 import tw.bsos.hsmsigning.web.RequestIds;
 
@@ -69,10 +72,13 @@ public class ClientApiController {
     private final GatewayTrust gateway;
     private final ApiStore store;
     private final Clock clock;
+    private final String version;
+    /** 沒有設定 HSM 時是 null。 */
+    private final HsmService hsm;
     private final List<Route> routes;
 
     ClientApiController(ClientAuthenticator authenticator, RateLimiter rateLimiter, ActivationService activation, ApiKeyService apiKeys, SigningService signing, AccountService accounts, GatewayTrust gateway,
-                        ApiStore store, Clock clock) {
+                        ApiStore store, Clock clock, @Value("${custody.version}") String version, ObjectProvider<HsmService> hsm) {
         this.authenticator = authenticator;
         this.rateLimiter = rateLimiter;
         this.activation = activation;
@@ -82,6 +88,8 @@ public class ClientApiController {
         this.gateway = gateway;
         this.store = store;
         this.clock = clock;
+        this.version = version;
+        this.hsm = hsm.getIfAvailable();
         this.routes = List.of(
             new Route("GET", Pattern.compile("/v1/ping"), "GET /v1/ping", null, (a, b, m, au) -> ping(a)),
             new Route("GET", Pattern.compile("/v1/api-keys"), "GET /v1/api-keys", null, (a, b, m, au) -> apiKeys.list(a.institutionId(), a.apiKeyId())),
@@ -210,6 +218,9 @@ public class ClientApiController {
         out.put("customerCode", auth.institutionCode());
         out.put("apiKeyId", auth.apiKeyId());
         out.put("serverTime", clock.instant().toString());
+        out.put("version", version);
+        // 金鑰存放位置：最近一次健康檢查記下的 HSM 資訊（HsmInfo 的三個欄位原樣輸出），不在這裡連 HSM，HSM 卡住時 ping 照樣很快；還不知道就不帶
+        if (hsm != null && hsm.info() != null) out.put("keyStore", hsm.info());
         return new Reply(out, "確認連線", null);
     }
 
