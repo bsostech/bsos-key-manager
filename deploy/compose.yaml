@@ -50,6 +50,13 @@ services:
       - /etc/nginx/rendered
     secrets:
       - gateway_secret.conf
+    # 客戶 API 與後台的埠都在聽：設定代入失敗時 nginx 照樣起得來，只是沒有站台，容器看起來仍是 running
+    healthcheck:
+      test: ["CMD", "sh", "-c", "nc -z -w 2 127.0.0.1 8443 && nc -z -w 2 127.0.0.1 9443"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     depends_on:
       backend:
         condition: service_healthy
