@@ -30,6 +30,12 @@ class MaintenanceSettingsTest {
     }
 
     @Test
+    void theConnectionKeepsAliveAndGivesUpWhenTheDatabaseStopsAnsweringForTenMinutes() throws Exception {
+        assertThat(MaintenanceSettings.load(valid(), secrets).connectionProperties())
+            .containsEntry("socketTimeout", "600").containsEntry("tcpKeepAlive", "true");
+    }
+
+    @Test
     void retentionDefaultsToSixtyMonths() throws Exception {
         assertThat(MaintenanceSettings.load(valid(), secrets).retentionMonths()).isEqualTo(60);
         Map<String, String> env = valid();

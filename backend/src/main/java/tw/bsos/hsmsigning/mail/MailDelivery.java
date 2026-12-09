@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.web.server.context.WebServerGracefulShutdownLifecycle;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -126,18 +127,53 @@ public class MailDelivery implements SmartLifecycle {
         }
     }
 
-    /** 關閉時：不再認領，寄完手上這一封就停。一封最久是整封信的時限（25 秒），在服務關閉的時限（30 秒）之內。 */
+    /**
+     * 跟網頁伺服器的 graceful shutdown 同一個階段：同一階段的 bean 同時停，寄完手上這一封（最久 25 秒）與等進行中的請求（最久 30 秒）
+     * 一起等，不會一個等完才換另一個，加起來超過容器的 stop_grace_period（40 秒）被強制結束。
+     */
+    @Override
+    public int getPhase() {
+        return WebServerGracefulShutdownLifecycle.SMART_LIFECYCLE_PHASE;
+    }
+
+    /** 關閉時：不再認領，寄完手上這一封就停。在另一條執行緒等，等完才通知 Spring，讓同一階段的網頁伺服器同時停。 */
+    @Override
+    public void stop(Runnable callback) {
+        ScheduledExecutorService e = stopClaiming();
+        if (e == null) {
+            callback.run();
+            return;
+        }
+        Thread.ofPlatform().name("mail-delivery-stop").daemon().start(() -> {
+            try {
+                awaitCurrent(e);
+            } finally {
+                callback.run();
+            }
+        });
+    }
+
     @Override
     public void stop() {
+        ScheduledExecutorService e = stopClaiming();
+        if (e != null) awaitCurrent(e);
+    }
+
+    /** 不能 synchronized：deliverDue 寄信時一直拿著這個物件的鎖，停機會被卡住。 */
+    private ScheduledExecutorService stopClaiming() {
         running = false;
-        if (executor == null) return;
-        executor.shutdown();
+        ScheduledExecutorService e = executor;
+        executor = null;
+        if (e != null) e.shutdown();
+        return e;
+    }
+
+    private static void awaitCurrent(ScheduledExecutorService e) {
         try {
-            if (!executor.awaitTermination(25, TimeUnit.SECONDS)) LOG.warn("寄送通知信沒有在時限內停下，未寫回的信等認領逾期後再寄");
-        } catch (InterruptedException e) {
+            if (!e.awaitTermination(25, TimeUnit.SECONDS)) LOG.warn("寄送通知信沒有在時限內停下，未寫回的信等認領逾期後再寄");
+        } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
         }
-        executor = null;
     }
 
     @Override

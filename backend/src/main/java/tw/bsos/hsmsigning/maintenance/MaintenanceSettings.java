@@ -29,6 +29,11 @@ record MaintenanceSettings(String url, String user, String password, int retenti
     static final int MAX_RETENTION_MONTHS = 1200;
     /** 連線的應用程式名稱：資料庫的語句日誌每一行都帶 app=call-log-maintenance。 */
     static final String APPLICATION_NAME = "call-log-maintenance";
+    /**
+     * 連續這麼久沒收到資料庫的回應就放棄這一輪（5 分鐘後重來）。匯出是一路串流回來的，只有 count(*) 這類算完才回的語句會等，
+     * 10 分鐘遠超過一個月份的 count(*)。
+     */
+    static final int SOCKET_TIMEOUT_SECONDS = 600;
 
     /** 設定有錯：每一項是一句給維運人員看的原因。 */
     static final class Invalid extends Exception {
@@ -96,12 +101,18 @@ record MaintenanceSettings(String url, String user, String password, int retenti
         return s.substring(0, s.length() - (s.endsWith("\r\n") ? 2 : 1));
     }
 
-    /**
-     * 用擁有者帳號開一條連線。簡單查詢協定（preferQueryMode=simple）讓語句日誌記成 statement: 加完整的 SQL；
-     * 告訴驅動程式伺服器至少是 14 版（支援的最低版本），連線名稱就隨連線一起送，不會連上後再下一句 SET application_name
-     * （那一句的日誌還沒有 app 名稱）。開 TCP keepalive：連線斷了沒有通知時（例如資料庫的主機當掉），作業系統終究會發現。
-     */
+    /** 用擁有者帳號開一條連線，設定見 {@link #connectionProperties()}。 */
     Connection connect() throws SQLException {
+        return DriverManager.getConnection(url, connectionProperties());
+    }
+
+    /**
+     * 簡單查詢協定（preferQueryMode=simple）讓語句日誌記成 statement: 加完整的 SQL；
+     * 告訴驅動程式伺服器至少是 14 版（支援的最低版本），連線名稱就隨連線一起送，不會連上後再下一句 SET application_name
+     * （那一句的日誌還沒有 app 名稱）。開 TCP keepalive，再加讀取逾時（{@link #SOCKET_TIMEOUT_SECONDS}）：
+     * 資料庫的主機無聲消失時，keepalive 要等作業系統的預設（Linux 約 2 小時）才發現。
+     */
+    Properties connectionProperties() {
         Properties p = new Properties();
         p.setProperty("user", user);
         p.setProperty("password", password);
@@ -109,7 +120,8 @@ record MaintenanceSettings(String url, String user, String password, int retenti
         p.setProperty("ApplicationName", APPLICATION_NAME);
         p.setProperty("assumeMinServerVersion", "14");
         p.setProperty("tcpKeepAlive", "true");
-        return DriverManager.getConnection(url, p);
+        p.setProperty("socketTimeout", String.valueOf(SOCKET_TIMEOUT_SECONDS));
+        return p;
     }
 
     /** 不把密碼印出來。 */
