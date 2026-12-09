@@ -29,6 +29,12 @@ OTHER="$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(open("clie
 
 echo "== 客戶 API（用 IP 連）"
 check "有效憑證呼叫 ping"            200 '"customerCode":"IN-9001"' "${CERT[@]}" -H "X-API-Key: $K" $API/v1/ping
+# 映像檔建置時跳過測試，這裡確認版本號有代入（不是 @project.version@）
+check "ping 回的版本是 VERSION"       200 "\"version\":\"$(head -n 1 ../../../VERSION)\"" "${CERT[@]}" -H "X-API-Key: $K" $API/v1/ping
+# 接 SoftHSM 時，金鑰存放位置是 HSM 回報的廠商、型號與韌體（後端啟動後 5 秒做第一次 HSM 檢查才有）
+if [[ "${HSM_LOCAL_SOFTHSM:-}" == 1 ]]; then
+  check "ping 回的金鑰存放位置是 SoftHSM" 200 '"keyStore":{"manufacturer":"SoftHSM project","model":"SoftHSM v2","firmware":"' "${CERT[@]}" -H "X-API-Key: $K" $API/v1/ping
+fi
 check "沒帶憑證"                    403 CLIENT_CERT_REQUIRED -H "X-API-Key: $K" $API/v1/ping
 check "不在信任清單的 CA"            403 CLIENT_CERT_MISMATCH --cert clients/rogue.crt --key clients/rogue.key -H "X-API-Key: $K" $API/v1/ping
 check "已撤銷的憑證"                 403 CLIENT_CERT_MISMATCH --cert clients/revoked-test.crt --key clients/revoked-test.key -H "X-API-Key: $K" $API/v1/ping

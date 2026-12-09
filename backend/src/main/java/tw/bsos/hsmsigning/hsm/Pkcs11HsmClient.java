@@ -112,13 +112,16 @@ public class Pkcs11HsmClient implements HsmClient, AutoCloseable {
         this.lastReinit = System.nanoTime() - reinitIntervalNanos;
     }
 
-    /** 問 HSM 分割區的狀態（一定會連到 HSM，斷線時會失敗），並確認 session 可用。 */
+    /** 問 HSM 分割區的狀態（一定會連到 HSM，斷線時會失敗），並確認 session 可用；回傳同一次查到的廠商、型號與韌體版本。 */
     @Override
-    public void health() {
-        run(s -> {
-            p11.C_GetTokenInfo(slot);
-            return null;
-        });
+    public HsmInfo health() {
+        return run(s -> info(p11.C_GetTokenInfo(slot)));
+    }
+
+    /** PKCS#11 規定廠商與型號用空白補滿固定長度，有些 HSM 補的是 NUL；trim 兩種都去掉。 */
+    static HsmInfo info(CK_TOKEN_INFO token) {
+        return new HsmInfo(new String(token.manufacturerID).trim(), new String(token.model).trim(),
+            Byte.toUnsignedInt(token.firmwareVersion.major) + "." + Byte.toUnsignedInt(token.firmwareVersion.minor));
     }
 
     @Override

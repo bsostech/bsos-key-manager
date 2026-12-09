@@ -18,7 +18,7 @@ export interface EndpointDef {
 
 export const ENDPOINTS: EndpointDef[] = [
   { id: 'activate', method: 'POST', path: '/v1/activate', name: 'POST /v1/activate', group: '啟用', description: '以一次性啟用碼換取第一把 API Key', public: true, sampleBody: JSON.stringify({ activationCode: 'ACT-XXXX-XXXX-XXXX-XXXX', taxId: '00000000' }, null, 2) },
-  { id: 'ping', method: 'GET', path: '/v1/ping', name: 'GET /v1/ping', group: '連線', description: '確認 API Key 有效、取得伺服器時間' },
+  { id: 'ping', method: 'GET', path: '/v1/ping', name: 'GET /v1/ping', group: '連線', description: '確認 API Key 有效、取得伺服器時間、本服務的版本與金鑰存放位置' },
   { id: 'addresses', method: 'GET', path: '/v1/addresses', name: 'GET /v1/addresses', group: '簽名地址', description: '列出客戶所有簽名地址' },
   {
     id: 'sign', method: 'POST', path: '/v1/sign', name: 'POST /v1/sign', group: '簽名', description: '對 32 bytes 摘要（digest）簽名（只收摘要，看不到原始內容）',

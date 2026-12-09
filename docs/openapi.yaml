@@ -80,7 +80,7 @@ paths:
   /ping:
     get:
       tags: [連線]
-      summary: 確認 API Key 有效、取得伺服器時間
+      summary: 確認 API Key 有效、取得伺服器時間、本服務的版本與金鑰存放位置
       responses:
         '200':
           description: OK
@@ -96,6 +96,15 @@ paths:
                   customerCode: { type: string, example: IN-0001 }
                   apiKeyId: { type: string }
                   serverTime: { type: string, format: date-time }
+                  version: { type: string, description: 本服務的版本, example: 0.0.1 }
+                  keyStore:
+                    type: object
+                    description: 金鑰存放位置：HSM 回報的廠商、型號與韌體版本，原樣轉出，取自本服務最近一次成功的 HSM 檢查。本服務剛啟動時可能不帶；有帶也不代表 HSM 目前可用
+                    required: [manufacturer, model, firmware]
+                    properties:
+                      manufacturer: { type: string, example: SoftHSM project }
+                      model: { type: string, example: SoftHSM v2 }
+                      firmware: { type: string, description: 主版號.次版號, example: '2.6' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/RateLimited' }

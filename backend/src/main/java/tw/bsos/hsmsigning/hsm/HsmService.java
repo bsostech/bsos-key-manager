@@ -28,6 +28,7 @@ public class HsmService implements AutoCloseable {
     private final HsmClient client;
     private final Duration timeout;
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    private volatile HsmInfo info;
 
     public HsmService(HsmClient client) {
         this(client, DEFAULT_TIMEOUT);
@@ -38,11 +39,17 @@ public class HsmService implements AutoCloseable {
         this.timeout = timeout;
     }
 
+    /** 確認 HSM 可以服務，並記下它回報的廠商、型號與韌體版本（{@link #info()}）；失敗時保留上次記下的。 */
     public void health() {
-        call(() -> {
-            client.health();
-            return null;
-        });
+        info = call(client::health);
+    }
+
+    /**
+     * 最近一次健康檢查成功時 HSM 回報的資訊；還沒成功檢查過是 null。不會連到 HSM，所以 HSM 卡住時也馬上回。
+     * 健康檢查由排程呼叫（MailScheduler，間隔是 custody.mail.hsm-check-seconds），關掉排程就一直是 null。
+     */
+    public HsmInfo info() {
+        return info;
     }
 
     public HsmKey generateKey(String label) {

@@ -19,6 +19,7 @@ import org.bouncycastle.crypto.signers.HMacDSAKCalculator;
  * 讓 low-s 正規化被測到。beforeSign 讓測試卡住，down 讓 HSM 失敗。
  */
 public class FakeHsm implements HsmClient {
+    public static final HsmInfo INFO = new HsmInfo("測試廠商", "FakeHsm", "1.0");
     static final X9ECParameters CURVE = CustomNamedCurves.getByName("secp256k1");
     private static final ECDomainParameters DOMAIN = new ECDomainParameters(CURVE.getCurve(), CURVE.getG(), CURVE.getN(), CURVE.getH());
     private final SecureRandom random = new SecureRandom();
@@ -30,8 +31,9 @@ public class FakeHsm implements HsmClient {
     public volatile boolean down;
 
     @Override
-    public void health() {
+    public HsmInfo health() {
         if (down) throw new HsmUnavailableException("HSM 連不上（測試）");
+        return INFO;
     }
 
     @Override

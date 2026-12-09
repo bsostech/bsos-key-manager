@@ -38,7 +38,8 @@ class MailScheduler {
         }
     }
 
-    @Scheduled(initialDelayString = "${custody.mail.hsm-check-seconds:60}", fixedDelayString = "${custody.mail.hsm-check-seconds:60}", timeUnit = TimeUnit.SECONDS)
+    // 第一次在啟動後 5 秒就檢查，不等一個間隔：客戶 API ping 的 keyStore 取自這裡（HsmService#info），重啟後不要空太久
+    @Scheduled(initialDelay = 5, fixedDelayString = "${custody.mail.hsm-check-seconds:60}", timeUnit = TimeUnit.SECONDS)
     void hsm() {
         try {
             jobs.checkHsm();

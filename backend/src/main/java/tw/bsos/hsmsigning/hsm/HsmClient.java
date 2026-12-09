@@ -8,8 +8,8 @@ package tw.bsos.hsmsigning.hsm;
  */
 public interface HsmClient {
 
-    /** 確認 HSM 連得上、可以服務；不能服務時拋 {@link HsmUnavailableException}。 */
-    void health();
+    /** 確認 HSM 連得上、可以服務，順便回傳它回報的廠商、型號與韌體版本；不能服務時拋 {@link HsmUnavailableException}。 */
+    HsmInfo health();
 
     /** 建立不可匯出的 secp256k1 金鑰，回傳 65 bytes 未壓縮公鑰（0x04‖X‖Y）。 */
     byte[] generateKey(String label);
