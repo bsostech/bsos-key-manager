@@ -38,7 +38,7 @@ deploy/local/seed-test-client.sh                # 直接在資料庫建測試客
 `compose.sh` 只是帶上 `.state/env` 的 `docker compose`，兩種連法都開，並疊上 `compose.build.yaml`（從原始碼建映像檔）與 `local/compose.mailpit.yaml`（後端開啟寄出通知信，寄到收信用的 Mailpit，在 `http://127.0.0.1:8025` 看信）。要在本機寄到真正的 SMTP 伺服器（例如測試 Gmail），照「9. 寄出通知信」準備密碼檔，再把 `HSM_MAIL_SMTP_*` 寫進 `deploy/local/.state/mail.env`（`setup.sh` 不會覆寫它）：有這個檔時 `compose.sh` 改疊正式的 `compose.mail.yaml`，刪掉就回到 Mailpit。本機的埠：客戶 API `https://127.0.0.1:10443`，後台 `https://127.0.0.1:18443`；用網域連時 `sign-api.localhost`、`sign-admin.localhost` 走 10443。伺服器憑證由本機產生的 CA 發，瀏覽器會警告，`curl` 要加 `--cacert deploy/local/.state/server-ca.pem`。
 
 ```bash
-S=deploy/local/.state
+S=${HSM_LOCAL_STATE:-deploy/local/.state}     # 第二套的埠照它 env 裡的 HSM_API_PORT
 curl --cacert $S/server-ca.pem --cert $S/clients/test-client.crt --key $S/clients/test-client.key \
   -H "X-API-Key: $(cat $S/clients/test-client.apikey)" https://127.0.0.1:10443/v1/ping
 ```
@@ -46,9 +46,10 @@ curl --cacert $S/server-ca.pem --cert $S/clients/test-client.crt --key $S/client
 閘道驗證（39 項，包含撤銷、過期、SNI 與 Host、限速、後台登記的到期日不擋有效憑證）：先撤銷 `revoked-test` 再跑。
 
 ```bash
-HSM_PKI_DIR=deploy/local/.state/pki deploy/pki/pki.sh revoke revoked-test
-HSM_PKI_DIR=deploy/local/.state/pki deploy/pki/pki.sh push --out deploy/local/.state/config
-chmod 644 deploy/local/.state/config/tls/* deploy/local/.state/config/tls-keys/*
+S=${HSM_LOCAL_STATE:-deploy/local/.state}
+HSM_PKI_DIR=$S/pki deploy/pki/pki.sh revoke revoked-test
+HSM_PKI_DIR=$S/pki deploy/pki/pki.sh push --out $S/config
+chmod 644 $S/config/tls/* $S/config/tls-keys/*
 deploy/local/compose.sh exec gateway nginx -s reload    # reload 後等 1 秒再打，舊的 worker 還在收尾
 ```
 
@@ -80,6 +81,24 @@ deploy/local/softhsm.sh                                                     # �
 deploy/local/compose.sh up -d --build
 deploy/local/seed-test-client.sh
 ```
+
+### 同一台電腦起第二套
+
+例如給自動化測試一套獨立、每次從乾淨狀態開始的，跟開發用的那套同時跑。兩套要分開的有四樣：狀態資料夾、容器網段、對外的埠、compose 專案名稱。映像檔標籤（`HSM_VERSION`，預設 `local`）兩套從同一份原始碼建就可以共用；要跑不同版本時才分開，不然一套的建置會蓋掉另一套用的映像檔。
+
+```bash
+export HSM_LOCAL_STATE=~/km-e2e          # 狀態資料夾：憑證、祕密、資料庫、SoftHSM 都在這裡；之後每支 deploy/local/ 的腳本都看它
+HSM_NET_PREFIX=172.31 HSM_API_PORT=20443 HSM_ADMIN_PORT=28443 HSM_ACME_PORT=8081 HSM_MAILPIT_PORT=8026 \
+  COMPOSE_PROJECT_NAME=km-e2e deploy/local/setup.sh    # 要跑不同版本的再加 HSM_VERSION=<標籤>
+```
+
+`setup.sh` 把這些值寫進狀態資料夾的 `env`，之後 `compose.sh`、`softhsm.sh`、`seed-test-client.sh`、`verify.sh` 只要 `HSM_LOCAL_STATE` 就好，用法跟上面一樣（撤銷 `revoked-test`、`curl` 的範例也看 `HSM_LOCAL_STATE`，埠換成這套的）；重跑 `setup.sh` 也沿用，不必再帶一次。
+
+- `HSM_NET_PREFIX` 是容器網段的前兩段，三個網段是 `<前綴>.0.0/24`、`.1.0/24`、`.2.0/24`，預設 `172.30`。兩套的網段重疊時，Docker 建網路會直接失敗。用 `172.16` 到 `172.31` 之間的前綴，本機後台的來源名單不用改；`setup.sh` 也會把換過的網段加進名單。
+- 資料庫的允許來源（`postgres/pg_hba.conf`）跟著網段換：`setup.sh` 產生一份換過前綴的放在狀態資料夾，`HSM_PG_HBA` 指過去，仍然只准後端、migration 與分割維護三個容器的 IP。
+- `HSM_ACME_PORT` 是網域版給 Let's Encrypt 用的 80 埠，本機不會真的申請憑證，換掉不影響功能；`HSM_MAILPIT_PORT` 是 Mailpit 看信的埠。
+- 兩套各有自己的 SoftHSM token，金鑰代號不會互相沿用。接同一個 Luna 分割區時，`HSM_KEY_LABEL_PREFIX` 一定要不同（見第 7 步）。
+- 不要的時候：`deploy/local/compose.sh down`，再刪掉狀態資料夾（Linux 上要加 sudo）。
 
 ## 用容器跑起來
 
@@ -498,7 +517,7 @@ done
 | `call-log-maintenance` | 排程：呼叫紀錄的分割維護（後端的映像檔，以維護模式啟動） | 無 |
 | `certbot` | 有網域且用 Let's Encrypt 時才有：憑證申請與續期 | 連 Let's Encrypt |
 
-容器用固定 IP，分三個內部網路：`172.30.0.0/24` 放閘道 `.10` 與後端 `.20`；`172.30.1.0/24` 放閘道 `.10` 與後台頁面 `.30`；`172.30.2.0/24` 放後端 `.20`、migration `.30`、資料庫 `.40`、分割維護 `.50`，設成 `internal`（連不出容器網路）。後台頁面只放靜態檔案，連不到後端與資料庫；閘道連不到資料庫。資料庫另外以 `deploy/postgres/pg_hba.conf` 只接受後端、migration 與分割維護容器的 IP，就算容器環境沒有擋住跨網路的連線（例如 OrbStack），其他容器也登不進資料庫。後端只信任閘道 `172.30.0.10` 帶的標頭。
+容器用固定 IP，分三個內部網路（下面是預設的網段；跟主機所在的網路衝突，或同一台主機要起第二套時，用 `.env` 的 `HSM_NET_PREFIX` 換前兩段）：`172.30.0.0/24` 放閘道 `.10` 與後端 `.20`；`172.30.1.0/24` 放閘道 `.10` 與後台頁面 `.30`；`172.30.2.0/24` 放後端 `.20`、migration `.30`、資料庫 `.40`、分割維護 `.50`，設成 `internal`（連不出容器網路）。後台頁面只放靜態檔案，連不到後端與資料庫；閘道連不到資料庫。資料庫另外以 `deploy/postgres/pg_hba.conf` 只接受後端、migration 與分割維護容器的 IP，就算容器環境沒有擋住跨網路的連線（例如 OrbStack），其他容器也登不進資料庫。後端只信任閘道 `172.30.0.10` 帶的標頭。
 
 #### 兩種連法同時開
 

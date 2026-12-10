@@ -5,7 +5,9 @@
 # 改了後端的程式，再跑一次這支就會重建。
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-STATE="$HERE/.state"
+STATE="${HSM_LOCAL_STATE:-$HERE/.state}"
+[[ "$STATE" == /* ]] || STATE="$PWD/$STATE"
+export HSM_LOCAL_STATE="$STATE"
 SECRETS="$STATE/config/secrets"
 TOKENS="$STATE/data/softhsm"
 LABEL=local

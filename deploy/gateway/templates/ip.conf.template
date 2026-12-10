@@ -1,6 +1,16 @@
 # 用 IP 連（一定有）：模擬內網沒有 DNS 的情況。伺服器憑證用 server-ca 發的 server-ip.crt（SAN 列主機 IP）。
 # 啟動時由映像檔代入 HSM_ 開頭的環境變數，寫到 /etc/nginx/rendered/。
 
+# 後端與後台頁面：容器的固定 IP 與 compose.yaml 的網段一致；不用容器名稱，容器重建後不必重新解析。
+# 放這裡而不是 nginx.conf：nginx.conf 吃不到環境變數。domain.conf 也用這兩個，這份一定有掛
+upstream backend {
+    server ${HSM_NET_PREFIX}.0.20:18080;
+    keepalive 16;
+}
+upstream frontend {
+    server ${HSM_NET_PREFIX}.1.30:8080;
+}
+
 # 主機 443：沒帶 SNI 或 SNI 不認得的連線都進這裡，當客戶 API
 server {
     listen 8443 ssl default_server;

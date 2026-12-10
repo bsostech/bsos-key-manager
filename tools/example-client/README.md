@@ -78,7 +78,7 @@ CLIENT_BASE_URL=http://127.0.0.1:18080/v1 CLIENT_GATEWAY_BYPASS=1 CLIENT_CERT=./
 **本機的整套服務**（經閘道、接 SoftHSM）：照 `deploy/README.md` 的「本機接 SoftHSM」起好之後，`seed-test-client.sh` 建的測試客戶已經有 API Key（存在憑證旁的 `.apikey`）與使用中的地址，不用再啟用。在這個資料夾執行：
 
 ```bash
-S=../../deploy/local/.state
+S=../../deploy/local/.state    # 第二套（deploy/README.md「同一台電腦起第二套」）換成它的狀態資料夾，10443 換成它的 HSM_API_PORT
 CLIENT_BASE_URL=https://127.0.0.1:10443/v1 CLIENT_CERT=$S/clients/test-client.crt CLIENT_CA=$S/server-ca.pem node client.mjs addresses
 CLIENT_BASE_URL=https://127.0.0.1:10443/v1 CLIENT_CERT=$S/clients/test-client.crt CLIENT_CA=$S/server-ca.pem CLIENT_RPC_URL=http://127.0.0.1:8545 node client.mjs run
 ```

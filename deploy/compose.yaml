@@ -36,6 +36,8 @@ services:
       NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx/rendered
       # 後台 Host 白名單（用 IP 連時）：主機 IP 加後台埠，例如 203.0.113.10:8443
       HSM_ADMIN_HOST: ${HSM_ADMIN_HOST:?設定主機 IP:後台埠}
+      # upstream 的後端與後台頁面位址（templates/ip.conf.template）跟著容器網段走
+      HSM_NET_PREFIX: ${HSM_NET_PREFIX:-172.30}
     volumes:
       - ./gateway/nginx.conf:/etc/nginx/nginx.conf:ro,z
       - ./gateway/snippets:/etc/nginx/snippets:ro,z
@@ -65,9 +67,9 @@ services:
         condition: service_started
     networks:
       hsm:
-        ipv4_address: 172.30.0.10
+        ipv4_address: ${HSM_NET_PREFIX:-172.30}.0.10
       edge:
-        ipv4_address: 172.30.1.10
+        ipv4_address: ${HSM_NET_PREFIX:-172.30}.1.10
 
   frontend:
     <<: *hardened
@@ -77,7 +79,7 @@ services:
     # 只放後台的靜態頁面，跟後端、資料庫不同網路：被攻破也連不到後端與資料庫，只能經閘道
     networks:
       edge:
-        ipv4_address: 172.30.1.30
+        ipv4_address: ${HSM_NET_PREFIX:-172.30}.1.30
 
   backend:
     <<: *hardened
@@ -85,13 +87,13 @@ services:
     stop_grace_period: 40s
     image: ${HSM_IMAGE_PREFIX:-localhost/hsm-signing}/backend:${HSM_VERSION:?設定映像檔標籤（版本或 git commit）}
     environment:
-      CUSTODY_DB_URL: jdbc:postgresql://172.30.2.40:5432/custody
+      CUSTODY_DB_URL: jdbc:postgresql://${HSM_NET_PREFIX:-172.30}.2.40:5432/custody
       CUSTODY_APP_USER: custody_app
       # migration 由 migrate 容器在後端啟動前跑，服務不拿擁有者密碼
       SPRING_FLYWAY_ENABLED: "false"
       # nginx 轉整張客戶端憑證，後端算 SHA-256 指紋；只信任閘道容器帶的標頭
       CUSTODY_GATEWAY_CERTSOURCE: certificate
-      CUSTODY_GATEWAY_TRUSTEDSOURCES: 172.30.0.10/32
+      CUSTODY_GATEWAY_TRUSTEDSOURCES: ${HSM_NET_PREFIX:-172.30}.0.10/32
       CUSTODY_HSM_KEYLABELPREFIX: ${HSM_KEY_LABEL_PREFIX:-KM-SIGN}
       # 每日系統檢查（後端自己跑）：看下面唯讀掛進來的檔案，網域的伺服器憑證在 compose.domain.yaml 加
       CUSTODY_HEALTH_INTERVAL: ${HSM_HEALTH_INTERVAL:-24h}
@@ -125,9 +127,9 @@ services:
       start_period: 20s
     networks:
       hsm:
-        ipv4_address: 172.30.0.20
+        ipv4_address: ${HSM_NET_PREFIX:-172.30}.0.20
       db:
-        ipv4_address: 172.30.2.20
+        ipv4_address: ${HSM_NET_PREFIX:-172.30}.2.20
 
   postgres:
     image: docker.io/library/postgres:18@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
@@ -154,7 +156,7 @@ services:
     volumes:
       - ${HSM_DATA:-/opt/hsm/data}/postgres:/var/lib/postgresql:z
       - ./postgres/10-roles.sql:/docker-entrypoint-initdb.d/10-roles.sql:ro,z
-      - ./postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro,z
+      - ${HSM_PG_HBA:-./postgres/pg_hba.conf}:/etc/postgresql/pg_hba.conf:ro,z
     secrets:
       - POSTGRES_PASSWORD
       - CUSTODY_OWNER_PASSWORD
@@ -168,7 +170,7 @@ services:
       retries: 40
     networks:
       db:
-        ipv4_address: 172.30.2.40
+        ipv4_address: ${HSM_NET_PREFIX:-172.30}.2.40
 
   # 一次性：資料庫好了就跑，成功結束後端才啟動；失敗的話後端、排程、閘道都不會起來
   migrate:
@@ -181,7 +183,7 @@ services:
     logging:
       driver: ${HSM_LOG_DRIVER:-journald}
     environment:
-      CUSTODY_DB_URL: jdbc:postgresql://172.30.2.40:5432/custody
+      CUSTODY_DB_URL: jdbc:postgresql://${HSM_NET_PREFIX:-172.30}.2.40:5432/custody
       CUSTODY_OWNER_USER: custody_owner
     secrets:
       - CUSTODY_OWNER_PASSWORD
@@ -190,7 +192,7 @@ services:
         condition: service_healthy
     networks:
       db:
-        ipv4_address: 172.30.2.30
+        ipv4_address: ${HSM_NET_PREFIX:-172.30}.2.30
 
   # 排程：呼叫紀錄的分割維護，每 24 小時一輪。預建到四個月後的分割；超過保存期限的月份先備份成 CSV 再卸下。
   # 用後端的映像檔以維護模式啟動（command），不建立 Spring context、不開服務的埠，也不拿容器執行環境的 socket。
@@ -202,7 +204,7 @@ services:
     # 跟 migrate 同一個使用者：擁有者密碼的祕密檔只開放給它讀
     user: "10002:10002"
     environment:
-      CUSTODY_DB_URL: jdbc:postgresql://172.30.2.40:5432/custody
+      CUSTODY_DB_URL: jdbc:postgresql://${HSM_NET_PREFIX:-172.30}.2.40:5432/custody
       CUSTODY_OWNER_USER: custody_owner
       HSM_CALL_LOG_RETENTION_MONTHS: ${HSM_CALL_LOG_RETENTION_MONTHS:-60}
       # 只開一條連線、邊匯出邊寫檔：堆積 64 MB、單執行緒的 GC 就夠（整個容器約 100 MB），不用映像檔給後端的 768 MB。
@@ -219,25 +221,25 @@ services:
         condition: service_completed_successfully
     networks:
       db:
-        ipv4_address: 172.30.2.50
+        ipv4_address: ${HSM_NET_PREFIX:-172.30}.2.50
 
 networks:
   # 閘道與後端（後端連 HSM 也走這個網路）
   hsm:
     ipam:
       config:
-        - subnet: 172.30.0.0/24
+        - subnet: ${HSM_NET_PREFIX:-172.30}.0.0/24
   # 閘道與後台頁面
   edge:
     ipam:
       config:
-        - subnet: 172.30.1.0/24
+        - subnet: ${HSM_NET_PREFIX:-172.30}.1.0/24
   # 後端、資料庫、migration、排程；閘道不在這裡，被攻破也連不到資料庫。internal：資料庫連不出容器網路
   db:
     internal: true
     ipam:
       config:
-        - subnet: 172.30.2.0/24
+        - subnet: ${HSM_NET_PREFIX:-172.30}.2.0/24
 
 secrets:
   POSTGRES_PASSWORD:
