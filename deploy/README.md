@@ -28,6 +28,8 @@ BSOS Key Manager 用 compose 起六個容器（用 Let's Encrypt 時多一個）
 
 需要 Docker 與 Docker Compose v2（`docker compose`；OrbStack 也可以）、easy-rsa 3.2 以上、openssl、python3、curl。腳本都用 bash 寫，zsh 直接執行即可。
 
+用 Podman（root）的話，先 `export HSM_CLI=podman HSM_COMPOSE="podman compose"`，下面的指令照打；Compose 的準備見「1. 需要什麼」。`compose.sh` 遇到 `--build` 會先用 `build.sh` 以 `podman build` 建映像檔。
+
 ```bash
 deploy/local/setup.sh        # 產生本機用的 CA、伺服器與客戶端憑證、祕密，放在 deploy/local/.state/（不進版控）
 
@@ -71,7 +73,7 @@ deploy/local/compose.sh up -d --build    # 後端用 softhsm.sh 建好的映像�
 deploy/local/seed-test-client.sh         # 多做一件事：在 SoftHSM 產生金鑰，給測試客戶一個使用中的地址
 ```
 
-接上之後，後台的新增客戶、變更地址、登記簽核鎖都照正式的流程做。改了後端的程式要再跑一次 `softhsm.sh`：開關打開時 `--build` 不會重建後端，免得建出沒有 SoftHSM 的映像檔。要從頭來，資料庫與 SoftHSM 一定要一起清：只清 SoftHSM，資料庫裡的地址會指到已經不在的金鑰，簽不出名；只清資料庫，SoftHSM 裡的舊金鑰還在，新增的客戶會沿用同代號的舊金鑰（見第 7 步「接 Luna HSM」）。
+接上之後，後台的新增客戶、變更地址、登記簽核鎖都照正式的流程做。改了後端的程式要再跑一次 `softhsm.sh`：開關打開時 `--build` 不會重建後端用的映像檔，免得建出沒有 SoftHSM 的（Podman 上 `build.sh` 會照樣重建一般的後端映像檔，不影響）。要從頭來，資料庫與 SoftHSM 一定要一起清：只清 SoftHSM，資料庫裡的地址會指到已經不在的金鑰，簽不出名；只清資料庫，SoftHSM 裡的舊金鑰還在，新增的客戶會沿用同代號的舊金鑰（見第 7 步「接 Luna HSM」）。
 
 ```bash
 export HSM_LOCAL_SOFTHSM=1                                                  # 新開的終端機也要先打開開關
@@ -106,10 +108,12 @@ HSM_NET_PREFIX=172.31 HSM_API_PORT=20443 HSM_ADMIN_PORT=28443 HSM_ACME_PORT=8081
 
 ### 1. 需要什麼
 
-- **容器執行環境**：Docker Engine 加 Docker Compose v2，或 Podman 加 `podman-compose`。Podman 要以 root 執行（原因見「參考」的「主機上的注意事項」）。
+- **容器執行環境**：Docker Engine 加 Docker Compose v2，或 Podman 加 Docker Compose v2。Podman 要以 root 執行（原因見「參考」的「主機上的注意事項」）。
+  - Podman 用 `podman compose` 下指令，背後交給 Docker Compose（Podman 兩個都裝時優先用它），透過 Podman 的 API 操作容器，所以要開 `podman.socket`。RHEL 從 Docker 的套件庫只裝 Compose 這一個外掛，不裝 Docker Engine：`dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo`、`dnf install docker-compose-plugin`，再 `systemctl enable --now podman.socket`（`host/install.sh` 也會開）。
+  - 不用 `podman-compose`（EPEL 的那個）：它只等 migration 結束、不看成敗，migration 失敗時後端照樣啟動，也不支援這裡用到的幾個 compose 寫法。
 - **這個 repo**：clone 到要跑服務的機器上，例如 `/opt/hsm/src`，再把它的 `deploy/` 用符號連結接到 `/opt/hsm/deploy`（`ln -s src/deploy /opt/hsm/deploy`）。下面的指令與參考腳本都用 `/opt/hsm/deploy` 這個位置。compose 檔會掛載同一層的 `gateway/`、`postgres/`、`certbot/`。
 - **三個映像檔**（後端、後台頁面、migration；排程容器 `call-log-maintenance` 用後端的映像檔）。目前沒有公開發布的映像檔，兩種做法擇一：
-  - **從原始碼建**（預設的做法）：`.env` 的 `COMPOSE_FILE` 加上 `compose.build.yaml`、`HSM_SRC` 填 repo 的絕對路徑，啟動時用 `docker compose up -d --build`。建置要連外，見最上面的表；Docker 要有 buildx（Ubuntu 是 `docker-buildx` 套件）。
+  - **從原始碼建**（預設的做法）：`.env` 的 `COMPOSE_FILE` 加上 `compose.build.yaml`、`HSM_SRC` 填 repo 的絕對路徑，啟動時用 `docker compose up -d --build`。Podman 改用 `deploy/build.sh`（照 `.env` 的 `HSM_CLI` 以 `podman build` 建三個映像檔，標籤是 `HSM_VERSION`），再 `podman compose up -d`：Docker Compose 透過 Podman 的 API 建置時用不到 BuildKit，後端與後台頁面的映像檔建不起來。建置要連外，見最上面的表；Docker 要有 buildx（Ubuntu 是 `docker-buildx` 套件）。
   - **自己建好放進內部的映像檔倉庫**：在能連外的電腦建好、推到倉庫，跑服務的機器只要 `deploy/` 這個資料夾，`.env` 的 `HSM_IMAGE_PREFIX` 填倉庫位置、`HSM_VERSION` 填版本，並把 `COMPOSE_FILE` 裡的 `compose.build.yaml` 拿掉。
 - **維運人員的電腦**（發憑證用，不是跑服務的那一台）：easy-rsa 3.2 以上、openssl。CA 的私鑰留在這台，不放到跑服務的機器上。
 
@@ -215,17 +219,14 @@ docker compose logs backend | grep 'hsm-health 檢查完成'          # 每日�
 docker compose logs --tail 1 call-log-maintenance                  # 有一行「完成」
 ```
 
-**Podman 有兩個地方不一樣**（實測 Podman 6.1、`podman-compose` 1.6.0，以 root 執行、SELinux enforcing）：
-
-- `.env` 的 `HSM_CLI` 改成 `podman`、`HSM_COMPOSE` 改成 `"podman compose"`。`host/install.sh` 看 `HSM_CLI` 決定要不要啟用 `podman-restart`（沒有它，重開機後容器不會自己起來）；`pki.sh push`、`pki.sh revoke <名稱> <主機>` 用 `HSM_COMPOSE` 找閘道，沒改的話只會印「主機上的閘道還沒啟動，略過 reload」，新的撤銷清單不會生效。
-- 它不會從 `.env` 讀 `COMPOSE_FILE`。每次開新的 shell 先執行 `set -a; . ./.env; set +a`，再下 `podman compose`。
-- 它只等 migration 結束，不看成功或失敗：失敗了後端照樣啟動，`up` 也回報成功。每次啟動或升級之後自己確認結束碼是 0：
+**Podman**（實測 Podman 5.8、Docker Compose 5.8，AlmaLinux 9，以 root 執行、SELinux enforcing）：`.env` 的 `HSM_CLI` 改成 `podman`、`HSM_COMPOSE` 改成 `"podman compose"`，先建映像檔再啟動，上面的 `docker compose` 都換成 `podman compose`：
 
 ```bash
-set -a; . ./.env; set +a
-podman compose up -d
-podman wait hsm-signing_migrate_1     # 等它跑完並印出結束碼；不是 0 就看 podman logs hsm-signing_migrate_1，先不要對外服務
+deploy/build.sh                   # 從倉庫拉映像檔的不用
+podman compose up -d              # 不加 --build
 ```
+
+`host/install.sh` 看 `HSM_CLI` 決定要不要開 `podman.socket` 與 `podman-restart`（沒有後者，重開機後容器不會自己起來）；`pki.sh push`、`pki.sh revoke <名稱> <主機>` 用 `HSM_COMPOSE` 找閘道，沒改的話只會印「主機上的閘道還沒啟動，略過 reload」，新的撤銷清單不會生效。
 
 #### 用網域連
 
@@ -347,7 +348,7 @@ read -rsp 'SMTP 密碼（不需要認證就直接按 Enter）：' P && printf '%
 
 ### 升級與退版
 
-**升級**：把 repo 更新到新版（`.env` 留著），`.env` 的 `HSM_VERSION` 改成新版本，再 `docker compose up -d --build`（從倉庫拉映像檔的不用 `--build`）。migration 會先跑，跑完才換後端。資料在 `HSM_DATA`，只換容器。
+**升級**：把 repo 更新到新版（`.env` 留著），`.env` 的 `HSM_VERSION` 改成新版本，再 `docker compose up -d --build`（從倉庫拉映像檔的不用 `--build`；Podman 先 `deploy/build.sh` 再 `podman compose up -d`）。migration 會先跑，跑完才換後端。資料在 `HSM_DATA`，只換容器。
 
 - 換了祕密檔，compose 看不出有變，要自己重建讀它的容器：`docker compose up -d --force-recreate --no-deps backend gateway`。
 - 換了後台來源 IP 名單（`admin-allow.conf`），讓閘道重新載入設定就生效，不用重建：`docker compose exec gateway nginx -s reload`。
@@ -366,7 +367,7 @@ read -rsp 'SMTP 密碼（不需要認證就直接按 Enter）：' P && printf '%
 參考做法需要的套件：
 
 - Ubuntu 24.04：`docker.io docker-compose-v2 docker-buildx auditd acl nftables chrony`（`docker-buildx` 是從原始碼建映像檔才需要）。
-- RHEL 10：`podman podman-compose audit audit-rules acl policycoreutils-python-utils nftables chrony`（`podman-compose` 在 EPEL）。
+- RHEL 10：`podman audit audit-rules acl policycoreutils-python-utils nftables chrony`，加上 Docker 套件庫的 `docker-compose-plugin`（見第 1 步）。
 
 ### 資料要放在會留下來的儲存上
 

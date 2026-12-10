@@ -5,6 +5,7 @@
 #   密碼放 .state/config/secrets/CUSTODY_MAIL_SMTP_PASSWORD）。mail.env 不會被 setup.sh 覆寫；刪掉就回到 Mailpit
 # HSM_LOCAL_SOFTHSM=1 時再疊上 compose.softhsm.yaml，後端接 SoftHSM2（先跑 deploy/local/softhsm.sh）
 # HSM_LOCAL_STATE 換狀態資料夾（預設 deploy/local/.state），同一台電腦起第二套用
+# Podman：HSM_CLI=podman、HSM_COMPOSE="podman compose"（docker-compose 當 provider，見 deploy/README.md「1. 需要什麼」）
 HERE="$(cd "$(dirname "$0")" && pwd)"
 STATE="${HSM_LOCAL_STATE:-$HERE/.state}"
 [[ "$STATE" == /* ]] || STATE="$PWD/$STATE"
@@ -22,5 +23,18 @@ if [[ "${HSM_LOCAL_SOFTHSM:-}" == 1 ]]; then
   [[ -f "$STATE/softhsm.env" ]] || { echo "先跑 deploy/local/softhsm.sh" >&2; exit 1; }
   envs+=(--env-file "$STATE/softhsm.env")
   files+=(-f local/compose.softhsm.yaml)
+fi
+# Podman（HSM_CLI=podman）：compose 透過 Podman 建不了映像檔，build 與 --build 改由 build.sh 用 podman build 建，其他照常
+if [[ "${HSM_CLI:-docker}" == podman ]]; then
+  args=(); rebuild=0
+  for a in "$@"; do if [[ "$a" == --build ]]; then rebuild=1; else args+=("$a"); fi; done
+  export HSM_ENV_FILE="$STATE/env"
+  # build 後面只取服務名稱，--no-cache 之類的選項 podman build 這邊不適用，略過
+  if [[ "${args[0]:-}" == build ]]; then
+    names=(); for a in "${args[@]:1}"; do [[ "$a" == -* ]] || names+=("$a"); done
+    exec ./build.sh "${names[@]}"
+  fi
+  [[ $rebuild == 0 ]] || ./build.sh || exit 1
+  set -- "${args[@]}"
 fi
 exec ${HSM_COMPOSE:-docker compose} "${envs[@]}" "${files[@]}" "$@"

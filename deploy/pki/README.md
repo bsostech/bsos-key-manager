@@ -88,7 +88,7 @@ sudo cp -p client-ca.pem client-ca.pem.bak; sudo cp -p client-ca.crl client-ca.c
 sudo install -m 644 ~/client-ca.crl client-ca.crl
 sudo install -m 644 ~/client-ca.pem client-ca.pem
 # 換伺服器憑證時：sudo install -m 644 ~/server-ip.crt server-ip.crt; sudo install -m 600 -o 101 -g 101 ~/server-ip.key ../tls-keys/server-ip.key
-cd /opt/hsm/deploy                                  # 放 compose 檔與 .env 的資料夾；Podman 先 set -a; . ./.env; set +a，指令換成 podman compose
+cd /opt/hsm/deploy                                  # 放 compose 檔與 .env 的資料夾；Podman 把下面的 docker compose 換成 podman compose
 sudo docker compose exec gateway nginx -t           # 設定與檔案都正確才 reload
 sudo docker compose exec gateway nginx -s reload
 openssl crl -in /opt/hsm/config/tls/client-ca.crl -noout -nextupdate

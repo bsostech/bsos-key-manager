@@ -101,8 +101,12 @@ if [[ -n "${HSM_API_DOMAIN:-}" ]]; then
   chown -R 101:101 /opt/hsm/config/letsencrypt /opt/hsm/data/acme
 fi
 
-# Podman 沒有常駐的 daemon，開機後要靠 podman-restart 把 restart 政策的容器拉起來
-if [[ "${HSM_CLI:-docker}" == podman ]]; then systemctl enable podman-restart.service >/dev/null; fi
+# Podman 沒有常駐的 daemon，開機後要靠 podman-restart 把 restart 政策的容器拉起來；
+# podman compose 背後的 Docker Compose 透過 Podman 的 API（podman.socket）操作容器
+if [[ "${HSM_CLI:-docker}" == podman ]]; then
+  systemctl enable podman-restart.service >/dev/null
+  systemctl enable --now podman.socket >/dev/null
+fi
 
 # SELinux（RHEL）：compose 的 secrets 是單一檔案的 bind mount，沒有標籤選項，先把資料夾標成容器可讀
 if command -v selinuxenabled >/dev/null && selinuxenabled; then
