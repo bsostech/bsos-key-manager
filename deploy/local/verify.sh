@@ -2,10 +2,17 @@
 # 本機整套跑起來後的閘道驗證：每一項比對預期的狀態碼與錯誤碼，全部通過才回 0。
 # 前提：setup.sh、compose 起好、seed-test-client.sh 建好測試客戶；revoked-test 已撤銷並 reload（見 deploy/README.md）。
 set -uo pipefail
-cd "$(dirname "$0")/.state"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+STATE="${HSM_LOCAL_STATE:-$HERE/.state}"
+[[ "$STATE" == /* ]] || STATE="$PWD/$STATE"
+export HSM_LOCAL_STATE="$STATE"
+cd "$STATE" || { echo "找不到 ${STATE}，先跑 deploy/local/setup.sh" >&2; exit 1; }
 K="$(cat clients/test-client.apikey)"
-API=https://127.0.0.1:10443 ADMIN=https://127.0.0.1:18443
-D=(--resolve sign-api.localhost:10443:127.0.0.1 --resolve sign-admin.localhost:10443:127.0.0.1)
+# 埠號照 setup.sh 寫進 env 的（第二套會換）
+P="$(sed -n 's/^HSM_API_PORT=//p' env)" AP="$(sed -n 's/^HSM_ADMIN_PORT=//p' env)"
+NET="$(sed -n 's/^HSM_NET_PREFIX=//p' env)"; NET="${NET:-172.30}"
+API=https://127.0.0.1:$P ADMIN=https://127.0.0.1:$AP
+D=(--resolve "sign-api.localhost:$P:127.0.0.1" --resolve "sign-admin.localhost:$P:127.0.0.1")
 CERT=(--cert clients/test-client.crt --key clients/test-client.key)
 fail=0
 # 限速的瞬間額度要 2 秒才補滿，連續跑兩次時先等一下，免得第一項就被 429
@@ -30,7 +37,7 @@ OTHER="$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(open("clie
 echo "== 客戶 API（用 IP 連）"
 check "有效憑證呼叫 ping"            200 '"customerCode":"IN-9001"' "${CERT[@]}" -H "X-API-Key: $K" $API/v1/ping
 # 映像檔建置時跳過測試，這裡確認版本號有代入（不是 @project.version@）
-check "ping 回的版本是 VERSION"       200 "\"version\":\"$(head -n 1 ../../../VERSION)\"" "${CERT[@]}" -H "X-API-Key: $K" $API/v1/ping
+check "ping 回的版本是 VERSION"       200 "\"version\":\"$(head -n 1 "$HERE/../../VERSION")\"" "${CERT[@]}" -H "X-API-Key: $K" $API/v1/ping
 # 接 SoftHSM 時，金鑰存放位置是 HSM 回報的廠商、型號與韌體（後端啟動後 5 秒做第一次 HSM 檢查才有）
 if [[ "${HSM_LOCAL_SOFTHSM:-}" == 1 ]]; then
   check "ping 回的金鑰存放位置是 SoftHSM" 200 '"keyStore":{"manufacturer":"SoftHSM project","model":"SoftHSM v2","firmware":"' "${CERT[@]}" -H "X-API-Key: $K" $API/v1/ping
@@ -51,18 +58,18 @@ check "客戶 API 文件"               200 '' $ADMIN/docs/institution-api.html
 check "後台 API（未登入）"           401 '' -H "X-Custody-Admin: 1" $ADMIN/admin/session
 check "打不到 /v1"                  404 '' "${CERT[@]}" -H "X-API-Key: $K" $ADMIN/v1/ping
 check "打不到 /actuator"            404 '' $ADMIN/actuator/health
-check "Host 不在白名單"              421 '' -H "Host: evil.example:18443" $ADMIN/
+check "Host 不在白名單"              421 '' -H "Host: evil.example:$AP" $ADMIN/
 check "不送 source map"             404 '' $ADMIN/assets/x.js.map
 
 echo "== 用網域連"
-check "sign-api 有效憑證"            200 '"customerCode":"IN-9001"' "${CERT[@]}" -H "X-API-Key: $K" https://sign-api.localhost:10443/v1/ping
-check "sign-api 沒帶憑證"            403 CLIENT_CERT_REQUIRED -H "X-API-Key: $K" https://sign-api.localhost:10443/v1/ping
-check "sign-admin 後台頁面"          200 '<div id="root">' https://sign-admin.localhost:10443/
-check "sign-admin 打不到 /v1"        404 '' "${CERT[@]}" -H "X-API-Key: $K" https://sign-admin.localhost:10443/v1/ping
-check "SNI 後台、Host 客戶 API"       421 '' -H "Host: sign-api.localhost" -H "X-API-Key: $K" https://sign-admin.localhost:10443/v1/ping
+check "sign-api 有效憑證"            200 '"customerCode":"IN-9001"' "${CERT[@]}" -H "X-API-Key: $K" https://sign-api.localhost:$P/v1/ping
+check "sign-api 沒帶憑證"            403 CLIENT_CERT_REQUIRED -H "X-API-Key: $K" https://sign-api.localhost:$P/v1/ping
+check "sign-admin 後台頁面"          200 '<div id="root">' https://sign-admin.localhost:$P/
+check "sign-admin 打不到 /v1"        404 '' "${CERT[@]}" -H "X-API-Key: $K" https://sign-admin.localhost:$P/v1/ping
+check "SNI 後台、Host 客戶 API"       421 '' -H "Host: sign-api.localhost" -H "X-API-Key: $K" https://sign-admin.localhost:$P/v1/ping
 # nginx 自己會擋：SNI 選到的入口與 Host 選到的入口憑證驗證設定不同時回 421
-check "SNI 後台、Host 是 IP"         421 '' -H "Host: 127.0.0.1" -H "X-API-Key: $K" https://sign-admin.localhost:10443/v1/ping
-check "SNI 客戶 API、Host 後台"       421 '' "${CERT[@]}" -H "Host: sign-admin.localhost" https://sign-api.localhost:10443/
+check "SNI 後台、Host 是 IP"         421 '' -H "Host: 127.0.0.1" -H "X-API-Key: $K" https://sign-admin.localhost:$P/v1/ping
+check "SNI 客戶 API、Host 後台"       421 '' "${CERT[@]}" -H "Host: sign-admin.localhost" https://sign-api.localhost:$P/
 
 echo "== 頁面安全標頭"
 hdr="$(curl -sI --cacert server-ca.pem $ADMIN/)"
@@ -78,17 +85,17 @@ if (( n429 > 0 )); then echo "ok    80 次同時呼叫有 $n429 次回 429"; els
 echo "== 後台來源 IP 名單（暫時換成全擋，結束後換回）"
 cp config/gateway/admin-allow.conf config/gateway/admin-allow.conf.verify
 echo 'deny all;' > config/gateway/admin-allow.conf
-../compose.sh exec -T gateway nginx -s reload >/dev/null 2>&1; sleep 2
+"$HERE/compose.sh" exec -T gateway nginx -s reload >/dev/null 2>&1; sleep 2
 check "名單外：IP 後台"              403 '' $ADMIN/
-check "名單外：網域後台"              403 '' https://sign-admin.localhost:10443/
-check "名單外：網域後台 API 文件"      403 '' https://sign-admin.localhost:10443/docs/institution-api.html
-check "名單外：客戶 API 不受影響"      200 '"customerCode":"IN-9001"' "${CERT[@]}" -H "X-API-Key: $K" https://sign-api.localhost:10443/v1/ping
+check "名單外：網域後台"              403 '' https://sign-admin.localhost:$P/
+check "名單外：網域後台 API 文件"      403 '' https://sign-admin.localhost:$P/docs/institution-api.html
+check "名單外：客戶 API 不受影響"      200 '"customerCode":"IN-9001"' "${CERT[@]}" -H "X-API-Key: $K" https://sign-api.localhost:$P/v1/ping
 mv config/gateway/admin-allow.conf.verify config/gateway/admin-allow.conf
-../compose.sh exec -T gateway nginx -s reload >/dev/null 2>&1; sleep 2
-check "換回名單後：網域後台"          200 '<div id="root">' https://sign-admin.localhost:10443/
+"$HERE/compose.sh" exec -T gateway nginx -s reload >/dev/null 2>&1; sleep 2
+check "換回名單後：網域後台"          200 '<div id="root">' https://sign-admin.localhost:$P/
 
 echo "== 被擋的原因寫進閘道日誌"
-gwlog="$(../compose.sh logs gateway 2>/dev/null)"
+gwlog="$("$HERE/compose.sh" logs gateway 2>/dev/null)"
 for want in '"cert_verify":"FAILED:certificate revoked","cert_subject":"CN=revoked-test"' \
             '"cert_verify":"FAILED:certificate has expired","cert_subject":"CN=expired-test"' \
             '"cert_verify":"NONE"'; do
@@ -97,7 +104,7 @@ done
 
 echo "== 後台登記的到期日不決定放不放行（暫時改成昨天，結束後換回）"
 psql_app() {
-  ../compose.sh exec -T -e PGPASSWORD="$(cat config/secrets/CUSTODY_APP_PASSWORD)" postgres psql -h 127.0.0.1 -U custody_app -d custody -qtA -v ON_ERROR_STOP=1 -c "$1" 2>/dev/null
+  "$HERE/compose.sh" exec -T -e PGPASSWORD="$(cat config/secrets/CUSTODY_APP_PASSWORD)" postgres psql -h 127.0.0.1 -U custody_app -d custody -qtA -v ON_ERROR_STOP=1 -c "$1" 2>/dev/null
 }
 registered="$(psql_app "select cert_expires_at from custody.institution where id = 'ins_testclient'")"
 if [[ -z "$registered" ]]; then
@@ -115,7 +122,7 @@ fi
 
 echo "== 私鑰只在 tls-keys/"
 # 看閘道容器裡實際掛進去的內容；進不了容器就算失敗，不能當成「沒有私鑰」
-if ! listing="$(../compose.sh exec -T gateway ls -A /etc/nginx/tls 2>&1)"; then
+if ! listing="$("$HERE/compose.sh" exec -T gateway ls -A /etc/nginx/tls 2>&1)"; then
   echo "FAIL  進不了閘道容器，沒辦法檢查 tls/：$listing"; fail=1
 elif keys="$(grep -E '[.]key([.]bak)?$' <<<"$listing")"; then
   echo "FAIL  閘道的 tls/ 裡有私鑰：$(tr '\n' ' ' <<<"$keys")"; fail=1
@@ -125,10 +132,10 @@ fi
 
 echo "== 資料庫稽核：擁有者停用觸發器再改一筆（交易最後撤銷，不動到資料）"
 mark="verify-$(date +%s)"
-../compose.sh exec -T -e PGPASSWORD="$(cat config/secrets/CUSTODY_OWNER_PASSWORD)" postgres psql -h 127.0.0.1 -U custody_owner -d custody -q \
+"$HERE/compose.sh" exec -T -e PGPASSWORD="$(cat config/secrets/CUSTODY_OWNER_PASSWORD)" postgres psql -h 127.0.0.1 -U custody_owner -d custody -q \
   -c "begin" -c "alter table custody.call_log disable trigger trg_call_log_append_only" \
   -c "update custody.call_log set summary = '$mark' where seq = -1" -c "rollback" >/dev/null 2>&1
-pglog="$(../compose.sh logs postgres 2>/dev/null | grep 'user=custody_owner')"
+pglog="$("$HERE/compose.sh" logs postgres 2>/dev/null | grep 'user=custody_owner')"
 if grep -q "disable trigger trg_call_log_append_only" <<<"$pglog" && grep -q "summary = '$mark'" <<<"$pglog"; then
   echo "ok    稽核紀錄有停用觸發器與修改兩句"
 else
@@ -136,7 +143,7 @@ else
 fi
 
 echo "== 資料庫稽核：分割維護（維護模式）的每一句記成 statement:，app=call-log-maintenance"
-if grep -qE 'user=custody_owner db=custody client=172\.30\.2\.50 app=call-log-maintenance LOG:  statement: select custody\.call_log_ensure_partitions\(4\)' <<<"$pglog"; then
+if grep -qE "user=custody_owner db=custody client=${NET//./\\.}\\.2\\.50 app=call-log-maintenance LOG:  statement: select custody\\.call_log_ensure_partitions\\(4\\)" <<<"$pglog"; then
   echo "ok    稽核紀錄有分割維護的語句"
 else
   echo "FAIL  稽核紀錄沒有分割維護的語句（call-log-maintenance 跑完第一輪了嗎？）"; fail=1

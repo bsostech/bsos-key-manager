@@ -5,15 +5,15 @@ services:
     image: docker.io/axllent/mailpit:v1.33.1
     restart: unless-stopped
     ports:
-      - 127.0.0.1:8025:8025
+      - 127.0.0.1:${HSM_MAILPIT_PORT:-8025}:8025
     networks:
       hsm:
-        ipv4_address: 172.30.0.40
+        ipv4_address: ${HSM_NET_PREFIX:-172.30}.0.40
 
   backend:
     environment:
       CUSTODY_MAIL_SMTP_ENABLED: "true"
-      CUSTODY_MAIL_SMTP_HOST: 172.30.0.40
+      CUSTODY_MAIL_SMTP_HOST: ${HSM_NET_PREFIX:-172.30}.0.40
       CUSTODY_MAIL_SMTP_PORT: "1025"
       CUSTODY_MAIL_SMTP_SECURITY: none
       CUSTODY_MAIL_SMTP_FROM: 簽名服務 <noreply@bank.example>

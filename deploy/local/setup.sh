@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # 本機用 Docker 跑整套：產生測試 CA、憑證與祕密，代替主機上的 /opt/hsm/config 與資料磁碟。
 # 全部放在 deploy/local/.state/（不進版控）；重跑會沿用已有的，刪掉 .state 就從頭來。
+# 同一台電腦起第二套：換狀態資料夾、網段、埠號與 compose 專案名稱（見 deploy/README.md「同一台電腦起第二套」）
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-STATE="$HERE/.state"
+STATE="${HSM_LOCAL_STATE:-$HERE/.state}"
+[[ "$STATE" == /* ]] || STATE="$PWD/$STATE"
 export HSM_PKI_DIR="$STATE/pki" HSM_PKI_NOPASS=1 HSM_PKI_YES=1 HSM_PKI_CA_NAME="hsm-signing local test"
 PKI="$HERE/../pki/pki.sh"
 CONF="$STATE/config"
@@ -58,21 +60,46 @@ printf 'proxy_set_header X-Gateway-Secret "%s";\n' "$(cat "$CONF/secrets/CUSTODY
 # 容器以非 root 執行，本機測試讓檔案可讀；主機上依 deploy/README.md 設擁有者與權限
 chmod 644 "$CONF/secrets"/* "$CONF/tls"/* "$CONF/tls-keys"/*
 
+# 網段、埠號、專案名稱與映像檔標籤：環境變數優先，其次沿用上次寫進 env 的，都沒有就用預設（重跑時不必再帶一次）
+prev() { [[ ! -f "$STATE/env" ]] || sed -n "s/^$1=//p" "$STATE/env"; }
+pick() { local v="${!1:-}"; [[ -n "$v" ]] || v="$(prev "$1")"; printf '%s' "${v:-$2}"; }
+API_PORT="$(pick HSM_API_PORT 10443)"
+ADMIN_PORT="$(pick HSM_ADMIN_PORT 18443)"
+NET="$(pick HSM_NET_PREFIX 172.30)"
+ACME_PORT="$(pick HSM_ACME_PORT '')"
+MAILPIT_PORT="$(pick HSM_MAILPIT_PORT '')"
+PROJECT="$(pick COMPOSE_PROJECT_NAME '')"
+VERSION="$(pick HSM_VERSION local)"
+[[ "$NET" =~ ^[0-9]{1,3}\.[0-9]{1,3}$ ]] || { echo "HSM_NET_PREFIX 填網段的前兩段，例如 172.31（現在是 ${NET}）" >&2; exit 1; }
+
 cat > "$STATE/env" <<EOF
 HSM_CONFIG=$CONF
 HSM_SECRETS_DIR=$CONF/secrets
 HSM_DATA=$STATE/data
 HSM_LOG_DRIVER=json-file
-HSM_API_PORT=10443
-HSM_ADMIN_PORT=18443
-HSM_ADMIN_HOST=127.0.0.1:18443
+HSM_API_PORT=$API_PORT
+HSM_ADMIN_PORT=$ADMIN_PORT
+HSM_ADMIN_HOST=127.0.0.1:$ADMIN_PORT
 HSM_API_DOMAIN=sign-api.localhost
 HSM_ADMIN_DOMAIN=sign-admin.localhost
-HSM_VERSION=local
+HSM_VERSION=$VERSION
 EOF
+# 跟預設不同的才寫，沒設時 env 跟以前一樣
+[[ -z "$PROJECT" ]] || echo "COMPOSE_PROJECT_NAME=$PROJECT" >> "$STATE/env"
+[[ -z "$ACME_PORT" ]] || echo "HSM_ACME_PORT=$ACME_PORT" >> "$STATE/env"
+[[ -z "$MAILPIT_PORT" ]] || echo "HSM_MAILPIT_PORT=$MAILPIT_PORT" >> "$STATE/env"
+if [[ "$NET" != 172.30 ]]; then
+  # 資料庫的允許來源跟著網段換：從 postgres/pg_hba.conf 產生，仍只准那三個容器的 IP
+  mkdir -p "$CONF/postgres"
+  sed "s/172\.30\./$NET./g" "$HERE/../postgres/pg_hba.conf" > "$CONF/postgres/pg_hba.conf"
+  chmod 644 "$CONF/postgres/pg_hba.conf"
+  printf 'HSM_NET_PREFIX=%s\nHSM_PG_HBA=%s\n' "$NET" "$CONF/postgres/pg_hba.conf" >> "$STATE/env"
+fi
 mkdir -p "$STATE/data/acme"
-# 後台來源 IP 名單：本機的連線經 Docker 轉進來，來源是私有網段
-printf '%s\n' 'allow 127.0.0.1;' 'allow 172.16.0.0/12;' 'allow 192.168.0.0/16;' 'deny all;' > "$CONF/gateway/admin-allow.conf"
+# 後台來源 IP 名單：本機的連線經 Docker 轉進來，來源是私有網段；網段換了就連那個網段一起放行
+allow=('allow 127.0.0.1;' 'allow 172.16.0.0/12;' 'allow 192.168.0.0/16;')
+[[ "$NET" == 172.30 ]] || allow+=("allow $NET.0.0/16;")
+printf '%s\n' "${allow[@]}" 'deny all;' > "$CONF/gateway/admin-allow.conf"
 # SELinux（RHEL、Fedora）：compose 的 secrets 是單一檔案的 bind mount，沒有標籤選項，先把資料夾標成容器可讀（同 host/install.sh）
 if command -v selinuxenabled >/dev/null && selinuxenabled; then chcon -R -t container_file_t "$CONF" "$STATE/data"; fi
 echo "完成：$STATE"
