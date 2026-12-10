@@ -6,9 +6,7 @@
 # API Key 明文寫在憑證旁邊的 .apikey 檔
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-STATE="${HSM_LOCAL_STATE:-$HERE/.state}"
-[[ "$STATE" == /* ]] || STATE="$PWD/$STATE"
-export HSM_LOCAL_STATE="$STATE"
+. "$HERE/lib.sh"
 CRT="${1:-$STATE/clients/test-client.crt}"
 fp="$(openssl x509 -in "$CRT" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d :)"
 exp="$(openssl x509 -in "$CRT" -noout -enddate | cut -d= -f2)"

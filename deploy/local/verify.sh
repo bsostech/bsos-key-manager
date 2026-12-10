@@ -3,16 +3,14 @@
 # 前提：setup.sh、compose 起好、seed-test-client.sh 建好測試客戶；revoked-test 已撤銷並 reload（見 deploy/README.md）。
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-STATE="${HSM_LOCAL_STATE:-$HERE/.state}"
-[[ "$STATE" == /* ]] || STATE="$PWD/$STATE"
-export HSM_LOCAL_STATE="$STATE"
+. "$HERE/lib.sh"
 cd "$STATE" || { echo "找不到 ${STATE}，先跑 deploy/local/setup.sh" >&2; exit 1; }
 K="$(cat clients/test-client.apikey)"
 # 埠號照 setup.sh 寫進 env 的（第二套會換）
-P="$(sed -n 's/^HSM_API_PORT=//p' env)" AP="$(sed -n 's/^HSM_ADMIN_PORT=//p' env)"
-NET="$(sed -n 's/^HSM_NET_PREFIX=//p' env)"; NET="${NET:-172.30}"
-API=https://127.0.0.1:$P ADMIN=https://127.0.0.1:$AP
-D=(--resolve "sign-api.localhost:$P:127.0.0.1" --resolve "sign-admin.localhost:$P:127.0.0.1")
+API_PORT="$(env_value env HSM_API_PORT)" ADMIN_PORT="$(env_value env HSM_ADMIN_PORT)"
+NET="$(env_value env HSM_NET_PREFIX)"; NET="${NET:-172.30}"
+API=https://127.0.0.1:$API_PORT ADMIN=https://127.0.0.1:$ADMIN_PORT
+D=(--resolve "sign-api.localhost:$API_PORT:127.0.0.1" --resolve "sign-admin.localhost:$API_PORT:127.0.0.1")
 CERT=(--cert clients/test-client.crt --key clients/test-client.key)
 fail=0
 # 限速的瞬間額度要 2 秒才補滿，連續跑兩次時先等一下，免得第一項就被 429
@@ -58,18 +56,18 @@ check "客戶 API 文件"               200 '' $ADMIN/docs/institution-api.html
 check "後台 API（未登入）"           401 '' -H "X-Custody-Admin: 1" $ADMIN/admin/session
 check "打不到 /v1"                  404 '' "${CERT[@]}" -H "X-API-Key: $K" $ADMIN/v1/ping
 check "打不到 /actuator"            404 '' $ADMIN/actuator/health
-check "Host 不在白名單"              421 '' -H "Host: evil.example:$AP" $ADMIN/
+check "Host 不在白名單"              421 '' -H "Host: evil.example:$ADMIN_PORT" $ADMIN/
 check "不送 source map"             404 '' $ADMIN/assets/x.js.map
 
 echo "== 用網域連"
-check "sign-api 有效憑證"            200 '"customerCode":"IN-9001"' "${CERT[@]}" -H "X-API-Key: $K" https://sign-api.localhost:$P/v1/ping
-check "sign-api 沒帶憑證"            403 CLIENT_CERT_REQUIRED -H "X-API-Key: $K" https://sign-api.localhost:$P/v1/ping
-check "sign-admin 後台頁面"          200 '<div id="root">' https://sign-admin.localhost:$P/
-check "sign-admin 打不到 /v1"        404 '' "${CERT[@]}" -H "X-API-Key: $K" https://sign-admin.localhost:$P/v1/ping
-check "SNI 後台、Host 客戶 API"       421 '' -H "Host: sign-api.localhost" -H "X-API-Key: $K" https://sign-admin.localhost:$P/v1/ping
+check "sign-api 有效憑證"            200 '"customerCode":"IN-9001"' "${CERT[@]}" -H "X-API-Key: $K" https://sign-api.localhost:$API_PORT/v1/ping
+check "sign-api 沒帶憑證"            403 CLIENT_CERT_REQUIRED -H "X-API-Key: $K" https://sign-api.localhost:$API_PORT/v1/ping
+check "sign-admin 後台頁面"          200 '<div id="root">' https://sign-admin.localhost:$API_PORT/
+check "sign-admin 打不到 /v1"        404 '' "${CERT[@]}" -H "X-API-Key: $K" https://sign-admin.localhost:$API_PORT/v1/ping
+check "SNI 後台、Host 客戶 API"       421 '' -H "Host: sign-api.localhost" -H "X-API-Key: $K" https://sign-admin.localhost:$API_PORT/v1/ping
 # nginx 自己會擋：SNI 選到的入口與 Host 選到的入口憑證驗證設定不同時回 421
-check "SNI 後台、Host 是 IP"         421 '' -H "Host: 127.0.0.1" -H "X-API-Key: $K" https://sign-admin.localhost:$P/v1/ping
-check "SNI 客戶 API、Host 後台"       421 '' "${CERT[@]}" -H "Host: sign-admin.localhost" https://sign-api.localhost:$P/
+check "SNI 後台、Host 是 IP"         421 '' -H "Host: 127.0.0.1" -H "X-API-Key: $K" https://sign-admin.localhost:$API_PORT/v1/ping
+check "SNI 客戶 API、Host 後台"       421 '' "${CERT[@]}" -H "Host: sign-admin.localhost" https://sign-api.localhost:$API_PORT/
 
 echo "== 頁面安全標頭"
 hdr="$(curl -sI --cacert server-ca.pem $ADMIN/)"
@@ -87,12 +85,12 @@ cp config/gateway/admin-allow.conf config/gateway/admin-allow.conf.verify
 echo 'deny all;' > config/gateway/admin-allow.conf
 "$HERE/compose.sh" exec -T gateway nginx -s reload >/dev/null 2>&1; sleep 2
 check "名單外：IP 後台"              403 '' $ADMIN/
-check "名單外：網域後台"              403 '' https://sign-admin.localhost:$P/
-check "名單外：網域後台 API 文件"      403 '' https://sign-admin.localhost:$P/docs/institution-api.html
-check "名單外：客戶 API 不受影響"      200 '"customerCode":"IN-9001"' "${CERT[@]}" -H "X-API-Key: $K" https://sign-api.localhost:$P/v1/ping
+check "名單外：網域後台"              403 '' https://sign-admin.localhost:$API_PORT/
+check "名單外：網域後台 API 文件"      403 '' https://sign-admin.localhost:$API_PORT/docs/institution-api.html
+check "名單外：客戶 API 不受影響"      200 '"customerCode":"IN-9001"' "${CERT[@]}" -H "X-API-Key: $K" https://sign-api.localhost:$API_PORT/v1/ping
 mv config/gateway/admin-allow.conf.verify config/gateway/admin-allow.conf
 "$HERE/compose.sh" exec -T gateway nginx -s reload >/dev/null 2>&1; sleep 2
-check "換回名單後：網域後台"          200 '<div id="root">' https://sign-admin.localhost:$P/
+check "換回名單後：網域後台"          200 '<div id="root">' https://sign-admin.localhost:$API_PORT/
 
 echo "== 被擋的原因寫進閘道日誌"
 gwlog="$("$HERE/compose.sh" logs gateway 2>/dev/null)"

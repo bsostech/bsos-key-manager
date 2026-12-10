@@ -5,15 +5,13 @@
 # 改了後端的程式，再跑一次這支就會重建。
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-STATE="${HSM_LOCAL_STATE:-$HERE/.state}"
-[[ "$STATE" == /* ]] || STATE="$PWD/$STATE"
-export HSM_LOCAL_STATE="$STATE"
+. "$HERE/lib.sh"
 SECRETS="$STATE/config/secrets"
 TOKENS="$STATE/data/softhsm"
 LABEL=local
 [[ -f "$STATE/env" ]] || { echo "先跑 deploy/local/setup.sh" >&2; exit 1; }
 # 映像檔標籤：環境變數優先（跟 docker compose 一樣），沒有就用 .state/env 的
-VERSION="${HSM_VERSION:-$(sed -n 's/^HSM_VERSION=//p' "$STATE/env")}"
+VERSION="${HSM_VERSION:-$(env_value "$STATE/env" HSM_VERSION)}"
 PREFIX="${HSM_IMAGE_PREFIX:-localhost/hsm-signing}"
 # 普通的後端映像檔照 compose.build.yaml 從原始碼建（不帶開關，所以不會疊上 compose.softhsm.yaml）
 HSM_LOCAL_SOFTHSM= HSM_VERSION="$VERSION" "$HERE/compose.sh" build backend
