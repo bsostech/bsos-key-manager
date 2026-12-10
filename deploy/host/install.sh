@@ -106,8 +106,11 @@ if [[ "${HSM_CLI:-docker}" == podman ]]; then systemctl enable podman-restart.se
 
 # SELinux（RHEL）：compose 的 secrets 是單一檔案的 bind mount，沒有標籤選項，先把資料夾標成容器可讀
 if command -v selinuxenabled >/dev/null && selinuxenabled; then
+  # 新增，已有就改
+  label_dir() { semanage fcontext -a -t container_file_t "$1" 2>/dev/null || semanage fcontext -m -t container_file_t "$1"; }
   for d in /opt/hsm/config /opt/hsm/data /run/hsm; do
-    semanage fcontext -a -t container_file_t "$d(/.*)?" 2>/dev/null || semanage fcontext -m -t container_file_t "$d(/.*)?"
+    # /run 在有些版本（例如 RHEL 9）的規則裡等同 /var/run，只收 /var/run 開頭的寫法；第二次也失敗就照 semanage 的錯誤結束
+    if [[ "$d" == /run/* ]]; then label_dir "$d(/.*)?" 2>/dev/null || label_dir "/var$d(/.*)?"; else label_dir "$d(/.*)?"; fi
     [[ -d "$d" ]] || mkdir -p "$d"
     restorecon -R "$d"
   done

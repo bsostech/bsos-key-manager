@@ -63,6 +63,8 @@ cmd_init() {
     "CA 名稱是「$CA_NAME client-ca」「$CA_NAME server-ca」，寫進 CA 憑證、建立後不能改（HSM_PKI_CA_NAME 可改）" \
     "每個 CA 會要你設一組私鑰密碼（輸入兩次），再用它簽出第一份撤銷清單（輸入一次）" \
     "之後：兩組密碼存進密碼管理工具，接著 issue-server-ip"
+  # easy-rsa 3.2.1（RHEL 9 的 EPEL）建 PKI 資料夾時不會連上層一起建
+  [[ -d "$ROOT" ]] || install -d -m 700 "$ROOT"
   for ca in client-ca server-ca; do
     [[ -f "$ROOT/$ca/ca.crt" ]] && { echo "$ca 已存在，略過"; continue; }
     ers "$ca" init-pki
@@ -129,7 +131,8 @@ cmd_revoke() {
   confirm "撤銷客戶端憑證 ${name}：$(cert_line "$crt")" \
     "重產撤銷清單（會要 client-ca 的私鑰密碼），${after}" \
     "撤銷之後這張憑證就連不進來，不能復原；客戶要重新交 CSR 發新的，後台也要更換憑證指紋"
-  ers client-ca revoke-issued "$name" keyCompromise
+  # revoke 而不是 revoke-issued：easy-rsa 3.2.1（RHEL 9 的 EPEL）只有 revoke，新版兩個都有、作用相同
+  ers client-ca revoke "$name" keyCompromise
   ers client-ca gen-crl
   audit "revoke $name"
   if [[ -n "$host" ]]; then cmd_push "$host"; return; fi

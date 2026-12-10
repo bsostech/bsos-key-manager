@@ -65,7 +65,7 @@ E="easyrsa --pki=$HOME/hsm-pki/client-ca --vars=deploy/pki/client-ca/vars"
 | 發客戶端憑證 | `$E import-req x.csr client-a`、`$E sign-req client client-a` |
 | 要登記的指紋 | `openssl x509 -in ~/hsm-pki/client-ca/issued/client-a.crt -noout -fingerprint -sha256`，去掉冒號 |
 | 發伺服器憑證 | （server-ca）`$E --nopass --req-cn=<IP> --san=IP:<IP> build-server-full server-ip`；重發前把舊的 `issued/server-ip.crt` 改名搬到 `expired/`，並刪掉 `reqs/server-ip.req`、`private/server-ip.key` 與 `inline/`、`inline/private/` 底下的 `server-ip.inline`（`$E expire` 只能存一份，第二次重發會撞名） |
-| 撤銷 | `$E revoke-issued client-a keyCompromise`、`$E gen-crl` |
+| 撤銷 | `$E revoke client-a keyCompromise`、`$E gen-crl` |
 | 重簽撤銷清單 | `$E gen-crl` |
 | 查撤銷清單到期 | `openssl crl -in ~/hsm-pki/client-ca/crl.pem -noout -nextupdate` |
 

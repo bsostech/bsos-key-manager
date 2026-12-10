@@ -25,7 +25,7 @@ secret SOFTHSM_SO_PIN "$(openssl rand -hex 16)"
 mkdir -p "$TOKENS"
 chmod 777 "$TOKENS"
 
-util() { docker run --rm --user 10001:10001 -v "$TOKENS:/opt/softhsm/tokens" --entrypoint softhsm2-util "$IMAGE" "$@"; }
+util() { docker run --rm --user 10001:10001 -v "$TOKENS:/opt/softhsm/tokens:z" --entrypoint softhsm2-util "$IMAGE" "$@"; }
 slot() { util --show-slots | awk -v l="$LABEL" '/^Slot [0-9]+/ { s = $2 } $1 == "Label:" && $2 == l { print s; exit }'; }
 s="$(slot)"
 if [[ -z "$s" ]]; then
