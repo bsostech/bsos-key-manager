@@ -12,7 +12,7 @@ import { logs, useStore } from '@/api'
 import type { AdminAction, AdminLog, AdminSession } from '@/mock/types'
 
 const ACTION_GROUPS: { label: string; actions: AdminAction[] }[] = [
-  { label: '登入與帳號', actions: ['登入', '登入失敗', '登出', '變更密碼', '綁定驗證器', '重新綁定驗證器', '產生救援信封', '重新產生救援信封', '以備援碼登入', '以密碼重設碼重設密碼', '建立管理員帳號'] },
+  { label: '登入與帳號', actions: ['登入', '登入失敗', '登出', '變更密碼', '綁定驗證器', '重新綁定驗證器', '產生救援信封', '重新產生救援信封', '以備援碼登入', '以密碼重設碼重設密碼', '建立管理員帳號', '停用管理員帳號'] },
   { label: '客戶管理', actions: ['新增客戶', '編輯客戶資料', '停用客戶', '恢復客戶', '新增簽名地址', '變更簽名地址', '更新 IP 白名單'] },
   { label: '憑證與 API Key', actions: ['登記客戶端憑證', '更換客戶端憑證', '產生啟用碼', '撤銷 API Key'] },
   { label: '簽核鎖', actions: ['新增簽核鎖位址', '移除簽核鎖位址', '開啟簽核鎖', '關閉簽核鎖', '調整簽核鎖門檻'] },

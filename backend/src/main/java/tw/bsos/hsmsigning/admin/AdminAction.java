@@ -17,6 +17,8 @@ public enum AdminAction {
     BACKUP_CODE_LOGIN("以備援碼登入"),
     PASSWORD_RESET("以密碼重設碼重設密碼"),
     ADMIN_SEED("建立管理員帳號"),
+    /** 部署設定關掉備援管理員時，作廢它的登入要件（AdminBootstrap）。 */
+    ADMIN_DISABLE("停用管理員帳號"),
     CUSTOMER_CREATE("新增客戶"),
     CUSTOMER_UPDATE("編輯客戶資料"),
     CUSTOMER_SUSPEND("停用客戶"),

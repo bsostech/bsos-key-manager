@@ -308,6 +308,58 @@ abstract class AbstractAdminAuthTest extends AdminTestBase {
         assertThat(seeded).as("建立一次、重新發放一次").isEqualTo(2);
     }
 
+    @Test
+    void backupAdminIsSeparateAndRevokedWhenTurnedOff() throws Exception {
+        bootstrap.revokeBackupAdmin();   // 沒開：帳號不存在就什麼都不做
+        assertThat(bootstrap.ensureBackupAdmin("")).as("開了但沒有初始密碼也不建立").isFalse();
+        assertThat(app().queryForObject("select count(*) from custody.admin_account where username = 'backup'", Integer.class)).isZero();
+
+        seedBound();   // admin 已綁定（this.secret 是 admin 的驗證器密鑰）
+        assertThat(bootstrap.ensureBackupAdmin("Backup-Initial-2026")).isTrue();
+        assertThat(bootstrap.ensureBackupAdmin("Backup-Initial-2026")).as("還在有效期內不動").isFalse();
+
+        // 備援管理員自己綁定驗證器，拿到自己的救援信封
+        MvcResult step1 = backupLogin("Backup-Initial-2026");
+        assertThat(status(step1)).as(step1.getResponse().getContentAsString()).isEqualTo(200);
+        String backupSecret = body(step1).get("secret").asString();
+        MvcResult step2 = mvc.perform(json("/admin/login/verify", "{\"code\":\"" + code(backupSecret) + "\",\"newPassword\":\"" + NEW_PASSWORD + "\"}", cookieOf(step1))).andReturn();
+        assertThat(status(step2)).as(step2.getResponse().getContentAsString()).isEqualTo(200);
+        assertThat(body(step2).get("rescueKit")).isNotNull();
+        Cookie backupCookie = cookieOf(step2);
+        assertThat(app().queryForObject("select count(*) from custody.admin_rescue_code where username = 'backup'", Integer.class)).isEqualTo(9);
+
+        // 兩個帳號同時登入；備援管理員被鎖住不影響 admin
+        Cookie adminCookie = loginFully(PASSWORD);
+        for (int i = 0; i < 5; i++) backupLogin("Wrong-Password-2026");
+        assertThat(status(backupLogin(NEW_PASSWORD))).isEqualTo(423);
+        assertThat(sessionStatus(backupCookie)).as("鎖定即強制登出").isEqualTo(401);
+        assertThat(sessionStatus(adminCookie)).isEqualTo(200);
+        assertThat(app().queryForObject("select locked_until from custody.admin_account where username = 'admin'", java.sql.Timestamp.class)).isNull();
+
+        // 關掉：備援管理員的登入要件全部作廢（鎖定也清掉，帳號仍然登不進去），admin 不受影響；再關一次不重複記錄
+        bootstrap.revokeBackupAdmin();
+        bootstrap.revokeBackupAdmin();
+        assertThat(logRows("ADMIN_DISABLE", "ok")).isEqualTo(1);
+        assertThat(status(backupLogin(NEW_PASSWORD))).isEqualTo(401);
+        assertThat(app().queryForObject("select count(*) from custody.admin_rescue_code where username = 'backup'", Integer.class)).isZero();
+        assertThat(app().queryForObject("select count(*) from custody.admin_session where username = 'backup'", Integer.class)).isZero();
+        assertThat(sessionStatus(adminCookie)).isEqualTo(200);
+
+        // 重新開啟：部署設定還留著作廢前那組初始密碼時不發（前一個綁定的人也知道它）
+        assertThat(bootstrap.ensureBackupAdmin("Backup-Initial-2026")).as("同一組初始密碼不重發").isFalse();
+        assertThat(status(backupLogin("Backup-Initial-2026"))).isEqualTo(401);
+
+        // 換一組新的：跟新帳號一樣重新發初始密碼，要重新綁定
+        assertThat(bootstrap.ensureBackupAdmin("Backup-Again-2026")).isTrue();
+        MvcResult again = backupLogin("Backup-Again-2026");
+        assertThat(status(again)).isEqualTo(200);
+        assertThat(body(again).get("next").asString()).isEqualTo("enroll");
+    }
+
+    MvcResult backupLogin(String password) throws Exception {
+        return mvc.perform(json("/admin/login", "{\"username\":\"backup\",\"password\":\"" + password + "\"}", null)).andReturn();
+    }
+
     /** 首次登入並綁定驗證器，回登入後的 cookie 與信封明文；this.secret 是新綁定的驗證器密鑰。 */
     record Enrolled(Cookie cookie, JsonNode kit) {}
 
