@@ -73,5 +73,7 @@ EOF
 mkdir -p "$STATE/data/acme"
 # 後台來源 IP 名單：本機的連線經 Docker 轉進來，來源是私有網段
 printf '%s\n' 'allow 127.0.0.1;' 'allow 172.16.0.0/12;' 'allow 192.168.0.0/16;' 'deny all;' > "$CONF/gateway/admin-allow.conf"
+# SELinux（RHEL、Fedora）：compose 的 secrets 是單一檔案的 bind mount，沒有標籤選項，先把資料夾標成容器可讀（同 host/install.sh）
+if command -v selinuxenabled >/dev/null && selinuxenabled; then chcon -R -t container_file_t "$CONF" "$STATE/data"; fi
 echo "完成：$STATE"
 echo "管理員初始密碼在 $CONF/secrets/CUSTODY_ADMIN_INITIAL_PASSWORD"

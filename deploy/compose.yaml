@@ -46,8 +46,9 @@ services:
     tmpfs:
       - /tmp
       # 不蓋在映像檔原有的 /etc/nginx/conf.d 上：Podman 的 crun 把 tmpfs 蓋在映像檔裡已有的資料夾時，沿用那個資料夾的權限（root 0775），
-      # mode 不生效，閘道（uid 101）寫不進去。映像檔裡沒有的路徑，Docker 與 Podman 建出來都是 1777
-      - /etc/nginx/rendered
+      # mode 不生效，閘道（uid 101）寫不進去。映像檔裡沒有的路徑才吃得到 mode；要寫明 1777：Podman 不寫時新建的容器是 1777，
+      # 容器重啟（當掉自動重啟、重開機）後卻變成 1755，閘道寫不進去就沒有聽任何埠
+      - /etc/nginx/rendered:mode=1777
     secrets:
       - gateway_secret.conf
     # 客戶 API 與後台的埠都在聽：設定代入失敗時 nginx 照樣起得來，只是沒有站台，容器看起來仍是 running
