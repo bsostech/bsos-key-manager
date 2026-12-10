@@ -4,8 +4,7 @@
 # 同一台電腦起第二套：換狀態資料夾、網段、埠號與 compose 專案名稱（見 deploy/README.md「同一台電腦起第二套」）
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-STATE="${HSM_LOCAL_STATE:-$HERE/.state}"
-[[ "$STATE" == /* ]] || STATE="$PWD/$STATE"
+. "$HERE/lib.sh"
 export HSM_PKI_DIR="$STATE/pki" HSM_PKI_NOPASS=1 HSM_PKI_YES=1 HSM_PKI_CA_NAME="hsm-signing local test"
 PKI="$HERE/../pki/pki.sh"
 CONF="$STATE/config"
@@ -61,15 +60,14 @@ printf 'proxy_set_header X-Gateway-Secret "%s";\n' "$(cat "$CONF/secrets/CUSTODY
 chmod 644 "$CONF/secrets"/* "$CONF/tls"/* "$CONF/tls-keys"/*
 
 # 網段、埠號、專案名稱與映像檔標籤：環境變數優先，其次沿用上次寫進 env 的，都沒有就用預設（重跑時不必再帶一次）
-prev() { [[ ! -f "$STATE/env" ]] || sed -n "s/^$1=//p" "$STATE/env"; }
-pick() { local v="${!1:-}"; [[ -n "$v" ]] || v="$(prev "$1")"; printf '%s' "${v:-$2}"; }
-API_PORT="$(pick HSM_API_PORT 10443)"
-ADMIN_PORT="$(pick HSM_ADMIN_PORT 18443)"
-NET="$(pick HSM_NET_PREFIX 172.30)"
-ACME_PORT="$(pick HSM_ACME_PORT '')"
-MAILPIT_PORT="$(pick HSM_MAILPIT_PORT '')"
-PROJECT="$(pick COMPOSE_PROJECT_NAME '')"
-VERSION="$(pick HSM_VERSION local)"
+setting() { local v="${!1:-}"; [[ -n "$v" ]] || v="$(env_value "$STATE/env" "$1")"; printf '%s' "${v:-$2}"; }
+API_PORT="$(setting HSM_API_PORT 10443)"
+ADMIN_PORT="$(setting HSM_ADMIN_PORT 18443)"
+NET="$(setting HSM_NET_PREFIX 172.30)"
+ACME_PORT="$(setting HSM_ACME_PORT '')"
+MAILPIT_PORT="$(setting HSM_MAILPIT_PORT '')"
+PROJECT="$(setting COMPOSE_PROJECT_NAME '')"
+VERSION="$(setting HSM_VERSION local)"
 [[ "$NET" =~ ^[0-9]{1,3}\.[0-9]{1,3}$ ]] || { echo "HSM_NET_PREFIX 填網段的前兩段，例如 172.31（現在是 ${NET}）" >&2; exit 1; }
 
 cat > "$STATE/env" <<EOF

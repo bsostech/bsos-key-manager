@@ -7,9 +7,7 @@
 # HSM_LOCAL_STATE 換狀態資料夾（預設 deploy/local/.state），同一台電腦起第二套用
 # Podman：HSM_CLI=podman、HSM_COMPOSE="podman compose"（docker-compose 當 provider，見 deploy/README.md「1. 需要什麼」）
 HERE="$(cd "$(dirname "$0")" && pwd)"
-STATE="${HSM_LOCAL_STATE:-$HERE/.state}"
-[[ "$STATE" == /* ]] || STATE="$PWD/$STATE"
-export HSM_LOCAL_STATE="$STATE"
+. "$HERE/lib.sh"
 cd "$HERE/.." || exit 1
 envs=(--env-file "$STATE/env")
 files=(-f compose.yaml -f compose.domain.yaml -f compose.build.yaml)
