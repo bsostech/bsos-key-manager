@@ -18,7 +18,7 @@ PREFIX="${HSM_IMAGE_PREFIX:-localhost/hsm-signing}"
 # 普通的後端映像檔照 compose.build.yaml 從原始碼建（不帶開關，所以不會疊上 compose.softhsm.yaml）
 HSM_LOCAL_SOFTHSM= HSM_VERSION="$VERSION" "$HERE/compose.sh" build backend
 IMAGE="$PREFIX/backend-softhsm:$VERSION"
-docker build -q --build-arg HSM_IMAGE_PREFIX="$PREFIX" --build-arg HSM_VERSION="$VERSION" -t "$IMAGE" "$HERE/softhsm" >/dev/null
+"${HSM_CLI:-docker}" build -q --build-arg HSM_IMAGE_PREFIX="$PREFIX" --build-arg HSM_VERSION="$VERSION" -t "$IMAGE" "$HERE/softhsm" >/dev/null
 
 secret() { [[ -f "$SECRETS/$1" ]] || { printf '%s' "$2" > "$SECRETS/$1"; chmod 644 "$SECRETS/$1"; }; }
 secret CUSTODY_HSM_PIN "$(openssl rand -hex 16)"
@@ -27,7 +27,7 @@ secret SOFTHSM_SO_PIN "$(openssl rand -hex 16)"
 mkdir -p "$TOKENS"
 chmod 777 "$TOKENS"
 
-util() { docker run --rm --user 10001:10001 -v "$TOKENS:/opt/softhsm/tokens:z" --entrypoint softhsm2-util "$IMAGE" "$@"; }
+util() { "${HSM_CLI:-docker}" run --rm --user 10001:10001 -v "$TOKENS:/opt/softhsm/tokens:z" --entrypoint softhsm2-util "$IMAGE" "$@"; }
 slot() { util --show-slots | awk -v l="$LABEL" '/^Slot [0-9]+/ { s = $2 } $1 == "Label:" && $2 == l { print s; exit }'; }
 s="$(slot)"
 if [[ -z "$s" ]]; then
