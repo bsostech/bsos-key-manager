@@ -297,6 +297,26 @@ getent group hsmusers | cut -d: -f3                            # 安裝時建的
 docker compose up -d --force-recreate --no-deps backend
 ```
 
+#### 備援管理員（選用）
+
+預設只有 `admin` 一個管理員。開啟備援管理員會多一個帳號 `backup`（顯示名稱「備援管理員」），權限跟 `admin` 相同，各自有密碼、驗證器、救援信封與鎖定：`admin` 被鎖住或不在時，還有人能做緊急操作（例如停用客戶）。操作紀錄記的是實際登入的帳號。沒有管理員管理頁，開啟與停用都靠部署設定。
+
+① 放初始密碼（規則跟 `admin` 的相同），② `.env` 的 `COMPOSE_FILE` 加上 `compose.backup-admin.yaml`，③ 重建後端：
+
+```bash
+D=/opt/hsm/config/secrets        # 祕密放別處時換成 HSM_SECRETS_DIR 的值
+umask 077; openssl rand -hex 12 | tr -d '\n' > "$D/CUSTODY_BACKUP_ADMIN_INITIAL_PASSWORD"
+chown root:root "$D/CUSTODY_BACKUP_ADMIN_INITIAL_PASSWORD"; chmod 0440 "$D/CUSTODY_BACKUP_ADMIN_INITIAL_PASSWORD"; setfacl -m g:10001:r "$D/CUSTODY_BACKUP_ADMIN_INITIAL_PASSWORD"
+docker compose up -d --force-recreate --no-deps backend
+```
+
+接著照上面的 1 到 3，由實際擔任備援管理員的人用帳號 `backup` 登入、綁定自己的驗證器、拿自己的救援信封。救援信封跟 `admin` 的一樣交給兩位非管理員分開保管（保管人可以跟 `admin` 的相同）。綁定完成後同樣把初始密碼的內容清空再重建後端。
+
+**停用**：`COMPOSE_FILE` 拿掉 `compose.backup-admin.yaml`，重建後端。啟動時 `backup` 的密碼、驗證器與救援信封全部作廢，登入中的狀態也登出，操作紀錄多一筆「停用管理員帳號」；帳號本身留著，過去的操作紀錄對得上。要再開啟就從 ① 重來，**初始密碼要換一組新的**：還是作廢前那一組的話，後端不會發放，日誌會寫明要換（前一個綁定的人知道舊的那組，發了他就能搶先綁定）。
+
+- 作廢不能復原：維護時用 `docker compose -f compose.yaml …` 之類的指令明寫要疊的檔案而漏了 `compose.backup-admin.yaml`，後端重建一次 `backup` 就作廢了，要從 ① 重來。平常用 `.env` 的 `COMPOSE_FILE` 就不會漏。
+- 跑多個後端時，每一個的 `COMPOSE_FILE` 要一致：有的開、有的關，關的那個每次啟動都會作廢 `backup`。
+
 ### 9. 寄出通知信（選用）
 
 預設信只產生、存進資料庫，不寄出（見 `docs/design.md`「通知信怎麼送出去」）。開啟內建寄送後，後端用 SMTP 把之後產生的每一封信，分別寄給每個收件人。開啟之前產生的信不會補寄。已經自己接了程式讀表寄信的，兩種做法只能選一種，不然收件人會收到兩封。
@@ -574,6 +594,7 @@ done
 | `CUSTODY_READONLY_PASSWORD` | postgres | 999 | 唯讀帳號（人工查詢、稽核與報表），只在資料庫初始化時建帳號用 |
 | `CUSTODY_ADMIN_TOTP_KEY` | backend | 10001 | 驗證器密鑰的加密鑰匙（Base64 的 32 bytes），**不能換**：換了已綁定的驗證器就解不開 |
 | `CUSTODY_ADMIN_INITIAL_PASSWORD` | backend | 10001 | 管理員初始密碼，綁定驗證器後把內容清空 |
+| `CUSTODY_BACKUP_ADMIN_INITIAL_PASSWORD` | backend | 10001 | 開啟備援管理員時：`backup` 的初始密碼，綁定驗證器後把內容清空（疊 `compose.backup-admin.yaml` 才用到） |
 | `CUSTODY_GATEWAY_SHARED_SECRET` | backend | 10001 | 閘道共用祕密 |
 | `CUSTODY_MAIL_SMTP_PASSWORD` | backend | 10001 | 開啟寄出通知信時：SMTP 密碼，不需要認證就放空檔（疊 `compose.mail.yaml` 才用到） |
 | `CUSTODY_HSM_PIN` | backend | 10001 | 接 HSM 時：分割區的 PIN。分割區預設錯 10 次鎖住，後端錯一次就不再登入 |

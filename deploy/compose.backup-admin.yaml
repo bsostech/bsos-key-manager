@@ -1,0 +1,14 @@
+# 開啟備援管理員才疊：多一個帳號 backup（備援管理員），權限跟 admin 相同，各自有密碼、驗證器、救援信封與鎖定，
+# 唯一的管理員被鎖住或不在時還有人能做緊急操作。初始密碼放祕密檔 CUSTODY_BACKUP_ADMIN_INITIAL_PASSWORD，規則跟 admin 的相同。
+# 拿掉這個檔再重建後端，備援管理員的密碼、驗證器與救援信封就作廢、登不進去；再疊回來要重新發初始密碼、重新綁定。
+# 見 deploy/README.md「備援管理員」
+services:
+  backend:
+    environment:
+      CUSTODY_BACKUP_ADMIN_ENABLED: "true"
+    secrets:
+      - CUSTODY_BACKUP_ADMIN_INITIAL_PASSWORD
+
+secrets:
+  CUSTODY_BACKUP_ADMIN_INITIAL_PASSWORD:
+    file: ${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}/CUSTODY_BACKUP_ADMIN_INITIAL_PASSWORD
