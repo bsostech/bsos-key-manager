@@ -16,6 +16,7 @@ Nothing has been released yet. The first release will be 0.0.1.
 - Self-service suspend: a customer can suspend its whole account with one API call.
 - Sign lock: a signing address can require signatures from the customer's approvers before a request goes to the HSM.
 - Admin console: sign-in with a password and an authenticator app (TOTP), password confirmation for high-risk actions, and recovery envelopes.
+- Optional backup administrator: add `deploy/compose.backup-admin.yaml` to get a second account, `backup`, with the same rights as `admin` and its own password, authenticator, recovery envelopes and lockout. Removing the file revokes its credentials at the next start.
 - Logs: customer API calls and an append-only log of administrator actions, with filters and CSV export.
 - Notification emails: 11 kinds with editable subject and body, generated and stored in the database for your own mail system to send.
 - Databases: PostgreSQL and SQL Server.

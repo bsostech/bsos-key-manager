@@ -14,7 +14,7 @@ const opt = (v: unknown): string | undefined => (typeof v === 'string' && v ? v 
 const ACTION_CODES: Record<AdminAction, string> = {
   '登入': 'LOGIN', '登入失敗': 'LOGIN_FAILED', '登出': 'LOGOUT', '變更密碼': 'PASSWORD_CHANGE', '綁定驗證器': 'MFA_ENROLL',
   '重新綁定驗證器': 'MFA_RESET', '產生救援信封': 'RESCUE_ISSUE', '重新產生救援信封': 'RESCUE_REGENERATE', '以備援碼登入': 'BACKUP_CODE_LOGIN', '以密碼重設碼重設密碼': 'PASSWORD_RESET',
-  '建立管理員帳號': 'ADMIN_SEED', '新增客戶': 'CUSTOMER_CREATE', '編輯客戶資料': 'CUSTOMER_UPDATE', '停用客戶': 'CUSTOMER_SUSPEND', '恢復客戶': 'CUSTOMER_RESUME',
+  '建立管理員帳號': 'ADMIN_SEED', '停用管理員帳號': 'ADMIN_DISABLE', '新增客戶': 'CUSTOMER_CREATE', '編輯客戶資料': 'CUSTOMER_UPDATE', '停用客戶': 'CUSTOMER_SUSPEND', '恢復客戶': 'CUSTOMER_RESUME',
   '登記客戶端憑證': 'CLIENT_CERT_REGISTER', '更換客戶端憑證': 'CLIENT_CERT_REPLACE', '新增簽名地址': 'ADDRESS_ADD', '變更簽名地址': 'ADDRESS_CHANGE',
   '產生啟用碼': 'ACTIVATION_CODE_ISSUE', '撤銷 API Key': 'API_KEY_REVOKE', '更新 IP 白名單': 'IP_ALLOWLIST_UPDATE', '更新郵件通知': 'MAIL_NOTIFICATION_UPDATE', '寄測試信': 'MAIL_TEST_SEND',
   '新增簽核鎖位址': 'SIGN_LOCK_KEY_ADD', '移除簽核鎖位址': 'SIGN_LOCK_KEY_REMOVE', '開啟簽核鎖': 'SIGN_LOCK_ENABLE', '關閉簽核鎖': 'SIGN_LOCK_DISABLE', '調整簽核鎖門檻': 'SIGN_LOCK_THRESHOLD',

@@ -42,15 +42,43 @@ public class AdminStore {
         return jdbc.sql(ACCOUNT + " where username = :u").param("u", username).query(AdminStore::account).optional().orElse(null);
     }
 
+    /** 新帳號：密碼是一次性的初始密碼，同一個雜湊也記成「最近一次發放的初始密碼」。 */
     void insertAccount(String username, String displayName, String passwordHash, Instant initialExpiresAt) {
-        jdbc.sql("insert into custody.admin_account (username, display_name, password_hash, initial_password_expires_at) values (:u, :n, :h, :e)")
+        jdbc.sql("""
+            insert into custody.admin_account (username, display_name, password_hash, initial_password_expires_at, initial_password_seed_hash)
+            values (:u, :n, :h, :e, :h)""")
             .param("u", username).param("n", displayName).param("h", passwordHash).param("e", utc(initialExpiresAt)).update();
     }
 
-    /** 還沒綁定驗證器的帳號重新發一組初始密碼；已綁定的不動。回傳是否真的改了。 */
+    /** 最近一次發放的初始密碼的雜湊（綁定、作廢後都留著）；沒有就回 null。 */
+    String lastInitialPasswordHash(String username) {
+        return jdbc.sql("select initial_password_seed_hash from custody.admin_account where username = :u").param("u", username)
+            .query(String.class).optional().orElse(null);
+    }
+
+    /**
+     * 作廢一個帳號的登入要件：密碼換成沒人知道的值、清掉驗證器與初始密碼、刪掉救援信封與登入狀態。帳號那一列留著（操作紀錄要對得上），
+     * 之後要再用就跟還沒綁定的帳號一樣重新發初始密碼，但要換一組（initial_password_seed_hash 留著比對）。
+     * 已經作廢過（沒有驗證器、沒有初始密碼）就不動，回 false。要在交易內呼叫。
+     */
+    boolean revokeCredentials(String username, String unusablePasswordHash, Instant now) {
+        boolean changed = jdbc.sql("""
+            update custody.admin_account set password_hash = :h, initial_password_expires_at = null, totp_secret_enc = null, totp_key_version = null,
+              totp_last_step = null, failure_count = 0, failure_window_start = null, locked_until = null, updated_at = :now
+            where username = :u and (totp_secret_enc is not null or initial_password_expires_at is not null)""")
+            .param("h", unusablePasswordHash).param("now", utc(now)).param("u", username).update() == 1;
+        if (changed) {
+            jdbc.sql("delete from custody.admin_rescue_code where username = :u").param("u", username).update();
+            deleteSessionsOf(username);
+        }
+        return changed;
+    }
+
+    /** 還沒綁定驗證器的帳號重新發一組初始密碼（也記成最近一次發放的初始密碼）；已綁定的不動。回傳是否真的改了。 */
     boolean reseedInitialPassword(String username, String passwordHash, Instant expiresAt, Instant now) {
         return jdbc.sql("""
-            update custody.admin_account set password_hash = :h, initial_password_expires_at = :e, failure_count = 0, failure_window_start = null,
+            update custody.admin_account set password_hash = :h, initial_password_expires_at = :e, initial_password_seed_hash = :h,
+              failure_count = 0, failure_window_start = null,
               locked_until = null, updated_at = :now where username = :u and totp_secret_enc is null""")
             .param("h", passwordHash).param("e", utc(expiresAt)).param("now", utc(now)).param("u", username).update() == 1;
     }

@@ -272,5 +272,6 @@ Nonce: <16 碼小寫十六進位>
 ## 初始密碼與環境變數
 
 - `CUSTODY_ADMIN_INITIAL_PASSWORD`：第一次部署給的一次性初始密碼（要符合密碼規則），24 小時內有效。服務啟動時沒有 `admin` 就建立；帳號還沒綁定驗證器而初始密碼已過期，啟動時用同一個環境變數重新發放；已綁定的帳號不看它。綁定完成後請從部署設定拿掉。
+- `CUSTODY_BACKUP_ADMIN_ENABLED`、`CUSTODY_BACKUP_ADMIN_INITIAL_PASSWORD`：備援管理員 `backup`（選用，`deploy/compose.backup-admin.yaml` 會設好）。開啟時初始密碼的規則跟 `admin` 相同；`CUSTODY_BACKUP_ADMIN_ENABLED` 不是 `true` 時，啟動就作廢已存在的 `backup` 的密碼、驗證器與救援信封，登入中的狀態一起登出，操作紀錄記一筆 `ADMIN_DISABLE`（停用管理員帳號）。作廢後重新開啟時，初始密碼跟作廢前最後發的那一組相同就不發放（日誌警告），要換一組。
 - `CUSTODY_ADMIN_TOTP_KEY`：驗證器密鑰的加密鑰匙，Base64 的 32 bytes，沒設定服務不啟動。
 - 本機用 `http` 開發時，把 `custody.admin.cookie-secure` 設為 `false`，否則瀏覽器不會送 cookie；傳法見 `README.zh-TW.md`「開發」。

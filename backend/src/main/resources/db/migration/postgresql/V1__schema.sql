@@ -225,14 +225,17 @@ create table sign_idempotency (
   primary key (institution_id, idempotency_key)
 );
 
--- 管理員帳號（只有一個 admin）。密碼與驗證器密鑰只存雜湊與密文；失敗次數與鎖定直接放在這一列，
+-- 管理員帳號：admin，加上選用的備援管理員 backup（部署設定開啟才有）。密碼與驗證器密鑰只存雜湊與密文；失敗次數與鎖定直接放在這一列，
 -- 由單一 UPDATE 原子地累加，服務重啟或多個實例都不會讓計數歸零。
 -- initial_password_expires_at 有值表示目前的密碼還是一次性的初始密碼，綁定驗證器並設定新密碼時清掉。
+-- initial_password_seed_hash 是最近一次發放的初始密碼的雜湊，綁定後也留著：帳號作廢（沒有驗證器、也沒有初始密碼）後重新開啟時，
+-- 拿同一組初始密碼來不重新發放，免得知道舊初始密碼的人搶先綁定。
 create table admin_account (
   username                     varchar(64)   primary key,
   display_name                 varchar(100)  not null,
   password_hash                varchar(200)  not null,
   initial_password_expires_at  timestamptz,
+  initial_password_seed_hash   varchar(200),
   totp_secret_enc              bytea,
   totp_key_version             integer,
   totp_last_step               bigint,
