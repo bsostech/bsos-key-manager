@@ -7,8 +7,6 @@ export const ACTIVATION_HOURS = 72
 export const IDLE_TIMEOUT_MINUTES = 15
 /** 登入鎖定：從第一次失敗起 15 分鐘內失敗 5 次，鎖 15 分鐘，時間到自動解鎖。 */
 export const LOCK_POLICY = { maxFailures: 5, windowMinutes: 15, lockMinutes: 15 }
-/** 驗證器 App 顯示的服務名稱（不在品牌資料夾裡，換品牌時要一起換；要和後端 Brand.TOTP_ISSUER 一致）。 */
-export const MFA_ISSUER = 'BSOS Key Manager'
 /** 救援信封：備援碼信封裡備援碼（代替驗證器）的組數；密碼重設碼信封固定 1 組密碼重設碼。 */
 export const RESCUE_BACKUP_COUNT = 8
 /** 備援碼剩餘不到這個數量就提醒重新產生。 */

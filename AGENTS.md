@@ -17,9 +17,9 @@
 
 ## 品牌
 
-- 名稱、標誌、品牌色、登入頁抬頭與示範模式的瀏覽器儲存名稱，全部放在 `frontend/src/brand/<品牌>/`（`brand.json`、`Mark.tsx`、`LoginHeader.tsx`、`theme.css`、`api-doc.css`、`api-doc-logo.svg`）。
-- 品牌在**建置時**選擇：預設 `bsos`（BSOS Key Manager）；要用自己的品牌，照 `frontend/src/brand/bsos/` 加一個資料夾，建置時設 `VITE_BRAND=<品牌>`。驗證器 App 顯示的服務名稱不在品牌資料夾裡，寫在前端 `api/shared.ts` 的 `MFA_ISSUER` 與後端 `Brand.TOTP_ISSUER`（兩邊要相同），目前是「BSOS Key Manager」。
-- 品牌資料夾以外要跟著品牌換的有三處：上面的驗證器名稱，以及 `frontend/tsconfig.json`、`tsconfig.app.json` 裡 `@brand/*` 的路徑（`TRADEMARKS.md` 也列了）。改品牌色或標誌只改自己那個品牌的資料夾，不會影響另一個品牌的產物。
+- 名稱、標誌、品牌色、登入頁抬頭、示範模式的瀏覽器儲存名稱與驗證器 App 顯示的服務名稱（示範模式用），全部放在 `frontend/src/brand/<品牌>/`（`brand.json`、`Mark.tsx`、`LoginHeader.tsx`、`theme.css`、`api-doc.css`、`api-doc-logo.svg`）。
+- 品牌在**建置時**選擇：預設 `bsos`（BSOS Key Manager）；要用自己的品牌，照 `frontend/src/brand/bsos/` 加一個資料夾，建置時設 `VITE_BRAND=<品牌>`。驗證器 App 顯示的服務名稱在前端是 `brand.json` 的 `mfaIssuer`（只有示範模式用），後端是部署設定 `CUSTODY_ADMIN_TOTPISSUER`（`deploy/.env` 的 `HSM_TOTP_ISSUER`，預設「BSOS Key Manager」），兩邊要相同。
+- 品牌資料夾以外要跟著品牌換的有三處：上面後端的驗證器名稱（部署設定），以及 `frontend/tsconfig.json`、`tsconfig.app.json` 裡 `@brand/*` 的路徑（`TRADEMARKS.md` 也列了）。改品牌色或標誌只改自己那個品牌的資料夾，不會影響另一個品牌的產物。
 - 新的品牌相關字樣或顏色請加在品牌資料夾，不要寫死在元件或 `index.css`。
 
 ## 介面慣例

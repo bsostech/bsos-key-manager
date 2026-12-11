@@ -2,5 +2,6 @@
   "productName": "BSOS Key Manager",
   "consoleTitle": "BSOS Key Manager",
   "tagline": "私鑰保管與簽名服務",
-  "storagePrefix": "bsos-key-manager"
+  "storagePrefix": "bsos-key-manager",
+  "mfaIssuer": "BSOS Key Manager"
 }
