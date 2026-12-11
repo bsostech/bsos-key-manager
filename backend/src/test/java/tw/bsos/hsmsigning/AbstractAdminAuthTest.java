@@ -35,7 +35,7 @@ abstract class AbstractAdminAuthTest extends AdminTestBase {
         JsonNode first = body(step1);
         assertThat(first.get("next").asString()).isEqualTo("enroll");
         String newSecret = first.get("secret").asString();
-        assertThat(first.get("otpauth").asString()).startsWith("otpauth://totp/").contains(newSecret);
+        assertThat(first.get("otpauth").asString()).startsWith("otpauth://totp/BSOS%20Key%20Manager:admin?").contains(newSecret).contains("&issuer=BSOS%20Key%20Manager&");
         assertThat(sessionStatus(cookieOf(step1))).as("還沒綁定完成不能用").isEqualTo(401);
 
         MvcResult weak = mvc.perform(json("/admin/login/verify", "{\"code\":\"" + code(newSecret) + "\",\"newPassword\":\"short\"}", cookieOf(step1))).andReturn();

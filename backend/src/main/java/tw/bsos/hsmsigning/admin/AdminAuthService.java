@@ -11,6 +11,7 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -33,7 +34,6 @@ public class AdminAuthService {
     static final Duration IDLE = Duration.ofMinutes(15);
     static final Duration PENDING = Duration.ofMinutes(5);
     private static final Duration TOUCH_EVERY = Duration.ofSeconds(30);
-    static final String ISSUER = Brand.TOTP_ISSUER;
     public static final int MIN_PASSWORD_LENGTH = 12;
 
     /** 登入第一步的結果：下一步要驗證碼（verify）還是首次綁定（enroll，附密鑰與 otpauth）。 */
@@ -55,8 +55,15 @@ public class AdminAuthService {
     private final TransactionTemplate tx;
     private final AdminRescue rescue;
     private final String dummyHash;
+    /** 驗證器 App 顯示的服務名稱，只在綁定時寫進 otpauth；改了只影響之後綁定的帳號，驗證碼照常。 */
+    private final String issuer;
 
-    AdminAuthService(AdminStore store, AdminLockout lockout, TotpCrypto crypto, AdminRescue rescue, Argon2idHasher hasher, Clock clock, TransactionTemplate tx) {
+    AdminAuthService(AdminStore store, AdminLockout lockout, TotpCrypto crypto, AdminRescue rescue, Argon2idHasher hasher, Clock clock, TransactionTemplate tx,
+                     @Value("${custody.admin.totp-issuer:BSOS Key Manager}") String issuer) {
+        // 冒號是 otpauth 標籤裡分隔服務名稱與帳號的符號，有的驗證器會因此把名稱切錯
+        String name = issuer == null ? "" : issuer.strip();
+        if (name.isEmpty() || name.contains(":"))
+            throw new IllegalStateException("custody.admin.totp-issuer（環境變數 CUSTODY_ADMIN_TOTPISSUER，部署時是 .env 的 HSM_TOTP_ISSUER）不能是空的，也不能有冒號：「" + name + "」");
         this.store = store;
         this.lockout = lockout;
         this.crypto = crypto;
@@ -65,6 +72,7 @@ public class AdminAuthService {
         this.clock = clock;
         this.tx = tx;
         this.dummyHash = hasher.hash("dummy-password-for-unknown-accounts");
+        this.issuer = name;
     }
 
     public LoginStep login(String username, String password, String ip) {
@@ -88,7 +96,7 @@ public class AdminAuthService {
             }
             String secret = Totp.generateSecret();
             store.insertSession(hash(token), account.username(), "enroll", crypto.encrypt(secret, pendingAad(account.username())), ip, now);
-            return new LoginStep("enroll", secret, Totp.otpauthUri(ISSUER, account.username(), secret), token);
+            return new LoginStep("enroll", secret, Totp.otpauthUri(issuer, account.username(), secret), token);
         }
         store.insertSession(hash(token), account.username(), "password_ok", null, ip, now);
         return new LoginStep("verify", null, null, token);
@@ -247,7 +255,7 @@ public class AdminAuthService {
         gate.requireSecondFactor(principal, factor, AdminAction.MFA_RESET);
         String secret = Totp.generateSecret();
         store.setPendingTotp(principal.tokenHash(), crypto.encrypt(secret, pendingAad(principal.username())), clock.instant());
-        return new MfaStart(secret, Totp.otpauthUri(ISSUER, principal.username(), secret));
+        return new MfaStart(secret, Totp.otpauthUri(issuer, principal.username(), secret));
     }
 
     /**

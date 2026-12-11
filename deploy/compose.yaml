@@ -95,6 +95,7 @@ services:
       CUSTODY_GATEWAY_CERTSOURCE: certificate
       CUSTODY_GATEWAY_TRUSTEDSOURCES: ${HSM_NET_PREFIX:-172.30}.0.10/32
       CUSTODY_HSM_KEYLABELPREFIX: ${HSM_KEY_LABEL_PREFIX:-KM-SIGN}
+      CUSTODY_ADMIN_TOTPISSUER: ${HSM_TOTP_ISSUER-BSOS Key Manager}
       # 每日系統檢查（後端自己跑）：看下面唯讀掛進來的檔案，網域的伺服器憑證在 compose.domain.yaml 加
       CUSTODY_HEALTH_INTERVAL: ${HSM_HEALTH_INTERVAL:-24h}
       CUSTODY_HEALTH_CLIENTCACRLFILE: /opt/hsm/config/tls/client-ca.crl

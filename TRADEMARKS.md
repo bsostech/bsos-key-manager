@@ -14,7 +14,7 @@ The code in this repository is licensed under the [Apache License 2.0](LICENSE).
 
 ## What needs permission first
 
-- Distributing modified versions, or offering a service based on this project, under the BSOS name or logo. To publish a fork or a modified build, create your own brand folder following `frontend/src/brand/bsos/` with your own name and logo (set `VITE_BRAND=<brand>` when building). Three places outside the brand folder also contain the name or its path and must be changed with it: the service name shown in authenticator apps (`TOTP_ISSUER` in the backend's `admin/Brand.java` and `MFA_ISSUER` in the frontend's `api/shared.ts`, which must match), and the `@brand/*` path in `frontend/tsconfig.json` and `tsconfig.app.json` (used for type checking).
+- Distributing modified versions, or offering a service based on this project, under the BSOS name or logo. To publish a fork or a modified build, create your own brand folder following `frontend/src/brand/bsos/` with your own name and logo (set `VITE_BRAND=<brand>` when building). Three places outside the brand folder also contain the name or its path and must be changed with it: the service name the backend shows in authenticator apps (the `HSM_TOTP_ISSUER` setting in `deploy/.env`, which must match `mfaIssuer` in your `brand.json`), and the `@brand/*` path in `frontend/tsconfig.json` and `tsconfig.app.json` (used for type checking).
 - Any use that suggests BSOS endorses, sponsors or supports your product or service.
 - Using the names or logo in your own product name, company name or domain name.
 
@@ -38,7 +38,7 @@ For permission or questions, email contact@bsos.co.
 
 ## 需要先取得同意的事
 
-- 以 BSOS 的名稱或標誌散布修改過的版本，或提供以它為基礎的服務。要發布分支或修改過的建置，請照 `frontend/src/brand/bsos/` 另建一個品牌資料夾，換成自己的名稱與標誌（建置時設 `VITE_BRAND=<品牌>`）。品牌資料夾以外還有三處寫著名稱或路徑，要一起換：驗證器 App 顯示的服務名稱（後端 `admin/Brand.java` 的 `TOTP_ISSUER`、前端 `api/shared.ts` 的 `MFA_ISSUER`，兩邊要相同），以及 `frontend/tsconfig.json`、`tsconfig.app.json` 裡 `@brand/*` 的路徑（型別檢查用）。
+- 以 BSOS 的名稱或標誌散布修改過的版本，或提供以它為基礎的服務。要發布分支或修改過的建置，請照 `frontend/src/brand/bsos/` 另建一個品牌資料夾，換成自己的名稱與標誌（建置時設 `VITE_BRAND=<品牌>`）。品牌資料夾以外還有三處寫著名稱或路徑，要一起換：後端在驗證器 App 顯示的服務名稱（`deploy/.env` 的 `HSM_TOTP_ISSUER`，跟自己 `brand.json` 的 `mfaIssuer` 相同），以及 `frontend/tsconfig.json`、`tsconfig.app.json` 裡 `@brand/*` 的路徑（型別檢查用）。
 - 讓人以為 BSOS 為你的產品或服務背書、贊助或提供支援的用法。
 - 把名稱或標誌用在自己的產品名、公司名或網域名稱。
 

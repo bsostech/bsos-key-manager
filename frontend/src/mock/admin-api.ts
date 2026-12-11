@@ -10,7 +10,7 @@ import { getState, resetStore, setState } from './store'
 import { generateSecret, otpauthUri, verifyTotp } from './totp'
 import { recoverBindingSigner } from './sign-lock'
 import { bindingProblem, LOCK_ADDRESS_RE, LOCK_NOTE_MAX, MAX_LOCK_KEYS, MAX_THRESHOLD, NO_SIGN_LOCK, shortAddress } from '@/lib/sign-lock'
-import { ACTIVATION_HOURS, IDLE_TIMEOUT_MINUTES, LOCK_POLICY, expireGraceKey, MFA_ISSUER, PasswordError, RESCUE_BACKUP_COUNT, formatFingerprint, nextInstitutionCode, normalizeFingerprint, passwordProblems } from '@/api/shared'
+import { ACTIVATION_HOURS, IDLE_TIMEOUT_MINUTES, LOCK_POLICY, expireGraceKey, PasswordError, RESCUE_BACKUP_COUNT, formatFingerprint, nextInstitutionCode, normalizeFingerprint, passwordProblems } from '@/api/shared'
 import type { CompleteLoginResult, LoginFailure, LoginResult, NewInstitutionInput, RescueKit, RescueStatus, SecondFactor, SystemHealth } from '@/api/shared'
 import { isValidEmail, todayTpe } from '@/lib/format'
 import { cleanProfile, profileProblems, type Profile } from '@/lib/institution-profile'
@@ -24,6 +24,8 @@ export const ADMIN_ACCOUNTS: Record<string, { password: string; displayName: str
 
 /** 示範用：固定的後台來源 IP。 */
 export const ADMIN_IP = '10.20.30.5'
+/** 驗證器 App 顯示的服務名稱；品牌資料夾沒寫 mfaIssuer 時用產品名。正式模式由後端設定決定。 */
+const MFA_ISSUER: string = (brand as { mfaIssuer?: string }).mfaIssuer || brand.productName
 const SESSION_KEY = `${brand.storagePrefix}.session`
 const PASSWORD_KEY = `${brand.storagePrefix}.admin-passwords`
 const MFA_KEY = `${brand.storagePrefix}.admin-mfa`
