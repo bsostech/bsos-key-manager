@@ -89,7 +89,7 @@ function signLock(d: Json): SignLock | undefined {
   const l = d.signLock as Json | undefined
   if (!l) return undefined
   return {
-    required: l.required === true, threshold: Number(l.threshold) || 1, updatedAt: opt(l.updatedAt),
+    required: l.required === true, updatedAt: opt(l.updatedAt),
     keys: ((l.keys as Json[] | undefined) ?? []).map((k) => ({ id: str(k.id), lockAddress: str(k.lockAddress).toLowerCase() as SignLock['keys'][number]['lockAddress'], note: opt(k.note), boundAt: str(k.boundAt) })),
   }
 }

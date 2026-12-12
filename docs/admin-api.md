@@ -128,7 +128,6 @@
 ```json
 "signLock": {
   "required": true,
-  "threshold": 2,
   "keys": [
     { "id": "slk_…", "lockAddress": "0x70997970c51812dc3a010c7d01b50e0d17dc79c8", "note": "經辦", "boundAt": "2026-11-20T03:05:00Z" }
   ],
@@ -136,13 +135,13 @@
 }
 ```
 
-沒有設定過時為 `{ "required": false, "threshold": 1, "keys": [], "updatedAt": null }`。`keys` 只列未移除的，依登記時間排序；`lockAddress` 一律小寫。
+沒有設定過時為 `{ "required": false, "keys": [], "updatedAt": null }`。`keys` 只列未移除的，依登記時間排序；`lockAddress` 一律小寫。`required` 為 `true` 時，`keys` 裡的每一個位址都要簽，客戶的簽名請求才會送 HSM。
 
 | 端點 | 要密碼 | 說明 |
 |---|---|---|
 | `POST /admin/institutions/{id}/sign-lock/keys` | 要 | 新增簽核鎖位址：`lockAddress`、`note`（選填，最長 40 字）、`challenge`（綁定文字）、`signature`（持有人以該位址對綁定文字的 EIP-191 簽名） |
 | `POST /admin/institutions/{id}/sign-lock/keys/{keyId}/remove` | 要 | 移除簽核鎖位址（只標記移除時間，不刪資料） |
-| `PUT /admin/institutions/{id}/sign-lock` | 要 | 設定要求與門檻：`required`（布林）、`threshold`（整數）。開啟、關閉、調整門檻都用這一支 |
+| `PUT /admin/institutions/{id}/sign-lock` | 要 | 開啟或關閉：`required`（布林） |
 
 三個操作成功時，回應與其他客戶操作相同：操作後的完整客戶詳情。
 
@@ -160,20 +159,20 @@ Nonce: <16 碼小寫十六進位>
 
 規則：
 
-- 新增：同一地址底下未移除的位址不可重複；最多 20 個。
-- 移除：`required` 為 `true` 時，移除後的數量不得少於 `threshold`。
-- 設定：`threshold` 介於 1 與未移除的位址數之間（`required` 為 `false` 且沒有位址時允許 1），且最多 10（一筆簽名請求最多附 10 個簽核鎖簽名）；`required` 從 `false` 改成 `true` 時，位址數須達門檻。`required` 與 `threshold` 都沒變時回 `409 INVALID_STATE`。
-- 操作紀錄的動作：`SIGN_LOCK_KEY_ADD`（新增簽核鎖位址）、`SIGN_LOCK_KEY_REMOVE`（移除簽核鎖位址）、`SIGN_LOCK_ENABLE`（開啟簽核鎖）、`SIGN_LOCK_DISABLE`（關閉簽核鎖）、`SIGN_LOCK_THRESHOLD`（調整簽核鎖門檻）。同一次 `PUT` 既開啟又改門檻時記兩筆。
+- 新增：同一地址底下未移除的位址不可重複；最多 10 個（一筆簽名請求最多附 10 個簽核鎖簽名）。`required` 為 `true` 時，新增的位址立即成為必簽。
+- 移除：`required` 為 `true` 時至少要留一個；要全部移除，先關閉簽核鎖。
+- 開啟或關閉：沒有未移除的位址時不能開啟；`required` 沒變時回 `409 INVALID_STATE`。
+- 操作紀錄的動作：`SIGN_LOCK_KEY_ADD`（新增簽核鎖位址）、`SIGN_LOCK_KEY_REMOVE`（移除簽核鎖位址）、`SIGN_LOCK_ENABLE`（開啟簽核鎖）、`SIGN_LOCK_DISABLE`（關閉簽核鎖）。`SIGN_LOCK_THRESHOLD`（調整簽核鎖門檻）不再寫入，只留給取消門檻前的舊紀錄顯示中文名稱。
 - 每個操作在同一個交易產生「簽核鎖設定變更」通知信（`sign-lock-changed`）。
 
 | 狀態 | 代碼 | 什麼時候 |
 |---|---|---|
 | 400 | `INVALID_LOCK_ADDRESS` | `lockAddress` 不是 `0x` 加 40 碼十六進位 |
 | 400 | `LOCK_PROOF_INVALID` | 綁定文字格式或欄位不符、已經用過，或簽名還原不出 `lockAddress` |
-| 400 | `INVALID_REQUEST` | `threshold` 不是正整數、`note` 太長等 |
+| 400 | `INVALID_REQUEST` | `required` 不是布林、`note` 太長等 |
 | 404 | `LOCK_KEY_NOT_FOUND` | 簽核鎖位址不存在或已移除 |
 | 409 | `LOCK_KEY_ALREADY_REGISTERED` | 這個位址已登記在這個簽名地址底下 |
-| 409 | `LOCK_THRESHOLD_INVALID` | 門檻超出範圍、開啟時位址數不足、移除後會少於門檻、位址已達 20 個 |
+| 409 | `LOCK_KEY_COUNT_INVALID` | 沒有位址時開啟、要求簽核鎖時移除最後一個、位址已達 10 個 |
 
 ## 紀錄查詢與匯出
 
@@ -267,7 +266,7 @@ Nonce: <16 碼小寫十六進位>
 
 ## 給後台操作的開發者
 
-高風險操作（變更地址、更換憑證、重新產生啟用碼、撤銷 API Key、停用客戶、恢復客戶、更新 IP 白名單，以及簽核鎖的新增位址、移除位址、變更開關與門檻）在**開業務交易之前**呼叫 `AdminGate.requirePassword(principal, 密碼, 操作代碼, 目標編號, 目標名稱)`；換驗證器與換救援信封再呼叫 `requireSecondFactor`（可傳 `SecondFactor(code, backupCode)`，備援碼通過就立刻作廢）。閘門驗錯時先在自己的交易裡提交計次與操作紀錄，再丟出錯誤，所以業務交易的回滾不會帶走它們。
+高風險操作（變更地址、更換憑證、重新產生啟用碼、撤銷 API Key、停用客戶、恢復客戶、更新 IP 白名單，以及簽核鎖的新增位址、移除位址、開啟或關閉）在**開業務交易之前**呼叫 `AdminGate.requirePassword(principal, 密碼, 操作代碼, 目標編號, 目標名稱)`；換驗證器與換救援信封再呼叫 `requireSecondFactor`（可傳 `SecondFactor(code, backupCode)`，備援碼通過就立刻作廢）。閘門驗錯時先在自己的交易裡提交計次與操作紀錄，再丟出錯誤，所以業務交易的回滾不會帶走它們。
 
 ## 初始密碼與環境變數
 

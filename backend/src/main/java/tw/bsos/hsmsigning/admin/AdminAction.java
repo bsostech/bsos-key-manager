@@ -39,6 +39,7 @@ public enum AdminAction {
     SIGN_LOCK_KEY_REMOVE("移除簽核鎖位址"),
     SIGN_LOCK_ENABLE("開啟簽核鎖"),
     SIGN_LOCK_DISABLE("關閉簽核鎖"),
+    /** 已不再寫入（簽核鎖改為登記的每一個都要簽，沒有門檻可調）；保留只為了讓舊的操作紀錄照樣顯示中文名稱（紀錄存的是代碼）。 */
     SIGN_LOCK_THRESHOLD("調整簽核鎖門檻");
 
     private final String label;

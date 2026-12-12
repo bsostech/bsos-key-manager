@@ -46,8 +46,9 @@ import tw.bsos.hsmsigning.signlock.SignLockStore.Lock;
  * HSM 失敗時交易回滾，代號被釋放，所以 HSM 恢復後同一個代號重送能簽成功；失敗那次另開小交易記一筆 rejected。
  * 簽好了卻提交失敗時，簽章只存在記憶體、沒有交給客戶，客戶以同一個代號重送會再簽一次，不補寫。
  *
- * 簽核鎖：approvals 的格式一律檢查；地址要求簽核鎖時，在冪等檢查之後、送 HSM 之前還原簽名者、
- * 數「已登記、未移除、不重複」的位址，未達門檻就拒簽（403，不留簽名紀錄）；放行的位址與簽名紀錄同一個交易寫入。
+ * 簽核鎖：approvals 的格式一律檢查；地址要求簽核鎖時，在冪等檢查之後、送 HSM 之前還原簽名者，
+ * 登記的（未移除的）簽核鎖位址每一個都要簽，少一個就拒簽（403，不留簽名紀錄）；沒登記的位址多簽了不算數、也不會因此被拒。
+ * 要求簽核鎖卻沒有登記任何位址時一律拒簽（不會因為「沒有人要簽」就放行）。放行的位址與簽名紀錄同一個交易寫入。
  * 地址的設定在請求開始時讀一次，整個請求用同一份。
  */
 @Service
@@ -145,14 +146,21 @@ public class SigningService {
             this.fingerprint = Approvals.fingerprint(approvals);
         }
 
-        /** 地址要求簽核鎖時還原簽名者、數有效的位址，未達門檻丟 403；不要求時什麼都不做（不還原、不計數、不記錄）。 */
+        /**
+         * 地址要求簽核鎖時還原簽名者，登記的簽核鎖要每一個都簽到，少一個丟 403；沒登記的簽名者不算數，也不因此拒簽。
+         * 要求卻沒有登記任何位址（後台不允許，只有資料被直接改過才會發生）也丟 403，不簽。
+         * 不要求時什麼都不做（不還原、不計數、不記錄）。
+         */
         void check(String address, String digest) {
             if (!lock.policy().required()) return;
             Set<String> registered = new TreeSet<>(lock.lockAddresses());
+            if (registered.isEmpty()) {
+                throw new ApiException(403, "LOCK_APPROVAL_INSUFFICIENT", "這個簽名地址要求簽核鎖，但沒有登記簽核鎖位址");
+            }
             List<String> valid = Approvals.approvedBy(Approvals.recover(approvals, address, digest), registered);
-            int need = lock.policy().threshold();
+            int need = registered.size();
             if (valid.size() < need) {
-                throw new ApiException(403, "LOCK_APPROVAL_INSUFFICIENT", "這個簽名地址要求簽核鎖：需要 " + need + " 個簽核鎖簽名，有效 " + valid.size() + " 個");
+                throw new ApiException(403, "LOCK_APPROVAL_INSUFFICIENT", "這個簽名地址要求簽核鎖：登記的 " + need + " 個簽核鎖都要簽名，有效 " + valid.size() + " 個");
             }
             approvedBy = valid;
         }

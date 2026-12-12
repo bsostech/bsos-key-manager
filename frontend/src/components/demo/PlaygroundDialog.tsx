@@ -68,7 +68,8 @@ export function PlaygroundDialog({ open, onOpenChange }: { open: boolean; onOpen
     setResponse(null)
   }
 
-  async function attachApprovals() {
+  /** all：附上每一個已登記簽核鎖的簽名（會放行）；short：少附一個（示範拒簽）。私鑰不在瀏覽器的簽核鎖無法代簽。 */
+  async function attachApprovals(mode: 'all' | 'short') {
     const lock = address?.signLock
     if (!lock) return
     let parsed: Record<string, unknown>
@@ -82,10 +83,13 @@ export function PlaygroundDialog({ open, onOpenChange }: { open: boolean; onOpen
       toast.error('請求本文需有 address 與 hash')
       return
     }
-    const signers = lock.keys.map((k) => k.lockAddress).filter(hasDemoLockKey).slice(0, lock.threshold)
+    const registered = lock.keys.map((k) => k.lockAddress)
+    const signable = registered.filter(hasDemoLockKey)
+    const signers = mode === 'all' ? signable : signable.slice(0, Math.max(registered.length - 1, 0))
     const approvals = await demoApprovals(signers, parsed.address, parsed.hash)
     setBody(JSON.stringify({ ...parsed, approvals }, null, 2))
-    toast.success(`已附上 ${approvals.length} 個示範簽核鎖簽名`)
+    if (mode === 'all' && signable.length < registered.length) toast.warning(`已附上 ${approvals.length} 個示範簽核鎖簽名；另有 ${registered.length - signable.length} 個簽核鎖的私鑰不在這個瀏覽器，無法代簽，送出會被拒簽。`)
+    else toast.success(mode === 'all' ? `已附上全部 ${approvals.length} 個示範簽核鎖簽名` : `已附上 ${approvals.length} 個示範簽核鎖簽名（少一個，送出會被拒簽）`)
   }
 
   async function send() {
@@ -167,8 +171,9 @@ export function PlaygroundDialog({ open, onOpenChange }: { open: boolean; onOpen
             )}
             {address?.signLock?.required && endpointId === 'sign' && (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-dashed px-3 py-2 text-xs text-[color:var(--text-secondary)]">
-                <span>此簽名地址要求簽核鎖（至少 {address.signLock.threshold} 個）；不附簽核鎖簽名會被拒簽。</span>
-                <button type="button" className="underline-offset-4 hover:underline" onClick={() => void attachApprovals()}>附上示範簽核鎖簽名</button>
+                <span>此簽名地址要求簽核鎖：登記的 {address.signLock.keys.length} 個簽核鎖每一個都要簽，缺任一個會被拒簽。</span>
+                <button type="button" className="underline-offset-4 hover:underline" onClick={() => void attachApprovals('all')}>附上全部簽核鎖簽名</button>
+                <button type="button" className="underline-offset-4 hover:underline" onClick={() => void attachApprovals('short')}>少附一個（示範拒簽）</button>
               </div>
             )}
           </div>

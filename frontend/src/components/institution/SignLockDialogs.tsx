@@ -4,12 +4,11 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Field, FieldGrid, FormField } from '@/components/shared/Detail'
 import { CopyButton, Mono } from '@/components/shared/CopyButton'
 import { PasswordField } from '@/components/shared/PasswordField'
 import { fmtDateTime } from '@/lib/format'
-import { bindingChallenge, bindingNonce, LOCK_ADDRESS_RE, LOCK_NOTE_MAX, LOCK_SIGNATURE_RE, MAX_THRESHOLD, NO_SIGN_LOCK } from '@/lib/sign-lock'
+import { bindingChallenge, bindingNonce, LOCK_ADDRESS_RE, LOCK_NOTE_MAX, LOCK_SIGNATURE_RE, MAX_LOCK_KEYS, NO_SIGN_LOCK, shortAddress } from '@/lib/sign-lock'
 import { addSignLockKey, PasswordError, removeSignLockKey, updateSignLock, useStore } from '@/api'
 import type { AdminSession, Institution, SignLockKey } from '@/mock/types'
 
@@ -35,23 +34,21 @@ export function SignLockSettingsDialog({ open, onOpenChange, session, institutio
   const address = useActiveAddress(institution.id)
   const lock = address?.signLock ?? NO_SIGN_LOCK
   const [required, setRequired] = useState(false)
-  const [threshold, setThreshold] = useState(1)
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  useEffect(() => { if (open) { setRequired(lock.required); setThreshold(lock.threshold); setPassword(''); setError(''); setBusy(false) } }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (open) { setRequired(lock.required); setPassword(''); setError(''); setBusy(false) } }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const count = lock.keys.length
-  const max = Math.min(Math.max(count, 1), MAX_THRESHOLD)
-  const unchanged = required === lock.required && threshold === lock.threshold
-  const notEnough = required && count < threshold
+  const unchanged = required === lock.required
+  const noKeys = required && count === 0
 
   async function save() {
     setBusy(true)
     setError('')
     try {
-      await updateSignLock(session, institution.id, { required, threshold }, password)
-      toast.success(required ? `已設定簽核鎖：至少 ${threshold} 個簽核鎖簽名` : '已關閉簽核鎖')
+      await updateSignLock(session, institution.id, { required }, password)
+      toast.success(required ? `已開啟簽核鎖：每一筆簽名須有登記的 ${count} 個簽核鎖簽名` : '已關閉簽核鎖')
       onOpenChange(false)
     } catch (e) {
       setError(errorText(e, '儲存失敗，請稍後再試。'))
@@ -66,7 +63,7 @@ export function SignLockSettingsDialog({ open, onOpenChange, session, institutio
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>簽核鎖設定</DialogTitle>
-          <DialogDescription className="sr-only">設定是否要求簽核鎖與門檻</DialogDescription>
+          <DialogDescription className="sr-only">設定是否要求簽核鎖</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-4">
           <label
@@ -74,22 +71,35 @@ export function SignLockSettingsDialog({ open, onOpenChange, session, institutio
             className="flex cursor-pointer items-start gap-3 rounded-lg border px-3.5 py-2.5 text-[13px] leading-relaxed transition-colors hover:bg-[var(--surface-muted)] data-[checked=true]:border-[var(--success-text)] data-[checked=true]:bg-[var(--success-bg)]"
           >
             <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-[var(--brand-accent)]" checked={required} onChange={(e) => setRequired(e.target.checked)} />
-            <span><span className="font-medium">要求簽核鎖</span>：<span className="text-[color:var(--text-secondary)]">這個簽名地址的每一筆簽名請求，須附足夠的已登記簽核鎖簽名才予簽署，不足者一律拒簽。</span></span>
+            <span><span className="font-medium">要求簽核鎖</span>：<span className="text-[color:var(--text-secondary)]">簽名請求須經客戶的簽核人員以簽核鎖批准，本服務方予簽署。</span></span>
           </label>
-          <FormField label="門檻" hint={`至少要有幾個不同的已登記簽核鎖簽名，最多 ${MAX_THRESHOLD} 個；目前已登記 ${count} 個。`} error={notEnough ? `已登記的簽核鎖位址（${count} 個）未達門檻，請先新增位址` : undefined}>
-            <Select value={String(threshold)} onValueChange={(v) => setThreshold(Number(v))}>
-              <SelectTrigger className="h-10 w-40 rounded-md data-[size=default]:h-10"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                {Array.from({ length: max }, (_, i) => i + 1).map((n) => <SelectItem key={n} value={String(n)}>{n} 個</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </FormField>
+          {count > 0 ? (
+            <div className="flex flex-col gap-1.5">
+              <p className="text-[13px] leading-relaxed">
+                {required
+                  ? <>每筆簽名須有下列 <span className="font-semibold tabular-nums">{count}</span> 個簽核鎖的簽名，缺任一個即拒簽。</>
+                  : lock.required
+                    ? `關閉後，簽名請求不再檢查簽核鎖簽名；下列 ${count} 個簽核鎖位址予以保留，重新開啟即恢復檢查。`
+                    : `已登記下列 ${count} 個簽核鎖位址；開啟後，每筆簽名須有每一個簽核鎖的簽名。`}
+              </p>
+              <ul className="divide-y rounded-md border">
+                {lock.keys.map((k) => (
+                  <li key={k.id} className="flex items-center justify-between gap-3 px-3 py-1.5 text-[13px]">
+                    <Mono value={k.lockAddress} short={shortAddress(k.lockAddress)} />
+                    <span className="truncate text-[color:var(--text-secondary)]">{k.note || '—'}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <p className={`text-[13px] leading-relaxed ${noKeys ? 'text-[color:var(--danger-text)]' : 'text-[color:var(--text-secondary)]'}`}>尚未登記簽核鎖位址，須先新增位址才能開啟。</p>
+          )}
           <p className="text-xs leading-relaxed text-[color:var(--text-muted)]">簽核鎖設定僅能於本後台由管理員變更，客戶 API 與簽核系統均無法修改；每次變更皆寫入操作紀錄，並通知客戶技術聯絡人。</p>
-          <PasswordField value={password} onChange={setPassword} error={error || undefined} onEnter={() => { if (!busy && !unchanged && !notEnough) void save() }} />
+          <PasswordField value={password} onChange={setPassword} error={error || undefined} onEnter={() => { if (!busy && !unchanged && !noKeys) void save() }} />
         </div>
         <DialogFooter>
           <Button size="lg" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>取消</Button>
-          <Button size="lg" onClick={save} disabled={busy || !password || unchanged || notEnough}>{busy ? '處理中…' : '儲存'}</Button>
+          <Button size="lg" onClick={save} disabled={busy || !password || unchanged || noKeys}>{busy ? '處理中…' : '儲存'}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -98,6 +108,8 @@ export function SignLockSettingsDialog({ open, onOpenChange, session, institutio
 
 export function AddSignLockKeyDialog({ open, onOpenChange, session, institution }: Base) {
   const address = useActiveAddress(institution.id)
+  const lock = address?.signLock ?? NO_SIGN_LOCK
+  const full = lock.keys.length >= MAX_LOCK_KEYS
   const [lockAddress, setLockAddress] = useState('')
   const [note, setNote] = useState('')
   const [challenge, setChallenge] = useState('')
@@ -110,6 +122,7 @@ export function AddSignLockKeyDialog({ open, onOpenChange, session, institution 
   const validAddress = LOCK_ADDRESS_RE.test(lockAddress.trim())
   const validSignature = LOCK_SIGNATURE_RE.test(signature.trim())
   const noteTooLong = note.trim().length > LOCK_NOTE_MAX
+  const ready = validAddress && validSignature && !noteTooLong && !full
 
   // 位址填好就產生綁定文字；位址改了就重產（舊的簽名作廢）
   useEffect(() => {
@@ -142,6 +155,11 @@ export function AddSignLockKeyDialog({ open, onOpenChange, session, institution 
         </DialogHeader>
         <div className="flex min-w-0 flex-col gap-4">
           <p className="text-[13px] leading-relaxed text-[color:var(--text-secondary)]">簽核鎖由簽核人員自行保管私鑰，本服務僅登記其公開位址。新增時須由持有人以該簽核鎖簽署下方的綁定文字，以確認位址正確且確實有人持有。</p>
+          {full ? (
+            <p className="text-[13px] leading-relaxed text-[color:var(--danger-text)]">此簽名地址已登記 {MAX_LOCK_KEYS} 個簽核鎖位址，已達上限；如需登記新的簽核鎖，請先移除不再使用的位址。</p>
+          ) : lock.required && (
+            <p className="rounded-lg border border-[color:var(--warning)]/40 bg-[var(--warning-bg)] px-3.5 py-3 text-[13px] leading-relaxed text-[color:var(--warning-text)]">此簽名地址已開啟簽核鎖。登記後立即成為必簽：客戶的簽核流程須包含這個簽核鎖，否則簽名將遭拒。</p>
+          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_10rem] [&>*]:min-w-0">
             <FormField label="簽核鎖位址" required error={lockAddress.trim() && !validAddress ? '需為 0x 加 40 碼十六進位' : undefined}>
               <Input value={lockAddress} onChange={(e) => setLockAddress(e.target.value)} className="font-mono text-[13px] md:text-[13px]" placeholder="0x…" />
@@ -168,11 +186,11 @@ export function AddSignLockKeyDialog({ open, onOpenChange, session, institution 
           <FormField label="持有人的簽名" required error={signature.trim() && !validSignature ? '需為 0x 開頭的 65 bytes 十六進位簽章' : undefined}>
             <Textarea value={signature} onChange={(e) => setSignature(e.target.value)} rows={2} className="font-mono text-[12px] break-all md:text-[12px]" placeholder="0x…" disabled={!challenge} />
           </FormField>
-          <PasswordField value={password} onChange={setPassword} error={error || undefined} onEnter={() => { if (!busy && validAddress && validSignature && !noteTooLong) void save() }} />
+          <PasswordField value={password} onChange={setPassword} error={error || undefined} onEnter={() => { if (!busy && ready) void save() }} />
         </div>
         <DialogFooter>
           <Button size="lg" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>取消</Button>
-          <Button size="lg" onClick={save} disabled={busy || !password || !validAddress || !validSignature || noteTooLong}>{busy ? '處理中…' : '新增'}</Button>
+          <Button size="lg" onClick={save} disabled={busy || !password || !ready}>{busy ? '處理中…' : '新增'}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -186,7 +204,8 @@ export function RemoveSignLockKeyDialog({ open, onOpenChange, session, instituti
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   useEffect(() => { if (open) { setPassword(''); setError(''); setBusy(false) } }, [open])
-  const blocked = lock.required && lock.keys.length - 1 < lock.threshold
+  // 要求簽核鎖時至少要留一個：全部移除後這個地址的簽名請求會一律被拒；伺服器也會擋，這裡先說明
+  const blocked = lock.required && lock.keys.length <= 1
 
   async function run() {
     if (!lockKey) return
@@ -218,9 +237,12 @@ export function RemoveSignLockKeyDialog({ open, onOpenChange, session, instituti
               <Field label="備註">{lockKey.note || '—'}</Field>
               <Field label="登記時間">{fmtDateTime(lockKey.boundAt)}</Field>
             </FieldGrid>
-            <p className="text-[13px] leading-relaxed text-[color:var(--text-secondary)]">移除後，此簽核鎖的簽名不再計入門檻；已完成的簽名紀錄不受影響。</p>
-            {blocked && <p className="text-[13px] text-[color:var(--danger-text)]">此簽名地址要求 {lock.threshold} 個簽核鎖，移除後僅剩 {lock.keys.length - 1} 個。請先調低門檻或關閉簽核鎖。</p>}
-            <PasswordField value={password} onChange={setPassword} error={error || undefined} onEnter={() => { if (!busy && !blocked) void run() }} />
+            {blocked ? (
+              <p className="text-[13px] leading-relaxed text-[color:var(--danger-text)]">此簽名地址要求簽核鎖，須至少保留一個簽核鎖位址；如需全部移除，請先關閉簽核鎖。</p>
+            ) : (
+              <p className="text-[13px] leading-relaxed text-[color:var(--text-secondary)]">{lock.required ? '移除後，簽名請求不再需要此簽核鎖的簽名；已完成的簽名紀錄不受影響。' : '移除後，此簽核鎖位址不再登記於這個簽名地址；已完成的簽名紀錄不受影響。'}</p>
+            )}
+            {!blocked && <PasswordField value={password} onChange={setPassword} error={error || undefined} onEnter={() => { if (!busy) void run() }} />}
           </div>
         )}
         <DialogFooter>
