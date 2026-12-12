@@ -57,4 +57,4 @@ BSOS Key Manager 每個功能的規則，以及這些規則在程式裡靠什麼
   - **自己接程式讀表**：不開內建寄送，由營運單位另外接一支程式：用唯讀帳號 `custody_readonly` 定期讀出還沒寄過的信，交給自己的寄信系統。`mail_message` 沒有「已寄出」的欄位，哪些 `id` 寄過了要自己記。不要只記「上次讀到的時間」：信跟觸發它的操作在同一個交易裡產生，時間較早的信可能較晚才出現在表裡，只比時間會漏信。
 - **聯絡電話只在寫入時驗**：新增與編輯客戶時才套用電話的格式規則（規則見 `docs/admin-api.md`）。資料庫裡已經存在、不合規則的電話照常回傳，編輯那筆客戶時要改成合格才存得進去。
 - **示範元件不進 prod 產物**：「模擬客戶呼叫」會拿到金鑰明文、「重設示範資料」會清庫，prod 建置不含這些元件，建置時會自己檢查。
-- **字型自行託管**：Inter 與 Noto Sans TC 的字型檔由 `@fontsource-variable/*` 打包進產物（`src/main.tsx` 引入），`bsos` 品牌登入頁抬頭用的 Outfit 由品牌資料夾的 `LoginHeader.tsx` 引入，都不連外網；給客戶的 API 文件（`public/docs/institution-api.html`）用系統字型。
+- **字型自行託管**：Inter 與 Noto Sans TC 的字型檔由 `@fontsource-variable/*` 打包進產物（`src/main.tsx` 引入），`bsos` 品牌登入頁抬頭與後台頁首用的 Outfit 由品牌資料夾的 `LoginHeader.tsx`、`HeaderLogo.tsx` 引入，都不連外網；給客戶的 API 文件（`public/docs/institution-api.html`）用系統字型。
