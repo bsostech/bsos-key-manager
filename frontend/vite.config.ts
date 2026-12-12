@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -45,18 +45,31 @@ function resolveBrand(mode: string): string {
   return id
 }
 // index.html 的標題與客戶 API 文件的品牌檔（docs/brand.css、docs/brand-logo.svg）依品牌帶入。
+// 客戶 API 文件的名稱（側欄、頁首與分頁標題）用 brand.json 的 apiDocName，沒設就是「簽名服務」：文件放在 public/ 原樣複製，
+// 開發時由這裡改寫後送出，建置完再改寫產物裡那一份。
+const API_DOC = 'docs/institution-api.html'
 function brandAssets(dir: string): Plugin {
-  const { consoleTitle } = JSON.parse(readFileSync(path.join(dir, 'brand.json'), 'utf8')) as { consoleTitle: string }
+  const { consoleTitle, apiDocName = '簽名服務' } = JSON.parse(readFileSync(path.join(dir, 'brand.json'), 'utf8')) as { consoleTitle: string; apiDocName?: string }
+  const fillApiDoc = (html: string) => html.replaceAll('%BRAND_API_DOC_NAME%', apiDocName)
   const files: Record<string, { src: string; type: string }> = {
     'docs/brand.css': { src: 'api-doc.css', type: 'text/css' },
     'docs/brand-logo.svg': { src: 'api-doc-logo.svg', type: 'image/svg+xml' },
   }
+  let builtApiDoc = ''
   return {
     name: 'brand-assets',
+    configResolved(config) {
+      if (config.command === 'build') builtApiDoc = path.resolve(config.root, config.build.outDir, API_DOC)
+    },
     transformIndexHtml: (html) => html.replace('%BRAND_CONSOLE_TITLE%', consoleTitle),
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const key = (req.url ?? '').split('?')[0].replace(/^\/+/, '')
+        if (key === API_DOC) {
+          res.setHeader('Content-Type', 'text/html; charset=utf-8')
+          res.end(fillApiDoc(readFileSync(path.resolve(server.config.publicDir, API_DOC), 'utf8')))
+          return
+        }
         const file = files[key]
         if (!file) return next()
         res.setHeader('Content-Type', file.type)
@@ -65,6 +78,9 @@ function brandAssets(dir: string): Plugin {
     },
     generateBundle() {
       for (const [fileName, file] of Object.entries(files)) this.emitFile({ type: 'asset', fileName, source: readFileSync(path.join(dir, file.src)) })
+    },
+    closeBundle() {
+      if (builtApiDoc && existsSync(builtApiDoc)) writeFileSync(builtApiDoc, fillApiDoc(readFileSync(builtApiDoc, 'utf8')))
     },
   }
 }
