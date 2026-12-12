@@ -45,7 +45,7 @@ interface InstitutionSeed {
   suspendedAt?: string
   suspendReason?: string
   certExpires: string
-  /** 示範簽核鎖：目前的簽名地址要求簽核鎖（門檻 2） */
+  /** 示範簽核鎖：目前的簽名地址要求簽核鎖（登記 3 個，每一個都要簽） */
   signLock?: boolean
 }
 
@@ -159,15 +159,15 @@ export async function buildSeed(): Promise<State> {
     }
     log(addMinutes(seed.createdAt, 2), { action: '更新 IP 白名單', detail: seed.ipAllowlist.join('、'), result: 'ok', ...target })
     if (seed.signLock) {
-      // 示範簽核鎖：客戶的簽核系統採雙人覆核，登記經辦、覆核、備援覆核三把簽核鎖，門檻 2
+      // 示範簽核鎖：客戶的簽核流程分經辦、覆核、放行三關，各持一把簽核鎖，每一筆簽名三把都要簽
       const active = addresses.filter((a) => a.institutionId === institutionId && a.status === 'active').at(-1)!
       const at = iso('2026-09-15', '14:10:00')
       const lockAddresses = Object.keys(SEED_LOCK_KEYS) as Hex[]
-      const notes = ['經辦', '覆核', '備援覆核']
-      active.signLock = { required: true, threshold: 2, updatedAt: addMinutes(at, 4), keys: lockAddresses.map((lockAddress, i) => ({ id: newId('slk'), lockAddress, note: notes[i], boundAt: addMinutes(at, i + 1) })) }
+      const notes = ['經辦', '覆核', '放行']
+      active.signLock = { required: true, updatedAt: addMinutes(at, 4), keys: lockAddresses.map((lockAddress, i) => ({ id: newId('slk'), lockAddress, note: notes[i], boundAt: addMinutes(at, i + 1) })) }
       log(addMinutes(at, -3), { action: '登入', detail: '登入管理後台', result: 'ok' })
       lockAddresses.forEach((a, i) => log(addMinutes(at, i + 1), { action: '新增簽核鎖位址', detail: `${a}（${notes[i]}），簽名地址 ${active.address.slice(0, 6)}…${active.address.slice(-4)}`, result: 'ok', ...target }))
-      log(addMinutes(at, 4), { action: '開啟簽核鎖', detail: `開啟，門檻 2，簽名地址 ${active.address.slice(0, 6)}…${active.address.slice(-4)}`, result: 'ok', ...target })
+      log(addMinutes(at, 4), { action: '開啟簽核鎖', detail: `開啟（登記 ${lockAddresses.length} 個，每一個都要簽），簽名地址 ${active.address.slice(0, 6)}…${active.address.slice(-4)}`, result: 'ok', ...target })
       log(addMinutes(at, 9), { action: '登出', detail: '登出管理後台', result: 'ok' })
     }
 
@@ -277,8 +277,8 @@ export async function buildSeed(): Promise<State> {
         if (endpointId === 'sign') {
           const digest = randomHex(32) as Hex
           const short = `${digest.slice(0, 10)}…${digest.slice(-4)}`
-          // 要求簽核鎖的地址：經辦與覆核兩把簽核鎖簽名（真的簽章，可用 recoverMessageAddress 驗回）
-          const lock = addr.signLock?.required ? Object.keys(SEED_LOCK_KEYS).slice(0, 2) : []
+          // 要求簽核鎖的地址：登記的三把簽核鎖都簽（真的簽章，可用 recoverMessageAddress 驗回）
+          const lock = addr.signLock?.required ? Object.keys(SEED_LOCK_KEYS) : []
           const approvals = lock.length ? await demoApprovals(lock, addr.address, digest) : []
           const approvedBy = (ok ? lock : []).map((a) => a.toLowerCase() as Hex).sort()
           summary = ok ? `簽名 ${short}${approvedBy.length ? `（簽核鎖 ${approvedBy.length} 個）` : ''}` : `簽名失敗 ${short}`
@@ -332,7 +332,7 @@ export async function buildSeed(): Promise<State> {
   })
 
   return {
-    version: 15, seededAt: nowIso, institutions, addresses, activationCodes, apiKeys, signRequests, callLogs, adminLogs,
+    version: 16, seededAt: nowIso, institutions, addresses, activationCodes, apiKeys, signRequests, callLogs, adminLogs,
     mailNotifications, mailSendingEnabled: true, mailDeliveries, demoSecrets,
     mailSmtp: { host: 'mail-relay.bank.example', port: 587, security: 'starttls', username: 'custody-notify', from: '簽名服務 <noreply@bank.example>', certificate: 'system' },
   }

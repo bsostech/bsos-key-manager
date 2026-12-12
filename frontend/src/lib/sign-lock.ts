@@ -7,13 +7,11 @@ export const LOCK_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/
 export const LOCK_SIGNATURE_RE = /^0x[0-9a-fA-F]{130}$/
 /** 一個簽名請求最多附幾個簽核鎖簽名 */
 export const MAX_APPROVALS = 10
-/** 一個簽名地址最多登記幾個簽核鎖位址 */
-export const MAX_LOCK_KEYS = 20
-/** 門檻的上限：一個簽名請求最多附 MAX_APPROVALS 個簽名，門檻再高就永遠簽不過 */
-export const MAX_THRESHOLD = MAX_APPROVALS
+/** 一個簽名地址最多登記幾個簽核鎖位址：每一個都要簽，所以不能超過一個簽名請求能附的簽名數 */
+export const MAX_LOCK_KEYS = MAX_APPROVALS
 export const LOCK_NOTE_MAX = 40
 
-export const NO_SIGN_LOCK: SignLock = { required: false, threshold: 1, keys: [] }
+export const NO_SIGN_LOCK: SignLock = { required: false, keys: [] }
 
 /** 簽核鎖簽的內容：簽名地址 20 bytes 接上摘要 32 bytes，共 52 bytes（以 0x 十六進位表示，給 personal_sign 當位元組簽）。 */
 export function lockMessage(address: string, digest: string): Hex {
@@ -49,9 +47,9 @@ export function bindingProblem(text: string, expect: { customerCode: string; add
   return null
 }
 
-/** 清單與詳情用的簡短說明：「簽核鎖 2／3」；沒有要求回 null。 */
+/** 清單用的簡短說明：「簽核鎖 3 個」；沒有要求回 null。 */
 export function signLockLabel(lock: SignLock | undefined): string | null {
-  return lock?.required ? `簽核鎖 ${lock.threshold}／${lock.keys.length}` : null
+  return lock?.required ? `簽核鎖 ${lock.keys.length} 個` : null
 }
 
 export function shortAddress(a: string): string {

@@ -261,7 +261,9 @@ function SignLockSection({ lock, onRemove }: { lock: SignLock; onRemove: (key: S
         {lock.required ? (
           <>
             <Badge tone="success">已開啟</Badge>
-            <span>每一筆簽名請求須附至少 <span className="font-semibold tabular-nums">{lock.threshold}</span> 個簽核鎖簽名（已登記 {lock.keys.length} 個）</span>
+            {lock.keys.length > 0
+              ? <span>每筆簽名須有下列 <span className="font-semibold tabular-nums">{lock.keys.length}</span> 個簽核鎖的簽名，缺任一個即拒簽。</span>
+              : <span className="text-[color:var(--danger-text)]">尚未登記簽核鎖位址，簽名請求一律拒簽；請新增位址或關閉簽核鎖。</span>}
           </>
         ) : (
           <>

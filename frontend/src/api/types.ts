@@ -42,8 +42,8 @@ export interface AdminApi {
   /** 新增簽核鎖位址：challenge 是綁定文字（lib/sign-lock.ts 的 bindingChallenge），signature 是持有人對它的 EIP-191 簽名。 */
   addSignLockKey(session: AdminSession, institutionId: string, input: { lockAddress: string; note?: string; challenge: string; signature: string }, password: string): Promise<void>
   removeSignLockKey(session: AdminSession, institutionId: string, keyId: string, password: string): Promise<void>
-  /** 開啟、關閉、調整門檻都用這一個。 */
-  updateSignLock(session: AdminSession, institutionId: string, input: { required: boolean; threshold: number }, password: string): Promise<void>
+  /** 開啟或關閉簽核鎖；開啟時登記的每一個簽核鎖都要簽。 */
+  updateSignLock(session: AdminSession, institutionId: string, input: { required: boolean }, password: string): Promise<void>
 
   /** 每日系統檢查的結果，後台頁首的提示列用。 */
   systemHealth(): Promise<SystemHealth>

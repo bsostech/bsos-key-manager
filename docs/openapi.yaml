@@ -158,7 +158,7 @@ paths:
                   type: array
                   maxItems: 10
                   items: { type: string, pattern: '^0x[0-9a-fA-F]{130}$' }
-                  description: 簽核鎖簽名（選填）。每個是簽核人員以 EIP-191（personal_sign）對「address 20 bytes＋hash 32 bytes」共 52 bytes 簽出的 65 bytes 簽章；簽名地址要求簽核鎖時，已登記且不重複的簽名者須達門檻，否則回 403 LOCK_APPROVAL_INSUFFICIENT
+                  description: 簽核鎖簽名（選填）。每個是簽核人員以 EIP-191（personal_sign）對「address 20 bytes＋hash 32 bytes」共 52 bytes 簽出的 65 bytes 簽章；簽名地址要求簽核鎖時，每一個已登記的簽核鎖都須有簽名（未登記者的簽名不計入、也不因此拒簽），否則回 403 LOCK_APPROVAL_INSUFFICIENT
       responses:
         '200':
           description: 已簽名
@@ -404,8 +404,7 @@ components:
       description: 這個簽名地址的簽核鎖狀態（唯讀；設定只在本服務的後台由人工操作）
       properties:
         required: { type: boolean }
-        threshold: { type: integer, description: 至少要有幾個不同的已登記簽核鎖簽名；required 為 false 時不回 }
-        lockAddresses: { type: array, items: { type: string }, description: 已登記的簽核鎖位址（小寫）；required 為 false 時不回 }
+        lockAddresses: { type: array, items: { type: string }, description: 已登記的簽核鎖位址（小寫），簽名請求須有其中每一個的簽名；required 為 false 時不回 }
     Signature:
       type: object
       properties:

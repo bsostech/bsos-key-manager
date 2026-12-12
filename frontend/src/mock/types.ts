@@ -70,12 +70,10 @@ export interface SigningAddress {
   signLock?: SignLock
 }
 
-/** 簽核鎖：這個簽名地址的每一筆簽名請求，要附幾個已登記簽核鎖的簽名才放行。設定只在後台人工操作。 */
+/** 簽核鎖：要求時，這個簽名地址的每一筆簽名請求須有每一個已登記簽核鎖的簽名才放行。設定只在後台人工操作。 */
 export interface SignLock {
   required: boolean
-  /** 門檻：至少要有幾個不同的已登記簽核鎖簽名 */
-  threshold: number
-  /** 未移除的簽核鎖位址，依登記時間排序 */
+  /** 未移除的簽核鎖位址，依登記時間排序；要求簽核鎖時每一個都要簽 */
   keys: SignLockKey[]
   updatedAt?: string
 }
@@ -192,7 +190,9 @@ export type AdminAction =
   | '產生啟用碼' | '撤銷 API Key'
   | '更新 IP 白名單' | '更新郵件通知' | '寄測試信'
   | '匯出呼叫紀錄' | '匯出操作紀錄' | '匯出通知信寄送紀錄'
-  | '新增簽核鎖位址' | '移除簽核鎖位址' | '開啟簽核鎖' | '關閉簽核鎖' | '調整簽核鎖門檻'
+  | '新增簽核鎖位址' | '移除簽核鎖位址' | '開啟簽核鎖' | '關閉簽核鎖'
+  /** 已不再寫入（簽核鎖不設門檻）；保留給正式環境的舊紀錄顯示 */
+  | '調整簽核鎖門檻'
 
 /**
  * 管理員操作紀錄：只能新增，不能修改或刪除（append-only，由資料層保證：
@@ -284,7 +284,7 @@ export interface AdminSession {
 }
 
 export interface State {
-  version: 15
+  version: 16
   seededAt: string
   institutions: Institution[]
   addresses: SigningAddress[]
