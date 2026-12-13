@@ -245,7 +245,7 @@ public class InstitutionAdminService {
     /**
      * 變更簽名地址：請 HSM 產生一把新私鑰，舊地址保留為歷史、不能再簽。要確認資產已搬遷。
      * 金鑰代號是客戶編號加序號：HSM 成功、資料庫失敗時，重試會重用同一把，不會多出無主的私鑰。
-     * 簽核鎖設定（要求、門檻、未移除的位址）在同一個交易複製到新地址，寫進同一筆操作紀錄；舊地址的設定保留供查詢。
+     * 簽核鎖設定（要求與否、未移除的位址）在同一個交易複製到新地址，寫進同一筆操作紀錄；舊地址的設定保留供查詢。
      */
     public Map<String, Object> changeAddress(Principal p, String id, String password, String reason, Boolean assetsMigrated) {
         if (!Boolean.TRUE.equals(assetsMigrated)) throw new AdminException(400, "ASSETS_NOT_CONFIRMED", "請先與客戶確認資產已搬遷到新地址，並勾選確認。");
@@ -290,16 +290,17 @@ public class InstitutionAdminService {
 
     /**
      * 把舊地址的簽核鎖設定複製到新地址（要在交易內、客戶列已鎖定時呼叫）。新地址的簽核鎖位址沿用原本的登記時間與持有證明，
-     * 設定的更新時間與更新人是這次變更。沒有任何簽核鎖位址時不複製（新地址就是預設的不要求）。回傳寫進操作紀錄的說明。
+     * 設定的更新時間與更新人是這次變更。不要求且沒有任何簽核鎖位址時不複製（新地址就是預設的不要求）；要求簽核鎖時即使沒有位址也照樣複製，
+     * 新地址一樣拒簽，不會因為換地址而放行。回傳寫進操作紀錄的說明。
      */
     private String copySignLock(Principal p, String from, String to, Instant now) {
         SignLockStore.Lock lock = signLocks.lock(from);
-        if (lock.keys().isEmpty()) return "";
-        signLocks.savePolicy(to, lock.policy().required(), lock.policy().threshold(), now, p.username());
+        if (lock.keys().isEmpty() && !lock.policy().required()) return "";
+        signLocks.savePolicy(to, lock.policy().required(), now, p.username());
         for (SignLockStore.Key k : lock.keys()) {
             signLocks.insertKey(new SignLockStore.Key(Ids.newId("slk"), to, k.lockAddress(), k.note(), k.proofMessage(), k.proofSignature(), k.boundAt()));
         }
-        return "；簽核鎖設定（" + (lock.policy().required() ? "要求，門檻 " + lock.policy().threshold() : "不要求") + "、" + lock.keys().size() + " 個位址）複製到新地址";
+        return "；簽核鎖設定（" + (lock.policy().required() ? "要求" : "不要求") + "、" + lock.keys().size() + " 個位址）複製到新地址";
     }
 
     /** 重新產生啟用碼：舊的 API Key 全部撤銷、未用的啟用碼作廢，客戶回到待啟用；新啟用碼只在這次回應出現。 */
@@ -630,11 +631,10 @@ public class InstitutionAdminService {
         return m;
     }
 
-    /** 沒有設定過時為 {required: false, threshold: 1, keys: [], updatedAt: null}；keys 只列未移除的，依登記時間排序。 */
+    /** 沒有設定過時為 {required: false, keys: [], updatedAt: null}；keys 只列未移除的，依登記時間排序（要求時每一個都要簽）。 */
     static Map<String, Object> signLockBody(SignLockStore.Lock lock) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("required", lock.policy().required());
-        m.put("threshold", lock.policy().threshold());
         m.put("keys", lock.keys().stream().map(k -> {
             Map<String, Object> key = new LinkedHashMap<>();
             key.put("id", k.id());

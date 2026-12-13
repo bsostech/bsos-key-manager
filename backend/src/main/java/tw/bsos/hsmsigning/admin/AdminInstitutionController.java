@@ -54,8 +54,8 @@ public class AdminInstitutionController extends AdminControllerBase {
 
     record SignLockKeyBody(String password, String lockAddress, String note, String challenge, String signature) {}
 
-    /** required、threshold 收原始 JSON 值，型別不對時回 INVALID_REQUEST（不是 INVALID_JSON）。 */
-    record SignLockBody(String password, JsonNode required, JsonNode threshold) {}
+    /** required 收原始 JSON 值，型別不對時回 INVALID_REQUEST（不是 INVALID_JSON）。 */
+    record SignLockBody(String password, JsonNode required) {}
 
     private final AdminAuthService auth;
     private final InstitutionAdminService service;
@@ -170,7 +170,7 @@ public class AdminInstitutionController extends AdminControllerBase {
     ResponseEntity<Map<String, Object>> updateSignLock(HttpServletRequest req, @PathVariable String id, @RequestBody(required = false) SignLockBody body) {
         Principal p = writer(req);
         if (body == null) throw missing();
-        return ok(signLocks.update(p, id, body.password(), body.required(), body.threshold()), null);
+        return ok(signLocks.update(p, id, body.password(), body.required()), null);
     }
 
     private Principal login(HttpServletRequest req) {

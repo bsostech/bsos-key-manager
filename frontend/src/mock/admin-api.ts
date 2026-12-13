@@ -9,7 +9,7 @@ import { defaultMailNotifications } from './mail-defaults'
 import { getState, resetStore, setState } from './store'
 import { generateSecret, otpauthUri, verifyTotp } from './totp'
 import { recoverBindingSigner } from './sign-lock'
-import { bindingProblem, LOCK_ADDRESS_RE, LOCK_NOTE_MAX, MAX_LOCK_KEYS, MAX_THRESHOLD, NO_SIGN_LOCK, shortAddress } from '@/lib/sign-lock'
+import { bindingProblem, LOCK_ADDRESS_RE, LOCK_NOTE_MAX, MAX_LOCK_KEYS, NO_SIGN_LOCK, shortAddress } from '@/lib/sign-lock'
 import { ACTIVATION_HOURS, IDLE_TIMEOUT_MINUTES, LOCK_POLICY, expireGraceKey, PasswordError, RESCUE_BACKUP_COUNT, formatFingerprint, nextInstitutionCode, normalizeFingerprint, passwordProblems } from '@/api/shared'
 import type { CompleteLoginResult, LoginFailure, LoginResult, NewInstitutionInput, RescueKit, RescueStatus, SecondFactor, SystemHealth } from '@/api/shared'
 import { isValidEmail, todayTpe } from '@/lib/format'
@@ -483,7 +483,7 @@ export async function changeAddress(session: AdminSession, institutionId: string
   const ts = now()
   const next: SigningAddress = { id: newId('adr'), institutionId, keyId: info.keyId, address: info.address, publicKey: info.publicKey, status: 'active', createdAt: ts, signLock: previous.signLock }
   setState((s) => ({ ...s, addresses: [...s.addresses.map((a) => (a.id === previous.id ? { ...a, status: 'retired' as const, retiredAt: ts } : a)), next] }))
-  log(session, '變更簽名地址', `${previous.address} → ${next.address}（HSM 金鑰代號 ${next.keyId}）；原因：${reason.trim() || '未填寫'}${previous.signLock?.keys.length ? `；簽核鎖設定（${previous.signLock.required ? `要求，門檻 ${previous.signLock.threshold}` : '不要求'}、${previous.signLock.keys.length} 個位址）複製到新地址` : ''}`, target)
+  log(session, '變更簽名地址', `${previous.address} → ${next.address}（HSM 金鑰代號 ${next.keyId}）；原因：${reason.trim() || '未填寫'}${previous.signLock?.keys.length || previous.signLock?.required ? `；簽核鎖設定（${previous.signLock.required ? '要求' : '不要求'}、${previous.signLock.keys.length} 個位址）複製到新地址` : ''}`, target)
   return { previous, next }
 }
 
@@ -582,13 +582,13 @@ export async function addSignLockKey(session: AdminSession, institutionId: strin
   const addr = activeAddressOf(institutionId)
   const lock = addr.signLock ?? NO_SIGN_LOCK
   if (lock.keys.some((k) => k.lockAddress === lockAddress)) throw new PasswordError('這個簽核鎖位址已登記在這個簽名地址底下')
-  if (lock.keys.length >= MAX_LOCK_KEYS) throw new PasswordError(`一個簽名地址最多登記 ${MAX_LOCK_KEYS} 個簽核鎖位址`)
+  if (lock.keys.length >= MAX_LOCK_KEYS) throw new PasswordError(`一個簽名地址最多登記 ${MAX_LOCK_KEYS} 個簽核鎖位址。`)
   const ts = now()
   saveSignLock(addr.id, { ...lock, keys: [...lock.keys, { id: newId('slk'), lockAddress, note, boundAt: ts }], updatedAt: ts })
   log(session, '新增簽核鎖位址', `${lockAddress}${note ? `（${note}）` : ''}，簽名地址 ${shortAddress(addr.address)}`, target)
 }
 
-/** 移除簽核鎖位址：要求簽核鎖時，移除後不得少於門檻。高風險，再驗密碼。 */
+/** 移除簽核鎖位址：要求簽核鎖時至少要留一個（要全部移除先關閉簽核鎖）。高風險，再驗密碼。 */
 export async function removeSignLockKey(session: AdminSession, institutionId: string, keyId: string, password: string) {
   const { target } = targetOf(institutionId)
   await requirePassword(session, password, '移除簽核鎖位址', target)
@@ -596,30 +596,24 @@ export async function removeSignLockKey(session: AdminSession, institutionId: st
   const lock = addr.signLock ?? NO_SIGN_LOCK
   const key = lock.keys.find((k) => k.id === keyId)
   if (!key) throw new PasswordError('簽核鎖位址不存在或已移除')
-  if (lock.required && lock.keys.length - 1 < lock.threshold) throw new PasswordError(`這個簽名地址要求 ${lock.threshold} 個簽核鎖，移除後只剩 ${lock.keys.length - 1} 個；請先調低門檻或關閉簽核鎖`)
+  if (lock.required && lock.keys.length <= 1) throw new PasswordError('這個簽名地址要求簽核鎖，至少要留一個簽核鎖位址；要全部移除請先關閉簽核鎖。')
   const ts = now()
   saveSignLock(addr.id, { ...lock, keys: lock.keys.filter((k) => k.id !== keyId), updatedAt: ts })
   log(session, '移除簽核鎖位址', `${key.lockAddress}${key.note ? `（${key.note}）` : ''}，簽名地址 ${shortAddress(addr.address)}`, target)
 }
 
-/** 設定要求與門檻（開啟、關閉、調整門檻都在這裡）。高風險，再驗密碼；同時改兩項記兩筆。 */
-export async function updateSignLock(session: AdminSession, institutionId: string, input: { required: boolean; threshold: number }, password: string) {
+/** 開啟或關閉簽核鎖：開啟後，登記的每一個簽核鎖都要簽。高風險，再驗密碼；記一筆。 */
+export async function updateSignLock(session: AdminSession, institutionId: string, input: { required: boolean }, password: string) {
   const { target } = targetOf(institutionId)
-  if (!Number.isInteger(input.threshold) || input.threshold < 1) throw new PasswordError('門檻需為正整數')
-  const before = activeAddressOf(institutionId).signLock ?? NO_SIGN_LOCK
-  await requirePassword(session, password, before.required !== input.required ? (input.required ? '開啟簽核鎖' : '關閉簽核鎖') : '調整簽核鎖門檻', target)
+  await requirePassword(session, password, input.required ? '開啟簽核鎖' : '關閉簽核鎖', target)
   const addr = activeAddressOf(institutionId)
   const lock = addr.signLock ?? NO_SIGN_LOCK
-  if (lock.required === input.required && lock.threshold === input.threshold) throw new PasswordError('設定沒有變更')
-  if (input.threshold > MAX_THRESHOLD) throw new PasswordError(`門檻最多 ${MAX_THRESHOLD} 個`)
-  const max = Math.max(lock.keys.length, 1)
-  if (input.threshold > max) throw new PasswordError(`門檻不能超過已登記的簽核鎖位址數（${lock.keys.length} 個）`)
-  if (input.required && lock.keys.length < input.threshold) throw new PasswordError(`已登記的簽核鎖位址（${lock.keys.length} 個）未達門檻 ${input.threshold}，不能開啟`)
+  if (lock.required === input.required) throw new PasswordError('簽核鎖設定沒有變更。')
+  if (input.required && lock.keys.length === 0) throw new PasswordError('還沒有登記簽核鎖位址，不能開啟。')
   const ts = now()
-  saveSignLock(addr.id, { ...lock, required: input.required, threshold: input.threshold, updatedAt: ts })
+  saveSignLock(addr.id, { ...lock, required: input.required, updatedAt: ts })
   const where = `簽名地址 ${shortAddress(addr.address)}`
-  if (lock.required !== input.required) log(session, input.required ? '開啟簽核鎖' : '關閉簽核鎖', `${input.required ? `開啟，門檻 ${input.threshold}` : '關閉'}，${where}`, target)
-  if (lock.threshold !== input.threshold) log(session, '調整簽核鎖門檻', `${lock.threshold} → ${input.threshold}，${where}`, target)
+  log(session, input.required ? '開啟簽核鎖' : '關閉簽核鎖', input.required ? `開啟（登記 ${lock.keys.length} 個，每一個都要簽），${where}` : `關閉，${where}`, target)
 }
 
 /**

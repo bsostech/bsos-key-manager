@@ -83,7 +83,7 @@ export const institutions: Institutions = {
   }),
 
   updateSignLock: (_session, id, input, password) => run(async () => {
-    applyInstitution(await request<Json>('PUT', path(id, '/sign-lock'), { password, required: input.required, threshold: input.threshold }))
+    applyInstitution(await request<Json>('PUT', path(id, '/sign-lock'), { password, required: input.required }))
   }),
 
   updateMailNotification: (_session, id, patch) => run(async () => {

@@ -79,7 +79,7 @@ export function InstitutionsPage({ session, onViewCalls }: { session: AdminSessi
                     {address ? (
                       <span className="inline-flex items-center gap-2 whitespace-nowrap">
                         <Mono value={address} short={shortAddress(address)} className="[&_button]:opacity-0 [&_button]:transition-opacity group-hover:[&_button]:opacity-100 focus-within:[&_button]:opacity-100" />
-                        {lockLabel && <Badge tone="neutral" title="此簽名地址要求簽核鎖：每一筆簽名請求須附足夠的已登記簽核鎖簽名">{lockLabel}</Badge>}
+                        {lockLabel && <Badge tone="neutral" title="此簽名地址要求簽核鎖：每一筆簽名請求須有每一個已登記簽核鎖的簽名">{lockLabel}</Badge>}
                       </span>
                     ) : '—'}
                   </td>

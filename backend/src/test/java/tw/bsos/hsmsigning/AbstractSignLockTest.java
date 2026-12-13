@@ -127,8 +127,8 @@ abstract class AbstractSignLockTest extends AdminTestBase {
         return send(req(put("/admin/institutions/" + c.id() + "/sign-lock"), json));
     }
 
-    MvcResult putLock(Customer c, boolean required, int threshold) throws Exception {
-        return putLock(c, "{\"password\":\"" + PASSWORD + "\",\"required\":" + required + ",\"threshold\":" + threshold + "}");
+    MvcResult putLock(Customer c, boolean required) throws Exception {
+        return putLock(c, "{\"password\":\"" + PASSWORD + "\",\"required\":" + required + "}");
     }
 
     MvcResult removeLock(Customer c, String keyId, String password) throws Exception {
@@ -140,10 +140,18 @@ abstract class AbstractSignLockTest extends AdminTestBase {
         throw new AssertionError("沒有登記 " + lock.address());
     }
 
-    /** 登記這些簽核鎖並開啟要求。 */
-    void requireLock(Customer c, int threshold, TestSigner... locks) throws Exception {
+    /** 登記這些簽核鎖並開啟要求（之後每一個都要簽）。 */
+    void requireLock(Customer c, TestSigner... locks) throws Exception {
         for (TestSigner l : locks) assertThat(status(addLock(c, l, null))).isEqualTo(200);
-        assertThat(status(putLock(c, true, threshold))).isEqualTo(200);
+        assertThat(status(putLock(c, true))).isEqualTo(200);
+    }
+
+    String errorMessage(MvcResult r) throws Exception {
+        return body(r).get("error").get("message").asString();
+    }
+
+    List<String> approvals(Customer c, String hash, TestSigner... locks) {
+        return java.util.Arrays.stream(locks).map(l -> approve(l, c.address(), hash)).toList();
     }
 
     static String digest(String seed) {
@@ -220,7 +228,7 @@ abstract class AbstractSignLockTest extends AdminTestBase {
     void withoutSignLockApprovalsAreFormatCheckedButNotVerifiedOrStored() throws Exception {
         Customer c = customer();
         JsonNode lock = detail(c.id()).get("signLock");
-        assertThat(lock.toString()).isEqualTo("{\"required\":false,\"threshold\":1,\"keys\":[],\"updatedAt\":null}");
+        assertThat(lock.toString()).isEqualTo("{\"required\":false,\"keys\":[],\"updatedAt\":null}");
 
         String hash = digest("plain");
         String unrecoverable = "0x" + "00".repeat(64) + "1b";   // 格式正確、還原不出簽名者：不要求時不還原，所以不報錯
@@ -244,61 +252,95 @@ abstract class AbstractSignLockTest extends AdminTestBase {
     }
 
     @Test
-    void whenRequiredASignNeedsEnoughDistinctRegisteredApprovals() throws Exception {
+    void whenRequiredEveryRegisteredLockMustSign() throws Exception {
         Customer c = customer(), other = customer();
-        requireLock(c, 2, A, B);
+        requireLock(c, A, B, C);
         String hash = digest("transfer 1");
 
         MvcResult none = send(sign(c, hash, null, null));
         assertError(none, 403, "LOCK_APPROVAL_INSUFFICIENT");
-        assertThat(body(none).get("error").get("message").asString()).contains("需要 2 個簽核鎖簽名", "有效 0 個");
+        assertThat(errorMessage(none)).isEqualTo("這個簽名地址要求簽核鎖：登記的 3 個簽核鎖都要簽名，有效 0 個");
         Map<String, Object> log = logOf(none);
         assertThat(log.get("error_code")).isEqualTo("LOCK_APPROVAL_INSUFFICIENT");
         assertThat(((Number) log.get("http_status")).intValue()).isEqualTo(403);
         assertThat(log.get("institution_id")).isEqualTo(c.id());
 
-        assertThat(body(send(sign(c, hash, null, List.of(approve(A, c.address(), hash))))).get("error").get("message").asString()).contains("有效 1 個");
+        assertThat(errorMessage(send(sign(c, hash, null, approvals(c, hash, A))))).contains("有效 1 個");
+        // 登記 3 個、簽了 2 個：不夠
+        MvcResult twoOfThree = send(sign(c, hash, null, approvals(c, hash, A, C)));
+        assertError(twoOfThree, 403, "LOCK_APPROVAL_INSUFFICIENT");
+        assertThat(errorMessage(twoOfThree)).contains("登記的 3 個簽核鎖都要簽名", "有效 2 個");
         // 同一個人簽兩次（含 v 寫成 0／1 的同一個簽章）、沒登記的人：都不算
         String a = approve(A, c.address(), hash);
         String aAgain = a.substring(0, 130) + "%02x".formatted(Integer.parseInt(a.substring(130), 16) - 27);
-        MvcResult dup = send(sign(c, hash, null, List.of(a, aAgain, a, approve(OUTSIDER, c.address(), hash))));
+        MvcResult dup = send(sign(c, hash, null, List.of(a, aAgain, a, approve(B, c.address(), hash), approve(OUTSIDER, c.address(), hash))));
         assertError(dup, 403, "LOCK_APPROVAL_INSUFFICIENT");
-        assertThat(body(dup).get("error").get("message").asString()).contains("有效 1 個");
+        assertThat(errorMessage(dup)).contains("有效 2 個");
         // 常見錯誤：把 52 bytes 的十六進位字串當文字簽
         String text = c.address() + hash.substring(2);
-        assertThat(body(send(sign(c, hash, null, List.of(A.signText(text), B.signText(text))))).get("error").get("message").asString()).contains("有效 0 個");
+        assertThat(errorMessage(send(sign(c, hash, null, List.of(A.signText(text), B.signText(text), C.signText(text)))))).contains("有效 0 個");
         // 批准綁簽名地址：對別的地址簽的同一個摘要不算
-        assertThat(body(send(sign(c, hash, null, List.of(approve(A, other.address(), hash), approve(B, other.address(), hash))))).get("error").get("message").asString())
+        assertThat(errorMessage(send(sign(c, hash, null, List.of(approve(A, other.address(), hash), approve(B, other.address(), hash), approve(C, other.address(), hash))))))
             .contains("有效 0 個");
         // 批准綁摘要：對別的摘要簽的不算
         String otherHash = digest("transfer 2");
-        assertThat(body(send(sign(c, hash, null, List.of(approve(A, c.address(), otherHash), approve(B, c.address(), otherHash))))).get("error").get("message").asString())
-            .contains("有效 0 個");
+        assertThat(errorMessage(send(sign(c, hash, null, approvals(c, otherHash, A, B, C))))).contains("有效 0 個");
         assertThat(hsm.signCalls.get()).as("沒送 HSM").isZero();
         assertThat(signRequests(c)).as("被簽核鎖擋下的不留簽名紀錄").isZero();
 
         // 要求簽核鎖時才還原：格式正確但還原不出簽名者回 400
         MvcResult unrecoverable = send(sign(c, hash, null, List.of(a, a.substring(0, 130) + "1d")));
         assertError(unrecoverable, 400, "INVALID_LOCK_SIGNATURE");
-        assertThat(body(unrecoverable).get("error").get("message").asString()).contains("approvals[1]");
+        assertThat(errorMessage(unrecoverable)).contains("approvals[1]");
 
-        MvcResult ok = send(sign(c, hash, null, List.of(approve(B, c.address(), hash), a, approve(OUTSIDER, c.address(), hash))));
+        // 三個都簽，再多一個沒登記的簽名：多的不算數、也不會因此被拒
+        MvcResult ok = send(sign(c, hash, null, List.of(approve(C, c.address(), hash), approve(B, c.address(), hash), a, approve(OUTSIDER, c.address(), hash))));
         assertThat(ok.getResponse().getStatus()).as(ok.getResponse().getContentAsString()).isEqualTo(200);
         JsonNode signed = body(ok);
-        assertThat(strings(signed.get("approvedBy"))).as("小寫、依位址排序").containsExactlyElementsOf(sorted(A.address(), B.address()));
+        List<String> all = sorted(A.address(), B.address(), C.address());
+        assertThat(strings(signed.get("approvedBy"))).as("只列登記的、小寫、依位址排序").containsExactlyElementsOf(all);
         assertThat(signed.get("status").asString()).isEqualTo("signed");
         String id = signed.get("id").asString();
-        assertThat(storedApprovals(id)).containsExactlyElementsOf(sorted(A.address(), B.address()));
+        assertThat(storedApprovals(id)).containsExactlyElementsOf(all);
         assertThat(hsm.signCalls.get()).isEqualTo(1);
         Map<String, Object> okLog = logOf(ok);
-        assertThat((String) okLog.get("summary")).contains("（簽核鎖 2 個）");
+        assertThat((String) okLog.get("summary")).contains("（簽核鎖 3 個）");
         assertThat((String) okLog.get("request_body")).as("呼叫紀錄留下送來的簽核鎖簽名").contains(a);
 
-        assertThat(strings(clientGet(c, "/v1/sign-requests/" + id).get("approvedBy"))).containsExactlyElementsOf(sorted(A.address(), B.address()));
+        assertThat(strings(clientGet(c, "/v1/sign-requests/" + id).get("approvedBy"))).containsExactlyElementsOf(all);
         JsonNode list = clientGet(c, "/v1/sign-requests").get("data");
         assertThat(list).hasSize(1);
-        assertThat(strings(list.get(0).get("approvedBy"))).containsExactlyElementsOf(sorted(A.address(), B.address()));
+        assertThat(strings(list.get(0).get("approvedBy"))).containsExactlyElementsOf(all);
         assertThat(clientGet(other, "/v1/sign-requests").get("data")).isEmpty();
+    }
+
+    @Test
+    void requiredWithoutAnyRegisteredLockRefusesToSign() throws Exception {
+        // 後台不讓這種狀態出現（沒有位址不能開啟、要求時不能移除最後一個），資料被直接改過時也不能因為「沒有人要簽」就放行
+        Customer c = customer();
+        app().update("insert into custody.address_sign_lock (address, required, updated_at, updated_by) values (?, ?, ?, 'admin')",
+            c.address(), true, java.time.OffsetDateTime.ofInstant(clock.instant(), java.time.ZoneOffset.UTC));
+        String hash = digest("no keys");
+        for (List<String> approvals : java.util.Arrays.asList(null, List.of(approve(A, c.address(), hash)))) {
+            MvcResult r = send(sign(c, hash, null, approvals));
+            assertError(r, 403, "LOCK_APPROVAL_INSUFFICIENT");
+            assertThat(errorMessage(r)).isEqualTo("這個簽名地址要求簽核鎖，但沒有登記簽核鎖位址");
+        }
+        assertThat(hsm.signCalls.get()).as("沒送 HSM").isZero();
+        assertThat(signRequests(c)).as("不留簽名紀錄").isZero();
+        assertThat(clientGet(c, "/v1/addresses").get("data").get(0).get("signLock").toString()).isEqualTo("{\"required\":true,\"lockAddresses\":[]}");
+
+        // 變更簽名地址也不能因此放行：要求照樣複製到新地址
+        MvcResult changed = send(req(post("/admin/institutions/" + c.id() + "/address"), "{\"password\":\"" + PASSWORD + "\",\"reason\":\"輪替\",\"assetsMigrated\":true}"));
+        assertThat(status(changed)).as(changed.getResponse().getContentAsString()).isEqualTo(200);
+        assertThat(body(changed).get("signLock").get("required").asBoolean()).isTrue();
+        Customer moved = new Customer(c.id(), c.code(), body(changed).get("addressChange").get("next").get("address").asString(), c.client());
+        assertError(send(sign(moved, hash, null, null)), 403, "LOCK_APPROVAL_INSUFFICIENT");
+        assertThat(hsm.signCalls.get()).as("沒送 HSM").isZero();
+
+        // 後台關閉後照現行流程簽名
+        okDetail(moved, putLock(moved, false));
+        assertThat(okSign(sign(moved, hash, null, null)).get("approvedBy")).isEmpty();
     }
 
     @Test
@@ -318,7 +360,7 @@ abstract class AbstractSignLockTest extends AdminTestBase {
     @Test
     void idempotencyTreatsApprovalsAsContentAndReplaysBeforeTheLockCheck() throws Exception {
         Customer c = customer();
-        requireLock(c, 2, A, B, C);
+        requireLock(c, A, B);
         String hash = digest("idem");
         String a = approve(A, c.address(), hash), b = approve(B, c.address(), hash), cc = approve(C, c.address(), hash);
 
@@ -331,8 +373,8 @@ abstract class AbstractSignLockTest extends AdminTestBase {
         assertError(send(sign(c, hash, "k-lock", null)), 409, "IDEMPOTENCY_CONFLICT");
         assertThat(hsm.signCalls.get()).isEqualTo(1);
 
-        // 冪等代號在簽核鎖門檻之前：門檻調高後，同鍵同內容仍回原結果
-        assertThat(status(putLock(c, true, 3))).isEqualTo(200);
+        // 冪等代號在簽核鎖檢查之前：再登記一個簽核鎖（原本兩個的簽名不再足夠）後，同鍵同內容仍回原結果
+        assertThat(status(addLock(c, C, null))).isEqualTo(200);
         assertThat(okSign(sign(c, hash, "k-lock", List.of(a, b))).get("replayed").asBoolean()).isTrue();
 
         // 被簽核鎖擋下不占住代號：補齊批准後同一個代號簽得成
@@ -353,7 +395,7 @@ abstract class AbstractSignLockTest extends AdminTestBase {
     @Test
     void anHsmFailureAfterTheLockCheckRecordsWhoApprovedTheAttempt() throws Exception {
         Customer c = customer();
-        requireLock(c, 1, A);
+        requireLock(c, A);
         String hash = digest("hsm down");
         hsm.down = true;
         assertError(send(sign(c, hash, null, List.of(approve(A, c.address(), hash)))), 503, "HSM_UNAVAILABLE");
@@ -370,11 +412,9 @@ abstract class AbstractSignLockTest extends AdminTestBase {
         advance(Duration.ofSeconds(5));
         assertThat(status(addLock(c, A, "經辦"))).isEqualTo(200);
         assertThat(clientGet(c, "/v1/addresses").get("data").get(0).get("signLock").toString()).as("登記了但沒開啟").isEqualTo("{\"required\":false}");
-        assertThat(status(putLock(c, true, 2))).isEqualTo(200);
+        assertThat(status(putLock(c, true))).isEqualTo(200);
         JsonNode lock = clientGet(c, "/v1/addresses").get("data").get(0).get("signLock");
-        assertThat(lock.get("required").asBoolean()).isTrue();
-        assertThat(lock.get("threshold").asInt()).isEqualTo(2);
-        assertThat(strings(lock.get("lockAddresses"))).containsExactly(B.address(), A.address());
+        assertThat(lock.toString()).as("列出的每一個都要簽，不回 threshold").isEqualTo("{\"required\":true,\"lockAddresses\":[\"" + B.address() + "\",\"" + A.address() + "\"]}");
         assertThat(lockAddressesOf(detail(c.id()))).as("後台也依登記時間排序").containsExactly(B.address(), A.address());
     }
 
@@ -386,7 +426,7 @@ abstract class AbstractSignLockTest extends AdminTestBase {
         JsonNode out = okDetail(c, addLock(c, addJson(PASSWORD, checksum, " 經辦 ", challenge, A.signText(challenge))));
         JsonNode lock = out.get("signLock");
         assertThat(lock.get("required").asBoolean()).isFalse();
-        assertThat(lock.get("threshold").asInt()).isEqualTo(1);
+        assertThat(lock.has("threshold")).isFalse();
         assertThat(lock.get("keys")).hasSize(1);
         JsonNode key = lock.get("keys").get(0);
         assertThat(key.get("id").asString()).startsWith("slk_");
@@ -442,73 +482,101 @@ abstract class AbstractSignLockTest extends AdminTestBase {
     }
 
     @Test
-    void anAddressTakesAtMostTwentyLockKeys() throws Exception {
+    void anAddressTakesAtMostTenLockKeysAndAllTenCanSign() throws Exception {
+        // 每一個都要簽，一筆請求最多附 10 個簽核鎖簽名：登記第 11 個就永遠簽不過
         Customer c = customer();
-        for (int i = 0; i < 20; i++) assertThat(status(addLock(c, TestSigner.random(), null))).isEqualTo(200);
-        assertAdminError(addLock(c, TestSigner.random(), null), 409, "LOCK_THRESHOLD_INVALID");
-        assertThat(detail(c.id()).get("signLock").get("keys")).hasSize(20);
-        // 門檻最多 10：一筆請求最多附 10 個簽核鎖簽名，再高就永遠簽不過
-        assertAdminError(putLock(c, true, 11), 409, "LOCK_THRESHOLD_INVALID");
-        assertAdminError(putLock(c, false, 11), 409, "LOCK_THRESHOLD_INVALID");
-        assertThat(status(putLock(c, true, 10))).isEqualTo(200);
+        List<TestSigner> locks = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            TestSigner l = TestSigner.random();
+            assertThat(status(addLock(c, l, null))).isEqualTo(200);
+            locks.add(l);
+        }
+        MvcResult eleventh = addLock(c, TestSigner.random(), null);
+        assertAdminError(eleventh, 409, "LOCK_KEY_COUNT_INVALID");
+        assertThat(errorMessage(eleventh)).isEqualTo("一個簽名地址最多登記 10 個簽核鎖位址。");
+        assertThat(detail(c.id()).get("signLock").get("keys")).hasSize(10);
+        assertThat(status(putLock(c, true))).isEqualTo(200);
+
+        String hash = digest("ten");
+        TestSigner[] all = locks.toArray(TestSigner[]::new);
+        assertError(send(sign(c, hash, null, approvals(c, hash, java.util.Arrays.copyOf(all, 9)))), 403, "LOCK_APPROVAL_INSUFFICIENT");
+        JsonNode signed = okSign(sign(c, hash, null, approvals(c, hash, all)));
+        assertThat(signed.get("approvedBy")).hasSize(10);
     }
 
     @Test
-    void requiredThresholdAndRemovalFollowTheRules() throws Exception {
+    void turningTheLockOnAndOffAndRemovingKeysFollowTheRules() throws Exception {
         Customer c = customer();
-        assertAdminError(putLock(c, false, 1), 409, "INVALID_STATE");
-        assertAdminError(putLock(c, true, 1), 409, "LOCK_THRESHOLD_INVALID");   // 沒有位址不能開啟
-        assertAdminError(putLock(c, false, 2), 409, "LOCK_THRESHOLD_INVALID");
-        for (String bad : List.of("\"required\":\"yes\",\"threshold\":1", "\"threshold\":1", "\"required\":true", "\"required\":true,\"threshold\":0",
-            "\"required\":true,\"threshold\":-1", "\"required\":true,\"threshold\":1.5", "\"required\":true,\"threshold\":\"2\"", "\"required\":null,\"threshold\":1")) {
+        assertAdminError(putLock(c, false), 409, "INVALID_STATE");
+        MvcResult noKeys = putLock(c, true);
+        assertAdminError(noKeys, 409, "LOCK_KEY_COUNT_INVALID");   // 沒有位址不能開啟
+        assertThat(errorMessage(noKeys)).isEqualTo("還沒有登記簽核鎖位址，不能開啟。");
+        for (String bad : List.of("\"required\":\"yes\"", "\"required\":\"true\"", "\"required\":1", "\"required\":null", "\"threshold\":1",
+            "\"other\":true")) {
             assertAdminError(putLock(c, "{\"password\":\"" + PASSWORD + "\"," + bad + "}"), 400, "INVALID_REQUEST");
         }
+        assertAdminError(putLock(c, "{\"password\":\"" + PASSWORD + "\"}"), 400, "INVALID_REQUEST");
 
         assertThat(status(addLock(c, A, "經辦"))).isEqualTo(200);
         assertThat(status(addLock(c, B, "覆核"))).isEqualTo(200);
+        assertThat(status(addLock(c, C, "主管"))).isEqualTo(200);
         int mailsBefore = mails(c.id(), "sign-lock-changed").size();
 
-        assertAdminError(putLock(c, "{\"password\":\"" + WRONG + "\",\"required\":true,\"threshold\":2}"), 401, "PASSWORD_INVALID");
-        assertThat(logRows("SIGN_LOCK_ENABLE", "failed")).as("密碼驗錯記成這次主要的動作").isEqualTo(1);
+        assertAdminError(putLock(c, "{\"password\":\"" + WRONG + "\",\"required\":true}"), 401, "PASSWORD_INVALID");
+        assertThat(logRows("SIGN_LOCK_ENABLE", "failed")).isEqualTo(1);
 
-        JsonNode on = okDetail(c, putLock(c, true, 2)).get("signLock");
+        // 舊版畫面多帶的 threshold 直接忽略
+        JsonNode on = okDetail(c, putLock(c, "{\"password\":\"" + PASSWORD + "\",\"required\":true,\"threshold\":1}")).get("signLock");
         assertThat(on.get("required").asBoolean()).isTrue();
-        assertThat(on.get("threshold").asInt()).isEqualTo(2);
-        assertThat(logRows("SIGN_LOCK_ENABLE", "ok")).as("既開啟又改門檻記兩筆").isEqualTo(1);
-        assertThat(logRows("SIGN_LOCK_THRESHOLD", "ok")).isEqualTo(1);
-        assertThat(app().queryForObject("select detail from custody.admin_log where seq > ? and action = 'SIGN_LOCK_THRESHOLD'", String.class, logBase)).startsWith("1 → 2");
+        assertThat(on.has("threshold")).isFalse();
+        assertThat(logRows("SIGN_LOCK_ENABLE", "ok")).as("一次設定一筆紀錄").isEqualTo(1);
+        assertThat(app().queryForObject("select detail from custody.admin_log where seq > ? and action = 'SIGN_LOCK_ENABLE' and result = 'ok'", String.class, logBase))
+            .isEqualTo("開啟（登記 3 個，每一個都要簽），簽名地址 " + c.address().substring(0, 6) + "…" + c.address().substring(c.address().length() - 4));
         List<Map<String, Object>> made = mails(c.id(), "sign-lock-changed");
         assertThat(made).as("通知信一個操作一封").hasSize(mailsBefore + 1);
-        assertThat(made.stream().map(m -> (String) m.get("body")).toList()).anyMatch(b -> b.contains("開啟簽核鎖，門檻 2"));
+        assertThat(made.stream().map(m -> (String) m.get("body")).toList()).anyMatch(b -> b.contains("開啟簽核鎖（登記的 3 個簽核鎖每一個都要簽）"));
+        MvcResult same = putLock(c, true);
+        assertAdminError(same, 409, "INVALID_STATE");
+        assertThat(errorMessage(same)).isEqualTo("簽核鎖設定沒有變更。");
 
-        assertAdminError(putLock(c, true, 3), 409, "LOCK_THRESHOLD_INVALID");
-        assertAdminError(putLock(c, true, 2), 409, "INVALID_STATE");
-        assertAdminError(removeLock(c, keyIdOf(c, A), PASSWORD), 409, "LOCK_THRESHOLD_INVALID");   // 移除後少於門檻
+        // 要求時可以移除，只要至少留一個；留下的就夠
+        assertThat(lockAddressesOf(okDetail(c, removeLock(c, keyIdOf(c, A), PASSWORD)))).containsExactlyInAnyOrder(B.address(), C.address());
+        String hash = digest("after remove");
+        assertThat(strings(okSign(sign(c, hash, null, approvals(c, hash, B, C))).get("approvedBy"))).containsExactlyElementsOf(sorted(B.address(), C.address()));
         assertAdminError(removeLock(c, "slk_nope", PASSWORD), 404, "LOCK_KEY_NOT_FOUND");
-        assertAdminError(removeLock(c, keyIdOf(c, A), WRONG), 401, "PASSWORD_INVALID");
+        assertAdminError(removeLock(c, keyIdOf(c, B), WRONG), 401, "PASSWORD_INVALID");
         assertThat(logRows("SIGN_LOCK_KEY_REMOVE", "failed")).isEqualTo(1);
+        okDetail(c, removeLock(c, keyIdOf(c, B), PASSWORD));
+        MvcResult last = removeLock(c, keyIdOf(c, C), PASSWORD);
+        assertAdminError(last, 409, "LOCK_KEY_COUNT_INVALID");   // 要求時不能移除最後一個
+        assertThat(errorMessage(last)).isEqualTo("這個簽名地址要求簽核鎖，至少要留一個簽核鎖位址；要全部移除請先關閉簽核鎖。");
+        assertThat(logRows("SIGN_LOCK_KEY_REMOVE", "ok")).isEqualTo(2);
 
-        okDetail(c, putLock(c, true, 1));
-        assertThat(logRows("SIGN_LOCK_THRESHOLD", "ok")).isEqualTo(2);
-        assertThat(lockAddressesOf(okDetail(c, removeLock(c, keyIdOf(c, A), PASSWORD)))).containsExactly(B.address());
-        assertThat(logRows("SIGN_LOCK_KEY_REMOVE", "ok")).isEqualTo(1);
+        // 要求時新增的位址立即生效：原本的簽名不再足夠
+        assertThat(status(addLock(c, A, "經辦"))).isEqualTo(200);
+        String hash2 = digest("after add");
+        MvcResult oldSet = send(sign(c, hash2, null, approvals(c, hash2, C)));
+        assertError(oldSet, 403, "LOCK_APPROVAL_INSUFFICIENT");
+        assertThat(errorMessage(oldSet)).contains("登記的 2 個簽核鎖都要簽名", "有效 1 個");
+        assertThat(strings(okSign(sign(c, hash2, null, approvals(c, hash2, C, A))).get("approvedBy"))).containsExactlyElementsOf(sorted(A.address(), C.address()));
 
-        JsonNode off = okDetail(c, putLock(c, false, 1)).get("signLock");
+        JsonNode off = okDetail(c, putLock(c, false)).get("signLock");
         assertThat(off.get("required").asBoolean()).isFalse();
         assertThat(logRows("SIGN_LOCK_DISABLE", "ok")).isEqualTo(1);
-        okDetail(c, removeLock(c, keyIdOf(c, B), PASSWORD));   // 不要求時可以移除到 0 個
+        assertThat(app().queryForObject("select detail from custody.admin_log where seq > ? and action = 'SIGN_LOCK_DISABLE'", String.class, logBase)).startsWith("關閉，簽名地址 ");
+        okDetail(c, removeLock(c, keyIdOf(c, C), PASSWORD));   // 不要求時可以移除到 0 個
+        okDetail(c, removeLock(c, keyIdOf(c, A), PASSWORD));
         assertThat(detail(c.id()).get("signLock").get("keys")).isEmpty();
+        assertThat(count("select count(*) from custody.admin_log where seq > ? and action = 'SIGN_LOCK_THRESHOLD'", logBase)).as("不再寫入").isZero();
 
         List<String> bodies = mails(c.id(), "sign-lock-changed").stream().map(m -> (String) m.get("body")).toList();
-        assertThat(bodies).hasSize(mailsBefore + 5);
-        assertThat(bodies).anyMatch(b -> b.contains("調整簽核鎖門檻：2 → 1"));
+        assertThat(bodies).hasSize(mailsBefore + 7);
         assertThat(bodies).anyMatch(b -> b.contains("移除簽核鎖位址 " + A.address() + "（經辦）"));
         assertThat(bodies).anyMatch(b -> b.contains("關閉簽核鎖"));
-        bodies.forEach(b -> assertThat(b).doesNotContain("{{"));
+        bodies.forEach(b -> assertThat(b).doesNotContain("{{").doesNotContain("門檻"));
 
         // 關閉後照現行流程簽名
-        String hash = digest("after off");
-        assertThat(okSign(sign(c, hash, null, null)).get("approvedBy")).isEmpty();
+        assertThat(okSign(sign(c, digest("after off"), null, null)).get("approvedBy")).isEmpty();
     }
 
     @Test
@@ -517,7 +585,7 @@ abstract class AbstractSignLockTest extends AdminTestBase {
         assertThat(status(addLock(c, A, "經辦"))).isEqualTo(200);
         advance(Duration.ofSeconds(5));
         assertThat(status(addLock(c, B, "覆核"))).isEqualTo(200);
-        assertThat(status(putLock(c, true, 2))).isEqualTo(200);
+        assertThat(status(putLock(c, true))).isEqualTo(200);
         JsonNode before = detail(c.id()).get("signLock");
 
         MvcResult changed = send(req(post("/admin/institutions/" + c.id() + "/address"), "{\"password\":\"" + PASSWORD + "\",\"reason\":\"輪替\",\"assetsMigrated\":true}"));
@@ -525,7 +593,7 @@ abstract class AbstractSignLockTest extends AdminTestBase {
         String next = body(changed).get("addressChange").get("next").get("address").asString();
         JsonNode after = body(changed).get("signLock");
         assertThat(after.get("required").asBoolean()).isTrue();
-        assertThat(after.get("threshold").asInt()).isEqualTo(2);
+        assertThat(after.has("threshold")).isFalse();
         assertThat(after.get("keys")).hasSize(2);
         for (int i = 0; i < 2; i++) {
             JsonNode was = before.get("keys").get(i), now = after.get("keys").get(i);
@@ -535,7 +603,7 @@ abstract class AbstractSignLockTest extends AdminTestBase {
             assertThat(now.get("id")).isNotEqualTo(was.get("id"));
         }
         assertThat(app().queryForObject("select detail from custody.admin_log where seq > ? and action = 'ADDRESS_CHANGE'", String.class, logBase))
-            .contains("簽核鎖設定（要求，門檻 2、2 個位址）複製到新地址");
+            .contains("簽核鎖設定（要求、2 個位址）複製到新地址");
 
         JsonNode addresses = clientGet(c, "/v1/addresses").get("data");
         assertThat(addresses).hasSize(2);
@@ -544,17 +612,19 @@ abstract class AbstractSignLockTest extends AdminTestBase {
             assertThat(strings(a.get("signLock").get("lockAddresses"))).containsExactly(A.address(), B.address());
         }
 
-        // 新地址的批准要對新地址簽；舊地址停止簽名
+        // 新地址的批准要對新地址簽、兩個都要簽；舊地址停止簽名
         String hash = digest("after change");
         Customer moved = new Customer(c.id(), c.code(), next, c.client());
         assertError(send(sign(moved, hash, null, List.of(approve(A, c.address(), hash), approve(B, c.address(), hash)))), 403, "LOCK_APPROVAL_INSUFFICIENT");
+        assertError(send(sign(moved, hash, null, List.of(approve(A, next, hash)))), 403, "LOCK_APPROVAL_INSUFFICIENT");
         assertThat(strings(okSign(sign(moved, hash, null, List.of(approve(A, next, hash), approve(B, next, hash)))).get("approvedBy")))
             .containsExactlyElementsOf(sorted(A.address(), B.address()));
         assertError(send(sign(c, hash, null, List.of(approve(A, c.address(), hash), approve(B, c.address(), hash)))), 410, "ADDRESS_RETIRED");
 
         // 之後的操作只動新地址：舊地址的設定不變
-        assertThat(status(putLock(moved, true, 1))).isEqualTo(200);
-        assertThat(app().queryForObject("select threshold from custody.address_sign_lock where address = ?", Integer.class, c.address())).isEqualTo(2);
+        assertThat(status(putLock(moved, false))).isEqualTo(200);
+        assertThat(app().queryForObject("select required from custody.address_sign_lock where address = ?", Boolean.class, c.address())).isTrue();
+        assertThat(app().queryForObject("select required from custody.address_sign_lock where address = ?", Boolean.class, next)).isFalse();
     }
 
     int count(String sql, Object... args) {

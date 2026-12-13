@@ -60,7 +60,7 @@ public class AccountService {
     }
 
     /**
-     * 唯讀的簽核鎖狀態：要求時 {required, threshold, lockAddresses}（依登記時間排序），不要求時只有 {required: false}。
+     * 唯讀的簽核鎖狀態：要求時 {required: true, lockAddresses}（依登記時間排序，每一個都要簽），不要求時只有 {required: false}。
      * 已停用的舊地址照樣回它保留下來的設定。
      */
     private Map<String, Object> signLock(String address) {
@@ -68,7 +68,6 @@ public class AccountService {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("required", policy.required());
         if (policy.required()) {
-            m.put("threshold", policy.threshold());
             m.put("lockAddresses", signLocks.activeKeys(address).stream().map(SignLockStore.Key::lockAddress).toList());
         }
         return m;

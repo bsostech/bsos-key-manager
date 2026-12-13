@@ -3,8 +3,6 @@ package tw.bsos.hsmsigning.admin;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -27,7 +25,7 @@ import tw.bsos.hsmsigning.signlock.SignLockStore.Key;
 import tw.bsos.hsmsigning.signlock.SignLockStore.Lock;
 
 /**
- * 後台「簽核鎖」設定：新增、移除簽核鎖位址，設定要求與門檻。
+ * 後台「簽核鎖」設定：新增、移除簽核鎖位址，開啟或關閉簽核鎖。要求簽核鎖時，登記的（未移除的）位址每一個都要簽。
  * 設定掛在客戶目前的簽名地址上，只在後台由人工操作；三個操作都要再輸入密碼，寫操作紀錄並在同一個交易產生「簽核鎖設定變更」通知信。
  * 做法與其他客戶操作相同：輸入檢查 → 密碼閘門（在開交易之前，見 {@link AdminGate}）→ 一個交易：鎖客戶列、重讀再判斷、改資料、寫紀錄、產生信。
  * 回應是操作後的完整客戶詳情。
@@ -67,6 +65,7 @@ public class SignLockAdminService {
     /**
      * 新增簽核鎖位址：持有人以該位址對綁定文字的 EIP-191 簽名證明位址正確、確實有人持有。
      * 綁定文字由後台畫面產生，後端只驗格式與欄位（不另外發 challenge，也沒有期限）；同一段綁定文字在同一個簽名地址底下只能用一次。
+     * 最多 {@link SignLockStore#MAX_KEYS} 個。要求簽核鎖時新增的位址立即生效：之後的每一筆簽名也要它簽。
      */
     public Map<String, Object> addKey(Principal p, String id, String password, String lockAddressIn, String noteIn, String challenge, String signature) {
         InstitutionRow before = require(id);
@@ -88,10 +87,10 @@ public class SignLockAdminService {
                 if (!activeAddress(id).equals(address)) throw proofInvalid("簽名地址剛剛變更，請重新產生綁定文字。");
                 Lock current = signLocks.lock(address);
                 if (current.lockAddresses().contains(lockAddr)) throw alreadyRegistered();
-                if (current.keys().size() >= SignLockStore.MAX_KEYS) throw thresholdInvalid("一個簽名地址最多登記 " + SignLockStore.MAX_KEYS + " 個簽核鎖位址。");
+                if (current.keys().size() >= SignLockStore.MAX_KEYS) throw keyCountInvalid("一個簽名地址最多登記 " + SignLockStore.MAX_KEYS + " 個簽核鎖位址。");
                 if (signLocks.proofUsed(address, challenge)) throw proofInvalid("這段綁定文字已經使用過，請重新產生。");
                 signLocks.insertKey(new Key(Ids.newId("slk"), address, lockAddr, note, challenge, signature.strip().toLowerCase(), now));
-                signLocks.savePolicy(address, current.policy().required(), current.policy().threshold(), now, p.username());
+                signLocks.savePolicy(address, current.policy().required(), now, p.username());
                 String what = lockAddr + (note == null ? "" : "（" + note + "）");
                 log(p, AdminAction.SIGN_LOCK_KEY_ADD, what + "，簽名地址 " + shortAddress(address), cur);
                 notify(id, address, "新增簽核鎖位址 " + what, now);
@@ -102,7 +101,7 @@ public class SignLockAdminService {
         return institutions.detail(id);
     }
 
-    /** 移除簽核鎖位址：只標記移除時間，不刪資料。要求簽核鎖時，移除後的數量不得少於門檻。 */
+    /** 移除簽核鎖位址：只標記移除時間，不刪資料。要求簽核鎖時至少要留一個（留下的每一個都要簽）；要全部移除須先關閉簽核鎖。 */
     public Map<String, Object> removeKey(Principal p, String id, String keyId, String password) {
         InstitutionRow before = require(id);
         gate.requirePassword(p, password, AdminAction.SIGN_LOCK_KEY_REMOVE, id, before.name());
@@ -114,12 +113,11 @@ public class SignLockAdminService {
             Lock current = signLocks.lock(address);
             Key key = current.keys().stream().filter(k -> k.id().equals(keyId)).findFirst()
                 .orElseThrow(() -> new AdminException(404, "LOCK_KEY_NOT_FOUND", "簽核鎖位址不存在或已移除。"));
-            int left = current.keys().size() - 1;
-            if (current.policy().required() && left < current.policy().threshold()) {
-                throw thresholdInvalid("這個簽名地址要求 " + current.policy().threshold() + " 個簽核鎖，移除後只剩 " + left + " 個；請先調低門檻或關閉簽核鎖。");
+            if (current.policy().required() && current.keys().size() <= 1) {
+                throw keyCountInvalid("這個簽名地址要求簽核鎖，至少要留一個簽核鎖位址；要全部移除請先關閉簽核鎖。");
             }
             if (!signLocks.removeKey(address, keyId, now)) throw new AdminException(404, "LOCK_KEY_NOT_FOUND", "簽核鎖位址不存在或已移除。");
-            signLocks.savePolicy(address, current.policy().required(), current.policy().threshold(), now, p.username());
+            signLocks.savePolicy(address, current.policy().required(), now, p.username());
             String what = key.lockAddress() + (key.note() == null ? "" : "（" + key.note() + "）");
             log(p, AdminAction.SIGN_LOCK_KEY_REMOVE, what + "，簽名地址 " + shortAddress(address), cur);
             notify(id, address, "移除簽核鎖位址 " + what, now);
@@ -128,20 +126,14 @@ public class SignLockAdminService {
     }
 
     /**
-     * 設定要求與門檻（開啟、關閉、調整門檻都用這一支）。門檻介於 1 與未移除的位址數之間、最多 10（不要求且沒有位址時允許 1）；
-     * 開啟時位址數須達門檻；都沒變回 409 INVALID_STATE。同一次既改要求又改門檻記兩筆操作紀錄，通知信一封。
+     * 開啟或關閉簽核鎖。開啟後，登記的（未移除的）簽核鎖位址每一個都要簽；還沒有登記任何位址時不能開啟。
+     * 沒有變更回 409 INVALID_STATE。一次記一筆操作紀錄、產生一封通知信。
      */
-    public Map<String, Object> update(Principal p, String id, String password, JsonNode requiredIn, JsonNode thresholdIn) {
+    public Map<String, Object> update(Principal p, String id, String password, JsonNode requiredIn) {
         InstitutionRow before = require(id);
         if (requiredIn == null || !requiredIn.isBoolean()) throw new AdminException(400, "INVALID_REQUEST", "required 需為 true 或 false。");
-        if (thresholdIn == null || !thresholdIn.isIntegralNumber() || !thresholdIn.canConvertToInt() || thresholdIn.asInt() < 1) {
-            throw new AdminException(400, "INVALID_REQUEST", "threshold 需為正整數。");
-        }
         boolean required = requiredIn.asBoolean();
-        int threshold = thresholdIn.asInt();
-        SignLockStore.Policy was = signLocks.policy(activeAddress(id));
-        // 密碼驗錯時的操作紀錄用這次主要的動作：改了要求就是開啟或關閉，否則是調整門檻
-        AdminAction action = was.required() != required ? (required ? AdminAction.SIGN_LOCK_ENABLE : AdminAction.SIGN_LOCK_DISABLE) : AdminAction.SIGN_LOCK_THRESHOLD;
+        AdminAction action = required ? AdminAction.SIGN_LOCK_ENABLE : AdminAction.SIGN_LOCK_DISABLE;
         gate.requirePassword(p, password, action, id, before.name());
         Instant now = clock.instant();
         locked(() -> tx.executeWithoutResult(s -> {
@@ -149,27 +141,12 @@ public class SignLockAdminService {
             InstitutionRow cur = require(id);
             String address = activeAddress(id);
             Lock current = signLocks.lock(address);
-            SignLockStore.Policy policy = current.policy();
+            if (current.policy().required() == required) throw new AdminException(409, "INVALID_STATE", "簽核鎖設定沒有變更。");
             int keys = current.keys().size();
-            if (policy.required() == required && policy.threshold() == threshold) throw new AdminException(409, "INVALID_STATE", "簽核鎖設定沒有變更。");
-            if (threshold > SignLockStore.MAX_THRESHOLD) throw thresholdInvalid("門檻最多 " + SignLockStore.MAX_THRESHOLD + " 個。");
-            if (threshold > keys && !(!required && keys == 0 && threshold == 1)) {
-                throw thresholdInvalid(required && !policy.required()
-                    ? "已登記的簽核鎖位址（" + keys + " 個）未達門檻 " + threshold + "，不能開啟。"
-                    : "門檻不能超過已登記的簽核鎖位址數（" + keys + " 個）。");
-            }
-            signLocks.savePolicy(address, required, threshold, now, p.username());
-            String where = "，簽名地址 " + shortAddress(address);
-            List<String> changes = new ArrayList<>();
-            if (policy.required() != required) {
-                log(p, required ? AdminAction.SIGN_LOCK_ENABLE : AdminAction.SIGN_LOCK_DISABLE, (required ? "開啟，門檻 " + threshold : "關閉") + where, cur);
-                changes.add(required ? "開啟簽核鎖，門檻 " + threshold : "關閉簽核鎖");
-            }
-            if (policy.threshold() != threshold) {
-                log(p, AdminAction.SIGN_LOCK_THRESHOLD, policy.threshold() + " → " + threshold + where, cur);
-                if (!(required && !policy.required())) changes.add("調整簽核鎖門檻：" + policy.threshold() + " → " + threshold);
-            }
-            notify(id, address, String.join("\n", changes), now);
+            if (required && keys == 0) throw keyCountInvalid("還沒有登記簽核鎖位址，不能開啟。");
+            signLocks.savePolicy(address, required, now, p.username());
+            log(p, action, (required ? "開啟（登記 " + keys + " 個，每一個都要簽）" : "關閉") + "，簽名地址 " + shortAddress(address), cur);
+            notify(id, address, required ? "開啟簽核鎖（登記的 " + keys + " 個簽核鎖每一個都要簽）" : "關閉簽核鎖", now);
         }));
         return institutions.detail(id);
     }
@@ -240,7 +217,7 @@ public class SignLockAdminService {
         return new AdminException(409, "LOCK_KEY_ALREADY_REGISTERED", "這個簽核鎖位址已登記在這個簽名地址底下。");
     }
 
-    private static AdminException thresholdInvalid(String message) {
-        return new AdminException(409, "LOCK_THRESHOLD_INVALID", message);
+    private static AdminException keyCountInvalid(String message) {
+        return new AdminException(409, "LOCK_KEY_COUNT_INVALID", message);
     }
 }

@@ -205,10 +205,18 @@ abstract class AbstractSchemaTest {
         app().update("update custody.sign_lock_key set removed_at = ? where address = ?", OffsetDateTime.now(ZoneOffset.UTC), address);
         assertThatCode(() -> insertLockKey("slk_" + shortId(), address, lock, "m4")).as("移除後可以再登記").doesNotThrowAnyException();
         assertThatThrownBy(() -> insertLockKey("slk_" + shortId(), address, "0x" + "ef".repeat(20), "m4")).as("同一段綁定文字只能用一次").isInstanceOf(DataAccessException.class);
-        assertThatThrownBy(() -> app().update("insert into custody.address_sign_lock (address, required, threshold, updated_at, updated_by) values (?, ?, 0, ?, 'admin')",
-            address, true, OffsetDateTime.now(ZoneOffset.UTC))).as("門檻至少 1").isInstanceOf(DataAccessException.class);
-        assertThatThrownBy(() -> app().update("insert into custody.address_sign_lock (address, required, threshold, updated_at, updated_by) values (?, ?, 11, ?, 'admin')",
-            address, true, OffsetDateTime.now(ZoneOffset.UTC))).as("門檻最多 10").isInstanceOf(DataAccessException.class);
+    }
+
+    @Test
+    void theSignLockSettingIsOnlyWhetherItIsRequired() {
+        // 登記的簽核鎖每一個都要簽，設定只剩要求與否（V3 拿掉 threshold 欄位）
+        List<String> columns = as(TestDb.OWNER).queryForList(
+            "select lower(COLUMN_NAME) from INFORMATION_SCHEMA.COLUMNS where lower(TABLE_SCHEMA) = 'custody' and lower(TABLE_NAME) = 'address_sign_lock'", String.class);
+        assertThat(columns).containsExactlyInAnyOrder("address", "required", "updated_at", "updated_by");
+        String address = newAddress(newInstitution(Instant.now().plusSeconds(86_400)), 1);
+        app().update("insert into custody.address_sign_lock (address, required, updated_at, updated_by) values (?, ?, ?, 'admin')",
+            address, true, OffsetDateTime.now(ZoneOffset.UTC));
+        assertThat(app().queryForObject("select required from custody.address_sign_lock where address = ?", Boolean.class, address)).isTrue();
     }
 
     void insertLockKey(String id, String address, String lock, String proof) {

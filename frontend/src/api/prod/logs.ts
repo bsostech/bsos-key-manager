@@ -10,7 +10,7 @@ import { ApiError, download, request } from './http'
 type Json = Record<string, unknown>
 const opt = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
 
-/** 篩選下拉選的是中文名稱，後端認操作代碼；每一種操作都要有代碼，漏了編譯不過。 */
+/** 篩選下拉選的是中文名稱，後端認操作代碼；每一種操作都要有代碼，漏了編譯不過（調整簽核鎖門檻已不再寫入，只為舊紀錄保留）。 */
 const ACTION_CODES: Record<AdminAction, string> = {
   '登入': 'LOGIN', '登入失敗': 'LOGIN_FAILED', '登出': 'LOGOUT', '變更密碼': 'PASSWORD_CHANGE', '綁定驗證器': 'MFA_ENROLL',
   '重新綁定驗證器': 'MFA_RESET', '產生救援信封': 'RESCUE_ISSUE', '重新產生救援信封': 'RESCUE_REGENERATE', '以備援碼登入': 'BACKUP_CODE_LOGIN', '以密碼重設碼重設密碼': 'PASSWORD_RESET',

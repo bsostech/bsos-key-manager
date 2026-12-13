@@ -306,7 +306,7 @@ X-Request-Id: req_4t2v8x1k0m9p3q
             <tr><td>403</td><td><code>CLIENT_CERT_REQUIRED</code></td><td>未以客戶端憑證建立連線</td><td>設定 mTLS 憑證後再呼叫</td></tr>
             <tr><td>403</td><td><code>CLIENT_CERT_MISMATCH</code></td><td>客戶端憑證與本服務登記的不符</td><td>確認使用的是本服務登記的憑證；換發後請洽服務窗口更新登記</td></tr>
             <tr><td>403</td><td><code>CLIENT_CERT_EXPIRED</code></td><td>客戶端憑證已過期</td><td>洽服務窗口換發並更新登記</td></tr>
-            <tr><td>403</td><td><code>LOCK_APPROVAL_INSUFFICIENT</code></td><td>地址要求簽核鎖，未附簽核鎖簽名，或有效的簽核鎖簽名未達門檻；message 註明需要與有效的個數</td><td>回到簽核流程補齊批准，並確認簽核人員的簽核鎖已向服務窗口登記；勿自動重試</td></tr>
+            <tr><td>403</td><td><code>LOCK_APPROVAL_INSUFFICIENT</code></td><td>地址要求簽核鎖，登記的簽核鎖沒有每一個都簽（未附、缺簽，或該地址未登記簽核鎖位址）；message 註明登記與有效的個數</td><td>回到簽核流程補齊批准，並確認簽核人員的簽核鎖已向服務窗口登記；勿自動重試</td></tr>
                         <tr><td>404</td><td><code>NOT_FOUND</code></td><td>路徑不存在</td><td>檢查方法與路徑</td></tr>
             <tr><td>404</td><td><code>ADDRESS_NOT_FOUND</code></td><td>地址不屬於貴公司或不存在</td><td>以 GET /v1/addresses 確認</td></tr>
             <tr><td>410</td><td><code>ADDRESS_RETIRED</code></td><td>地址已變更，不能再簽名</td><td>改用 GET /v1/addresses 中 status 為 active 的地址，並更新系統設定</td></tr>
@@ -384,7 +384,7 @@ X-Request-Id: req_4t2v8x1k0m9p3q
 }</code></pre>
             <ul>
               <li>請以 <code>status: "active"</code> 的地址簽名；用 retired 地址呼叫 <code>POST /v1/sign</code> 會回 <code>410 ADDRESS_RETIRED</code>。</li>
-              <li><code>signLock</code> 是該地址的簽核鎖狀態（唯讀）。未要求時只有 <code>required: false</code>；要求時另有門檻 <code>threshold</code> 與已登記的簽核鎖位址 <code>lockAddresses</code>，簽名請求須附至少 <code>threshold</code> 個已登記簽核鎖的簽名，詳見<a href="#sign-lock">簽核鎖</a>。</li>
+              <li><code>signLock</code> 是該地址的簽核鎖狀態（唯讀）。未要求時只有 <code>required: false</code>；要求時另有已登記的簽核鎖位址 <code>lockAddresses</code>，簽名請求須附 <code>lockAddresses</code> 中每一個簽核鎖的簽名，詳見<a href="#sign-lock">簽核鎖</a>。</li>
               <li>需要更換地址時請洽服務窗口。<b>變更後舊地址立即停止簽名，無法再用它簽署轉帳</b>，因此請在申請變更前先把舊地址上的鏈上資產搬遷完畢；服務窗口會在執行前與貴公司確認，變更後本服務會產生「簽名地址變更」通知。</li>
             </ul>
           </div>
@@ -577,9 +577,9 @@ const hash = hashMessage('Login to Example Portal at 2026-10-24T08:00:00Z')   //
 
       <section id="sign-lock">
         <h2>簽核鎖</h2>
-        <p>簽核鎖是貴公司簽核人員自行保管的一把私鑰，本服務僅登記其公開位址。地址要求簽核鎖時，每一筆簽名請求須附足夠的簽核鎖簽名，本服務於簽名前逐一驗證，未達門檻即拒簽。即使貴公司的交易系統或 API Key 遭他人取得，未經簽核人員以簽核鎖批准的摘要（digest）也無法取得簽章。</p>
+        <p>簽核鎖是貴公司簽核人員自行保管的一把私鑰，本服務僅登記其公開位址。地址要求簽核鎖時，每一筆簽名請求須附該地址每一個已登記簽核鎖的簽名，本服務於簽名前逐一驗證，缺任一個即拒簽。即使貴公司的交易系統或 API Key 遭他人取得，未經簽核人員以簽核鎖批准的摘要（digest）也無法取得簽章。</p>
         <h3>設定方式</h3>
-        <p>要求與否、門檻，以及登記哪些簽核鎖位址，均由服務窗口於本服務後台設定，API 無法修改。登記簽核鎖位址時，持有人須以該簽核鎖簽署服務窗口提供的綁定文字，以確認位址正確且確實有人持有。每次設定變更，本服務皆產生「簽核鎖設定變更」通知。目前的設定可由 <a href="#addresses">GET /v1/addresses</a> 的 <code>signLock</code> 查詢。</p>
+        <p>要求與否，以及登記哪些簽核鎖位址，均由服務窗口於本服務後台設定，API 無法修改。每個簽名地址最多登記 10 個簽核鎖位址，與一筆簽名請求可附的簽名數相同。地址要求簽核鎖期間新登記的簽核鎖，登記後即須簽名；請先將其納入貴公司的簽核流程，再向服務窗口申請登記。登記簽核鎖位址時，持有人須以該簽核鎖簽署服務窗口提供的綁定文字，以確認位址正確且確實有人持有。每次設定變更，本服務皆產生「簽核鎖設定變更」通知。目前的設定可由 <a href="#addresses">GET /v1/addresses</a> 的 <code>signLock</code> 查詢。</p>
         <h3>簽什麼</h3>
         <p>簽核人員以 EIP-191（<code>personal_sign</code>）簽署<b>簽名地址（20 bytes）接上摘要（32 bytes）共 52 bytes 的位元組</b>，其中簽名地址與摘要即 <code>POST /v1/sign</code> 的 <code>address</code> 與 <code>hash</code>：</p>
 <pre><code>message  = address(20 bytes) ‖ hash(32 bytes)
@@ -588,10 +588,10 @@ signHash = keccak256("\x19Ethereum Signed Message:\n52" ‖ message)</code></pre
           <li>簽核鎖簽名綁定摘要與簽名地址：只對這一個摘要、這一個簽名地址有效，無法挪用於其他摘要或其他地址。</li>
           <li>message 須以位元組簽署。viem：<code>signMessage({ message: { raw: concat([address, hash]) } })</code>；ethers v6：<code>signMessage(getBytes(concat([address, hash])))</code>。若將 <code>0x…</code> 字串當成文字簽署，驗證不會通過。</li>
           <li>不得以 <code>eth_sign</code> 直接簽署原始摘要。</li>
-          <li>同一筆有多位簽核人員時各簽一次，全部放入 <code>approvals</code>；本服務計算已登記、不重複的簽名者個數。</li>
+          <li>每一位簽核人員各簽一次，全部放入 <code>approvals</code>；本服務確認每一個已登記的簽核鎖都有簽名。未登記的簽核鎖所簽的簽名不予計入，亦不影響結果。</li>
         </ul>
-        <p>以下以同一個簽名地址改為要求簽核鎖、門檻 2 之後為例。此時 <code>GET /v1/addresses</code> 中該地址的 <code>signLock</code> 為：</p>
-<pre><code>"signLock": { "required": true, "threshold": 2, "lockAddresses": ["0x3c44…93bc", "0x7099…79c8"] }</code></pre>
+        <p>以下以同一個簽名地址登記兩個簽核鎖並要求簽核鎖之後為例。此時 <code>GET /v1/addresses</code> 中該地址的 <code>signLock</code> 為：</p>
+<pre><code>"signLock": { "required": true, "lockAddresses": ["0x3c44…93bc", "0x7099…79c8"] }</code></pre>
         <p>簽名請求附上兩位簽核人員的簽名（範例裡第二個簽名以 <code>0x…</code> 省略，實際要放第二位簽核人員的完整簽名）：</p>
 <pre><code>POST /v1/sign
 X-API-Key: ak_live_…

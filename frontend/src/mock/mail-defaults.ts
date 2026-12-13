@@ -68,7 +68,7 @@ export function defaultMailNotifications(): MailNotification[] {
       enabled: true, toInstitutionContact: true, recipients: [],
     },
     {
-      id: 'sign-lock-changed', name: '簽核鎖設定變更', trigger: '新增或移除簽核鎖位址、開啟或關閉簽核鎖、調整門檻時',
+      id: 'sign-lock-changed', name: '簽核鎖設定變更', trigger: '新增或移除簽核鎖位址、開啟或關閉簽核鎖時',
       description: '通知客戶技術聯絡人簽核鎖設定已變更，讓設定的異動有系統外的人知道；非客戶提出的變更可及早發現。',
       placeholders: ['客戶名稱', '簽名地址', '變更內容', '時間'],
       subject: '【簽名服務】簽核鎖設定變更（{{客戶名稱}}）',

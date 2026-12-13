@@ -51,7 +51,7 @@ export const ERROR_CODES: Record<string, { status: number; description: string }
   ACTIVATION_CODE_EXPIRED: { status: 409, description: '啟用碼已過期，請洽服務窗口重新產生' },
   IDEMPOTENCY_CONFLICT: { status: 409, description: '相同 Idempotency-Key 但請求內容不同' },
   INVALID_LOCK_SIGNATURE: { status: 400, description: '簽核鎖簽名格式不正確，或無法還原簽名者' },
-  LOCK_APPROVAL_INSUFFICIENT: { status: 403, description: '這個簽名地址要求簽核鎖，有效的簽核鎖簽名未達門檻' },
+  LOCK_APPROVAL_INSUFFICIENT: { status: 403, description: '這個簽名地址要求簽核鎖，登記的簽核鎖沒有每一個都簽' },
   KEY_NOT_ACTIVE: { status: 409, description: '只有使用中的 API Key 能輪替' },
   LAST_KEY_CANNOT_REVOKE: { status: 409, description: '不能撤銷唯一可用的 API Key；另一把還在寬限期內時也不能撤銷使用中的那把' },
   KEY_ALREADY_REVOKED: { status: 409, description: 'API Key 已是撤銷狀態' },
@@ -157,7 +157,7 @@ function publicSignRequest(r: SignRequest) {
 /** 地址的簽核鎖狀態（唯讀）：給客戶的系統顯示「已開啟」或「支援但未開啟」。 */
 function publicSignLock(a: SigningAddress) {
   const lock = a.signLock
-  return lock?.required ? { required: true, threshold: lock.threshold, lockAddresses: lock.keys.map((k) => k.lockAddress) } : { required: false }
+  return lock?.required ? { required: true, lockAddresses: lock.keys.map((k) => k.lockAddress) } : { required: false }
 }
 
 /** approvals 欄位：沒有回空陣列；格式不對丟 INVALID_LOCK_SIGNATURE。 */
@@ -218,7 +218,8 @@ const handlers: Record<string, (ctx: Ctx) => Promise<unknown>> = {
       }
     }
 
-    // 簽核鎖：這個地址要求時，數「已登記、不重複」的簽名者，未達門檻就拒簽（不送 HSM）
+    // 簽核鎖：這個地址要求時，登記的每一個簽核鎖都要簽，缺一個就拒簽（不送 HSM）；未登記者的簽名不計、也不因此拒簽。
+    // 要求卻沒有登記任何簽核鎖時一律拒簽（fail closed）。
     const lock = addr.signLock
     let approvedBy: Hex[] = []
     if (lock?.required) {
@@ -230,9 +231,14 @@ const handlers: Record<string, (ctx: Ctx) => Promise<unknown>> = {
       }
       const registered = new Set(lock.keys.map((k) => k.lockAddress))
       approvedBy = [...new Set(signers.filter((x) => registered.has(x)))].sort()
-      if (approvedBy.length < lock.threshold) {
-        ctx.summary = `簽核鎖不足（需要 ${lock.threshold} 個，有效 ${approvedBy.length} 個）`
-        throw new ApiError('LOCK_APPROVAL_INSUFFICIENT', `這個簽名地址要求簽核鎖：需要 ${lock.threshold} 個簽核鎖簽名，有效 ${approvedBy.length} 個`)
+      const need = registered.size
+      if (need === 0) {
+        ctx.summary = '要求簽核鎖，但沒有登記簽核鎖位址'
+        throw new ApiError('LOCK_APPROVAL_INSUFFICIENT', '這個簽名地址要求簽核鎖，但沒有登記簽核鎖位址')
+      }
+      if (approvedBy.length < need) {
+        ctx.summary = `簽核鎖未簽齊（登記 ${need} 個，有效 ${approvedBy.length} 個）`
+        throw new ApiError('LOCK_APPROVAL_INSUFFICIENT', `這個簽名地址要求簽核鎖：登記的 ${need} 個簽核鎖都要簽名，有效 ${approvedBy.length} 個`)
       }
     }
 

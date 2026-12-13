@@ -343,9 +343,9 @@ abstract class AbstractInstitutionAdminTest extends AdminTestBase {
             .put("signature", lock.signText(challenge));
         JsonNode withLock = assertSameAsDetail(id, send(body(post(path + "/sign-lock/keys"), add.toString())));
         String keyId = withLock.get("signLock").get("keys").get(0).get("id").asString();
-        assertThat(assertSameAsDetail(id, send(body(put(path + "/sign-lock"), "{\"password\":\"" + PASSWORD + "\",\"required\":true,\"threshold\":1}")))
+        assertThat(assertSameAsDetail(id, send(body(put(path + "/sign-lock"), "{\"password\":\"" + PASSWORD + "\",\"required\":true}")))
             .get("signLock").get("required").asBoolean()).isTrue();
-        assertSameAsDetail(id, send(body(put(path + "/sign-lock"), "{\"password\":\"" + PASSWORD + "\",\"required\":false,\"threshold\":1}")));
+        assertSameAsDetail(id, send(body(put(path + "/sign-lock"), "{\"password\":\"" + PASSWORD + "\",\"required\":false}")));
         assertThat(assertSameAsDetail(id, send(body(post(path + "/sign-lock/keys/" + keyId + "/remove"), pw(PASSWORD)))).get("signLock").get("keys")).isEmpty();
         Seeded withKey = addKey(id, created.get("code").asString(), fp, taxId, "active");
         assertSameAsDetail(id, send(body(post(path + "/api-keys/" + withKey.keyId() + "/revoke"), pw(PASSWORD))));
