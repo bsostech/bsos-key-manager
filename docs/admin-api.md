@@ -162,7 +162,7 @@ Nonce: <16 碼小寫十六進位>
 - 新增：同一地址底下未移除的位址不可重複；最多 10 個（一筆簽名請求最多附 10 個簽核鎖簽名）。`required` 為 `true` 時，新增的位址立即成為必簽。
 - 移除：`required` 為 `true` 時至少要留一個；要全部移除，先關閉簽核鎖。
 - 開啟或關閉：沒有未移除的位址時不能開啟；`required` 沒變時回 `409 INVALID_STATE`。
-- 操作紀錄的動作：`SIGN_LOCK_KEY_ADD`（新增簽核鎖位址）、`SIGN_LOCK_KEY_REMOVE`（移除簽核鎖位址）、`SIGN_LOCK_ENABLE`（開啟簽核鎖）、`SIGN_LOCK_DISABLE`（關閉簽核鎖）。`SIGN_LOCK_THRESHOLD`（調整簽核鎖門檻）不再寫入，只留給取消門檻前的舊紀錄顯示中文名稱。
+- 操作紀錄的動作：`SIGN_LOCK_KEY_ADD`（新增簽核鎖位址）、`SIGN_LOCK_KEY_REMOVE`（移除簽核鎖位址）、`SIGN_LOCK_ENABLE`（開啟簽核鎖）、`SIGN_LOCK_DISABLE`（關閉簽核鎖）。
 - 每個操作在同一個交易產生「簽核鎖設定變更」通知信（`sign-lock-changed`）。
 
 | 狀態 | 代碼 | 什麼時候 |
