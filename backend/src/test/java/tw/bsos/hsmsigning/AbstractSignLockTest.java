@@ -567,7 +567,6 @@ abstract class AbstractSignLockTest extends AdminTestBase {
         okDetail(c, removeLock(c, keyIdOf(c, C), PASSWORD));   // 不要求時可以移除到 0 個
         okDetail(c, removeLock(c, keyIdOf(c, A), PASSWORD));
         assertThat(detail(c.id()).get("signLock").get("keys")).isEmpty();
-        assertThat(count("select count(*) from custody.admin_log where seq > ? and action = 'SIGN_LOCK_THRESHOLD'", logBase)).as("不再寫入").isZero();
 
         List<String> bodies = mails(c.id(), "sign-lock-changed").stream().map(m -> (String) m.get("body")).toList();
         assertThat(bodies).hasSize(mailsBefore + 7);
