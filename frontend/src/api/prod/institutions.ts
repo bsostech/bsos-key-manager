@@ -86,12 +86,12 @@ export const institutions: Institutions = {
     applyInstitution(await request<Json>('PUT', path(id, '/sign-lock'), { password, required: input.required }))
   }),
 
-  updateMailNotification: (_session, id, patch) => run(async () => {
-    applyMail(await request<Json>('PATCH', `/admin/mail-notifications/${encodeURIComponent(id)}`, patch))
+  updateMailNotification: (_session, id, patch, password) => run(async () => {
+    applyMail(await request<Json>('PATCH', `/admin/mail-notifications/${encodeURIComponent(id)}`, { password, ...patch }))
   }),
 
-  restoreMailDefault: (_session, id) => run(async () => {
-    applyMail(await request<Json>('POST', `/admin/mail-notifications/${encodeURIComponent(id)}/restore-default`))
+  restoreMailDefault: (_session, id, password) => run(async () => {
+    applyMail(await request<Json>('POST', `/admin/mail-notifications/${encodeURIComponent(id)}/restore-default`, { password }))
   }),
 
   sendTestMail: (_session, email) => run(async () => {

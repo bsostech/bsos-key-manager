@@ -48,9 +48,10 @@ export interface AdminApi {
   /** 每日系統檢查的結果，後台頁首的提示列用。 */
   systemHealth(): Promise<SystemHealth>
 
-  updateMailNotification(session: AdminSession, id: string, patch: Partial<Pick<MailNotification, 'enabled' | 'toInstitutionContact' | 'recipients' | 'subject' | 'body'>>): Promise<void>
-  /** 主旨與內文還原成預設並儲存，啟用與否、收件人不動。 */
-  restoreMailDefault(session: AdminSession, id: string): Promise<void>
+  /** 啟用與否、收件人、主旨與內文都會影響通知送不送得到該收到的人，要再驗一次密碼。 */
+  updateMailNotification(session: AdminSession, id: string, patch: Partial<Pick<MailNotification, 'enabled' | 'toInstitutionContact' | 'recipients' | 'subject' | 'body'>>, password: string): Promise<void>
+  /** 主旨與內文還原成預設並儲存，啟用與否、收件人不動。要再驗一次密碼。 */
+  restoreMailDefault(session: AdminSession, id: string, password: string): Promise<void>
   /** 寄一封固定內容的測試信；寄不出去丟 PasswordError（訊息可直接顯示）。寄信功能關閉時也是。 */
   sendTestMail(session: AdminSession, email: string): Promise<void>
 }

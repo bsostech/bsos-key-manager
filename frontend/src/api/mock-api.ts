@@ -28,7 +28,7 @@ export const mockApi: AdminApi = {
   removeSignLockKey: mock.removeSignLockKey,
   updateSignLock: mock.updateSignLock,
   systemHealth: async () => mock.systemHealth(),
-  updateMailNotification: async (session, id, patch) => mock.updateMailNotification(session, id, patch),
-  restoreMailDefault: async (session, id) => mock.restoreMailDefault(session, id),
+  updateMailNotification: mock.updateMailNotification,
+  restoreMailDefault: mock.restoreMailDefault,
   sendTestMail: async (session, email) => mock.sendTestMail(session, email),
 }
