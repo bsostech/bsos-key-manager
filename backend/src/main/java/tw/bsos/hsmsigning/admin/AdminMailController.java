@@ -19,14 +19,17 @@ import tw.bsos.hsmsigning.admin.MailTemplateService.Patch;
 import tw.bsos.hsmsigning.mail.SmtpSettings;
 
 /**
- * 後台「郵件通知管理」API（/admin/mail-notifications、/admin/mail-deliveries）。查詢只要已登入；修改與寄測試信要帶 X-Custody-Admin 標頭。
+ * 後台「郵件通知管理」API（/admin/mail-notifications、/admin/mail-deliveries）。查詢只要已登入；修改與寄測試信要帶 X-Custody-Admin 標頭，
+ * 修改（含還原預設）另外要在本文帶 password 再驗一次密碼。
  * 清單附 sendingEnabled（寄信功能是否開啟）與 smtp（目前生效的寄信設定摘要、最近一次寄出與失敗；關閉時是 null）。
  */
 @RestController
 public class AdminMailController extends AdminControllerBase {
-    record PatchBody(String subject, String body, Boolean enabled, Boolean toInstitutionContact, List<String> recipients) {}
+    record PatchBody(String password, String subject, String body, Boolean enabled, Boolean toInstitutionContact, List<String> recipients) {}
 
     record TestBody(String email) {}
+
+    record RestoreBody(String password) {}
 
     private final AdminAuthService auth;
     private final MailTemplateService templates;
@@ -64,12 +67,12 @@ public class AdminMailController extends AdminControllerBase {
     @PatchMapping("/admin/mail-notifications/{id}")
     ResponseEntity<Map<String, Object>> update(HttpServletRequest req, @PathVariable String id, @RequestBody(required = false) PatchBody body) {
         Principal p = writer(req);
-        return ok(templates.update(p, id, body == null ? null : new Patch(body.subject(), body.body(), body.enabled(), body.toInstitutionContact(), body.recipients())), null);
+        return ok(templates.update(p, id, body == null ? null : body.password(), body == null ? null : new Patch(body.subject(), body.body(), body.enabled(), body.toInstitutionContact(), body.recipients())), null);
     }
 
     @PostMapping("/admin/mail-notifications/{id}/restore-default")
-    ResponseEntity<Map<String, Object>> restoreDefault(HttpServletRequest req, @PathVariable String id) {
-        return ok(templates.restoreDefault(writer(req), id), null);
+    ResponseEntity<Map<String, Object>> restoreDefault(HttpServletRequest req, @PathVariable String id, @RequestBody(required = false) RestoreBody body) {
+        return ok(templates.restoreDefault(writer(req), id, body == null ? null : body.password()), null);
     }
 
     private Principal writer(HttpServletRequest req) {

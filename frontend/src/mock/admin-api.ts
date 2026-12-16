@@ -641,9 +641,16 @@ export function systemHealth(): SystemHealth {
   }
 }
 
-export function updateMailNotification(session: AdminSession, id: string, patch: Partial<Pick<MailNotification, 'enabled' | 'toInstitutionContact' | 'recipients' | 'subject' | 'body'>>, note?: string) {
+/** 與後端相同：改任何一項都要再驗一次密碼（密碼錯記一筆失敗、計入鎖定）；內容沒變也要驗。 */
+export async function updateMailNotification(session: AdminSession, id: string, patch: Partial<Pick<MailNotification, 'enabled' | 'toInstitutionContact' | 'recipients' | 'subject' | 'body'>>, password: string) {
   const before = getState().mailNotifications.find((m) => m.id === id)
-  if (!before) return
+  if (!before) throw new Error('找不到這種通知信')
+  await requirePassword(session, password, '更新郵件通知', { id, name: before.name })
+  saveMailNotification(session, before, patch)
+}
+
+function saveMailNotification(session: AdminSession, before: MailNotification, patch: Partial<Pick<MailNotification, 'enabled' | 'toInstitutionContact' | 'recipients' | 'subject' | 'body'>>, note?: string) {
+  const id = before.id
   const changes: string[] = []
   if (patch.enabled !== undefined && before.enabled !== patch.enabled) changes.push(patch.enabled ? '啟用' : '停用')
   if (patch.toInstitutionContact !== undefined && before.toInstitutionContact !== patch.toInstitutionContact) changes.push(patch.toInstitutionContact ? '加入客戶技術聯絡人' : '移除客戶技術聯絡人')
@@ -657,10 +664,12 @@ export function updateMailNotification(session: AdminSession, id: string, patch:
 }
 
 /** 與後端相同：只還原主旨與內文，操作紀錄記「還原預設範本」；本來就是預設內容時不存、不記。 */
-export function restoreMailDefault(session: AdminSession, id: string) {
+export async function restoreMailDefault(session: AdminSession, id: string, password: string) {
   const d = defaultMailNotifications().find((m) => m.id === id)
-  if (!d) throw new Error('找不到這種通知信')
-  updateMailNotification(session, id, { subject: d.subject, body: d.body }, '還原預設範本')
+  const before = getState().mailNotifications.find((m) => m.id === id)
+  if (!d || !before) throw new Error('找不到這種通知信')
+  await requirePassword(session, password, '更新郵件通知', { id, name: before.name })
+  saveMailNotification(session, before, { subject: d.subject, body: d.body }, '還原預設範本')
 }
 
 /**

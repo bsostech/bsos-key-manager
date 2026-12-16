@@ -23,7 +23,8 @@ import tw.bsos.hsmsigning.mail.SmtpSettings;
 
 /**
  * 後台「郵件通知管理」：每一種信的範本（主旨、內文）、啟用與否、收件人。改了寫一筆操作紀錄，內容沒變就不存也不記；之後產生的信用新的設定，
- * 已產生的不受影響。還原預設只還原主旨與內文。改範本不再驗一次密碼（不影響登入要件或客戶可用性）。
+ * 已產生的不受影響。還原預設只還原主旨與內文。修改（含還原預設）都要再驗一次密碼（{@link AdminGate}）：停用信件或改收件人、內容，
+ * 可以讓安全通知不再送到該收到的人手上。密碼在內容檢查通過之後、改資料之前驗；內容沒變也要驗。
  */
 @Service
 public class MailTemplateService {
@@ -41,14 +42,16 @@ public class MailTemplateService {
     private final MailDeliveryStore deliveries;
     private final SmtpSettings smtp;
     private final AdminStore adminStore;
+    private final AdminGate gate;
     private final Clock clock;
     private final TransactionTemplate tx;
 
-    MailTemplateService(MailStore store, MailDeliveryStore deliveries, SmtpSettings smtp, AdminStore adminStore, Clock clock, TransactionTemplate tx) {
+    MailTemplateService(MailStore store, MailDeliveryStore deliveries, SmtpSettings smtp, AdminStore adminStore, AdminGate gate, Clock clock, TransactionTemplate tx) {
         this.store = store;
         this.deliveries = deliveries;
         this.smtp = smtp;
         this.adminStore = adminStore;
+        this.gate = gate;
         this.clock = clock;
         this.tx = tx;
     }
@@ -64,17 +67,19 @@ public class MailTemplateService {
         return out;
     }
 
-    public Map<String, Object> update(Principal p, String id, Patch patch) {
+    public Map<String, Object> update(Principal p, String id, String password, Patch patch) {
         MailType type = type(id);
         if (patch == null) throw new AdminException(400, "INVALID_REQUEST", "缺少內容。");
         String subject = patch.subject() == null ? null : validSubject(type, patch.subject());
         String body = patch.body() == null ? null : validBody(type, patch.body());
         List<String> recipients = patch.recipients() == null ? null : validRecipients(patch.recipients());
+        gate.requirePassword(p, password, AdminAction.MAIL_NOTIFICATION_UPDATE, type.id(), type.label());
         return save(p, type, subject, body, patch.enabled(), patch.toInstitutionContact(), recipients, null);
     }
 
-    public Map<String, Object> restoreDefault(Principal p, String id) {
+    public Map<String, Object> restoreDefault(Principal p, String id, String password) {
         MailType type = type(id);
+        gate.requirePassword(p, password, AdminAction.MAIL_NOTIFICATION_UPDATE, type.id(), type.label());
         return save(p, type, type.subject(), type.body(), null, null, null, "還原預設範本");
     }
 
