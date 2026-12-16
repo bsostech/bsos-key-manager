@@ -81,7 +81,7 @@
 | `POST /admin/institutions/{id}/activation-code` | 要 | 重新產生啟用碼：舊的 API Key 全部撤銷、未用的啟用碼作廢，客戶回到待啟用；回應附 `activationCode`（只有這一次），72 小時內有效 |
 | `PUT /admin/institutions/{id}/ip-allowlist` | 要 | 更新白名單：`ips`，IPv4 單一位址或 CIDR，最多 20 筆，空陣列表示不檢查來源 IP；沒帶 `ips` 回 `400 INVALID_REQUEST` |
 | `POST /admin/institutions/{id}/api-keys/{keyId}/revoke` | 要 | 撤銷 API Key（記為管理員撤銷） |
-| `POST /admin/institutions/{id}/suspend` | 要 | 停用客戶：`reason`（選填）；客戶所有 API 回 `INSTITUTION_SUSPENDED` |
+| `POST /admin/institutions/{id}/suspend` | 要 | 停用客戶：`reason`（選填）；客戶所有 API 回 `INSTITUTION_SUSPENDED`。停用當下已經開始處理的簽名請求照常簽完（見 `docs/design.md`「認證順序」） |
 | `POST /admin/institutions/{id}/resume` | 要 | 恢復客戶：`reissue` 選填。客戶自助凍結的預設一併撤銷全部 API Key 並重發啟用碼，管理員停用的預設不撤銷；明確傳 `reissue` 可以覆蓋預設 |
 
 編輯客戶資料、更換憑證、變更地址、重新產生啟用碼、更新白名單、撤銷 API Key、停用、恢復這八個操作成功時，回應就是操作後的完整客戶詳情（與 `GET /admin/institutions/{id}` 相同），變更地址另附 `addressChange`，重新產生啟用碼與恢復時有重發另附 `activationCode`、`activationExpiresAt`。新增客戶的回應去掉附帶的欄位後，同樣與單筆詳情相同。
