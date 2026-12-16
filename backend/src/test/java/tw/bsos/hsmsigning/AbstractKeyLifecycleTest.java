@@ -7,9 +7,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -20,6 +22,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
@@ -519,6 +522,65 @@ abstract class AbstractKeyLifecycleTest extends ClientApiTestBase {
         }
         assertThat(app().queryForObject("select count(*) from custody.api_key where institution_id = ?", Integer.class, s.institutionId())).as("逾時沒有留下半套結果").isEqualTo(1);
         mvc.perform(rotate(s, s.secret(), null)).andExpect(status().isOk());
+    }
+
+    @Test
+    void aRotationThatPassedAuthenticationBeforeTheFreezeIssuesNoKey() throws Exception {
+        Seeded s = seed();
+        MvcResult r = suspendedWhileWaitingForTheLock(s, "institution", () -> mvc.perform(rotate(s, s.secret(), "{\"graceHours\":0}")).andReturn());
+        assertError(r, 403, "INSTITUTION_SUSPENDED");
+        assertThat(logOf(r).get("institution_id")).isEqualTo(s.institutionId());
+        assertThat(app().queryForList("select status from custody.api_key where institution_id = ?", String.class, s.institutionId()))
+            .as("沒有新的 Key，舊 Key 沒被撤銷").containsExactly("active");
+    }
+
+    /** 管理員停用的恢復預設保留 Key：停用之後才發出的 Key 會直接留下來，所以這邊也要擋。 */
+    @Test
+    void aRotationThatPassedAuthenticationBeforeAnAdminSuspendIssuesNoKey() throws Exception {
+        Seeded s = seed();
+        MvcResult r = suspendedWhileWaitingForTheLock(s, "admin", () -> mvc.perform(rotate(s, s.secret(), "{\"graceHours\":0}")).andReturn());
+        assertError(r, 403, "INSTITUTION_SUSPENDED");
+        assertThat(app().queryForList("select status from custody.api_key where institution_id = ?", String.class, s.institutionId()))
+            .as("沒有新的 Key，舊 Key 沒被撤銷").containsExactly("active");
+    }
+
+    @Test
+    void aRevocationThatPassedAuthenticationBeforeTheFreezeChangesNoKey() throws Exception {
+        Seeded s = seed();
+        String fresh = json(mvc.perform(rotate(s, s.secret(), "{\"graceHours\":2}")).andExpect(status().isOk()).andReturn()).get("secret").asString();
+        MvcResult r = suspendedWhileWaitingForTheLock(s, "institution", () -> mvc.perform(revoke(s, fresh, s.keyId())).andReturn());
+        assertError(r, 403, "INSTITUTION_SUSPENDED");
+        assertThat(logOf(r).get("institution_id")).isEqualTo(s.institutionId());
+        assertThat(app().queryForObject("select status from custody.api_key where id = ?", String.class, s.keyId())).isEqualTo("grace");
+    }
+
+    /**
+     * 請求通過認證之後、拿到客戶列鎖之前，客戶被凍結：先占住客戶列鎖，等請求確實在等這把鎖，
+     * 再把客戶改成凍結並提交、放開鎖（客戶自助凍結與管理員停用都拿同一把鎖）。suspendedBy 是 institution 或 admin。
+     */
+    MvcResult suspendedWhileWaitingForTheLock(Seeded s, String suspendedBy, Callable<MvcResult> request) throws Exception {
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        SingleConnectionDataSource admin = db().adminDataSource();
+        try (Connection c = db().dataSource(TestDb.APP).getConnection()) {
+            holdInstitutionLock(c, s.institutionId());
+            Future<MvcResult> pending = pool.submit(request);
+            while (db().appSessionsWaitingForLock(admin) == 0) {
+                assertThat(pending.isDone()).as("請求沒有等鎖就結束了").isFalse();
+                Thread.sleep(5);
+            }
+            try (PreparedStatement ps = c.prepareStatement(
+                "update custody.institution set status = 'suspended', suspended_at = current_timestamp, suspended_by = ?, suspend_reason = ? where id = ?")) {
+                ps.setString(1, suspendedBy);
+                ps.setString(2, suspendedBy.equals("institution") ? "客戶自助凍結" : "合約暫停");
+                ps.setString(3, s.institutionId());
+                ps.executeUpdate();
+            }
+            c.commit();
+            return pending.get();
+        } finally {
+            admin.destroy();
+            pool.shutdown();
+        }
     }
 
     @Test

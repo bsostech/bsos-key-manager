@@ -49,6 +49,7 @@ public class ApiKeyService {
         int graceHours = graceHours(request);
         Map<String, Object> out = locked(() -> tx.execute(s -> {
             lock.lock(institutionId);
+            requireNotSuspended(institutionId);
             Instant now = clock.instant();
             // 寬限中的舊金鑰不能輪替：否則外洩的舊金鑰可延長自己的寬限、撤銷使用中的金鑰並拿到新金鑰
             KeyDetail caller = store.findKey(institutionId, callerKeyId);
@@ -68,9 +69,20 @@ public class ApiKeyService {
         return new Reply(out, "輪替 API Key（寬限 " + graceHours + " 小時）", withoutSecret(out));
     }
 
+    /**
+     * 認證只在請求開始時看一次客戶狀態，等鎖的期間客戶可能剛被凍結（凍結也拿同一把客戶列鎖）：
+     * 鎖內重讀，已停用就不發也不改 Key，跟啟用一樣。否則凍結之後還能輪替出新 Key，恢復時若保留金鑰，這把新 Key 就會留下來。
+     */
+    private void requireNotSuspended(String institutionId) {
+        ApiStore.InstitutionRow ins = store.findInstitution(institutionId);
+        if (ins == null) throw new IllegalStateException("通過認證的客戶讀不到");
+        if (ins.status().equals("suspended")) throw new ApiException(403, "INSTITUTION_SUSPENDED", "機構已停用，請聯繫服務窗口");
+    }
+
     Reply revoke(String institutionId, String callerKeyId, String keyId, Audit audit) {
         KeyDetail revoked = locked(() -> tx.execute(s -> {
             lock.lock(institutionId);
+            requireNotSuspended(institutionId);
             KeyDetail target = store.findKey(institutionId, keyId);
             if (target == null) throw new ApiException(404, "KEY_NOT_FOUND", "API Key 不存在或不屬於本機構");
             if (target.status().equals("revoked") || ApiKeyGrace.ended(target.status(), target.graceUntil(), clock.instant())) throw new ApiException(409, "KEY_ALREADY_REVOKED", "API Key 已是撤銷狀態");

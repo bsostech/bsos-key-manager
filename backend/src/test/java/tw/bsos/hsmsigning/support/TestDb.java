@@ -14,6 +14,7 @@ import javax.sql.DataSource;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 
 public abstract class TestDb {
@@ -100,6 +101,19 @@ public abstract class TestDb {
 
     /** 擋住查分割的中繼資料（開著一個交易不放），系統檢查的分割那一項會等到逾時；close 時放開。 */
     public abstract AutoCloseable holdCallLogPartitionMetadata() throws SQLException;
+
+    /** 管理帳號的資料來源，固定用同一條連線，給 {@link #appSessionsWaitingForLock} 反覆查用；用完 destroy。 */
+    public SingleConnectionDataSource adminDataSource() {
+        return new SingleConnectionDataSource(adminUrl(), adminUser(), adminPassword(), true);
+    }
+
+    /** 應用程式帳號有幾條連線正在等鎖。要用管理帳號查：應用程式帳號看不到別的連線在等什麼。 */
+    public int appSessionsWaitingForLock(DataSource admin) {
+        String sql = isSqlServer()
+            ? "select count(*) from sys.dm_exec_requests r join sys.dm_exec_sessions s on s.session_id = r.session_id where s.login_name = ? and r.wait_type like 'LCK%'"
+            : "select count(*) from pg_stat_activity where usename = ? and wait_event_type = 'Lock'";
+        return new JdbcTemplate(admin).queryForObject(sql, Integer.class, APP);
+    }
 
     JdbcTemplate owner() {
         return new JdbcTemplate(dataSource(OWNER));
