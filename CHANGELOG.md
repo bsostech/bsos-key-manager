@@ -14,6 +14,7 @@ Nothing has been released yet. The first release will be 0.0.1.
 - Customer connection checks: API key, customer status, client certificate (mTLS) and source IP allowlist, with rate limits at the gateway.
 - API key delivery without a person in the middle: one-time activation codes, and rotation and revocation by the customer.
 - Self-service suspend: a customer can suspend its whole account with one API call.
+- API key rotation and revocation check the customer's status again once they hold the customer row lock. A request authenticated just before a suspend gets `403 INSTITUTION_SUSPENDED` instead of issuing or changing a key after it.
 - Sign lock: a signing address can require signatures from the customer's approvers before a request goes to the HSM. Every registered approver must sign (there is no M-of-N threshold); signatures from addresses that are not registered are ignored. Up to 10 approvers per signing address.
 - Admin console: sign-in with a password and an authenticator app (TOTP), password confirmation for high-risk actions, and recovery envelopes.
 - The service name shown in authenticator apps is set by `HSM_TOTP_ISSUER` in `deploy/.env` (default "BSOS Key Manager") and by `mfaIssuer` in the brand's `brand.json` for demo mode.
