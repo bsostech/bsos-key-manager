@@ -59,11 +59,11 @@ else
   rm -f /etc/tmpfiles.d/hsm-secrets.conf
 fi
 
-# 設定、憑證與祕密資料夾的異動留稽核紀錄（祕密資料夾依 HSM_SECRETS_DIR）
+# 設定、憑證與祕密資料夾的異動留稽核紀錄（祕密資料夾依 HSM_SECRETS_DIR）；祕密資料夾連讀取也記，誰讀過 PIN 等祕密查得到
 # 祕密資料夾的規則放最前面：預設它在 /opt/hsm/config 底下，稽核以第一條符合的規則分類，放後面會被記成 hsm-config。
 # /opt/hsm/deploy 常是符號連結，監看連結本身抓不到裡面檔案的異動，所以改監看它指到的實際路徑
 DEPLOY_REAL="$(readlink -f /opt/hsm/deploy)"
-{ printf -- '-w %s -p wa -k hsm-secrets\n' "$SECRETS_DIR"; sed "s#^-w /opt/hsm/deploy #-w ${DEPLOY_REAL} #" "$HERE/audit-hsm.rules"; } > /etc/audit/rules.d/hsm.rules
+{ printf -- '-w %s -p rwa -k hsm-secrets\n' "$SECRETS_DIR"; sed "s#^-w /opt/hsm/deploy #-w ${DEPLOY_REAL} #" "$HERE/audit-hsm.rules"; } > /etc/audit/rules.d/hsm.rules
 chmod 640 /etc/audit/rules.d/hsm.rules
 # 載入失敗（例如主機稽核設定已鎖定 -e 2，要重開機才生效）不擋部署，但要警告；以實際生效的規則為準，不看 augenrules 的結束碼
 augenrules --load >/dev/null 2>&1 || true
