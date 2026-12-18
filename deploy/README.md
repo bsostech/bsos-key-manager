@@ -494,7 +494,7 @@ done
 
 | 位置 | 稽核規則的標籤 |
 |---|---|
-| `/opt/hsm/config`（設定與憑證） | `hsm-config` |
+| `/opt/hsm/config`（設定與憑證，含閘道的信任清單 `tls/client-ca.pem`：加入客戶自帶的 CA 要有人核准，見 `pki/README.md`「客戶自帶憑證」） | `hsm-config` |
 | 祕密資料夾 | `hsm-secrets` |
 | `/opt/hsm/deploy`（compose 檔、腳本與 `.env`；是符號連結時監看它指到的實際資料夾） | `hsm-deploy` |
 | `/etc/systemd/system`（服務設定） | `hsm-systemd` |
