@@ -270,7 +270,7 @@ abstract class AbstractInstitutionAdminTest extends AdminTestBase {
         Map<String, String> cert = Map.of("憑證指紋", "AA", "到期日", "2027-01-01", "時間", "t");
         mail.generate(MailType.CERT_CHANGED, id, cert);
         assertThat(lastMailTo(id, "cert-changed")).containsExactlyInAnyOrder(old, fresh);
-        mail.generate(MailType.CERT_EXPIRING, id, Map.of("到期日", "2027-01-01", "剩餘天數", "7", "憑證指紋", "AA"));
+        mail.generate(MailType.CERT_EXPIRING, id, Map.of("到期日", "2027-01-01", "剩餘天數", "7", "憑證指紋", "AA", "冷卻期", "24 小時"));
         assertThat(lastMailTo(id, "cert-expiring")).containsExactly(fresh);
 
         // 冷卻期內再改一次：兩個舊信箱都續收，免得先改到中間的信箱、再改掉它，把最早的聯絡人甩開
