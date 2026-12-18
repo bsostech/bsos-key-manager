@@ -280,25 +280,34 @@ export function EditInstitutionDialog({ open, onOpenChange, session, institution
   const { institutions } = useStore()
   const [form, setForm] = useState<Profile>(EMPTY_PROFILE)
   const [busy, setBusy] = useState(false)
+  const [password, setPassword] = useState('')
+  const [passwordError, setPasswordError] = useState('')
   const reveal = useReveal<ProfileField>(open)
   const fieldsRef = useRef<HTMLDivElement>(null)
   useOnOpen(open, () => {
     setForm({ name: institution.name, taxId: institution.taxId, contactName: institution.contactName, contactEmail: institution.contactEmail, contactPhone: institution.contactPhone ?? '', note: institution.note ?? '' })
     setBusy(false)
+    setPassword('')
+    setPasswordError('')
   })
   const set = (patch: Partial<Profile>) => setForm((f) => ({ ...f, ...patch }))
   const profile = cleanProfile(form)
   const problems = profileProblems(profile, institutions.filter((t) => t.id !== institution.id).map((t) => t.taxId))
+  // 聯絡 Email 是安全通知的收件人，改它要再驗密碼
+  const emailChanged = profile.contactEmail !== institution.contactEmail
 
   async function save() {
     reveal.all()
     if (Object.keys(problems).length) { focusFirstInvalid(fieldsRef.current); return }
     // 成功後不解除：彈窗淡出時按鈕還按得到，解除了就能再送一次
     setBusy(true)
+    setPasswordError('')
     try {
-      await updateInstitution(session, institution.id, profile)
+      await updateInstitution(session, institution.id, profile, emailChanged ? password : undefined)
     } catch (err) {
-      toast.error(errorText(err, '更新失敗，請稍後再試'))
+      if (emailChanged && err instanceof PasswordError) setPasswordError(err.message)
+      else toast.error(errorText(err, '更新失敗，請稍後再試'))
+      setPassword('')
       setBusy(false)
       return
     }
@@ -318,10 +327,18 @@ export function EditInstitutionDialog({ open, onOpenChange, session, institution
           <FormField label="備註" error={reveal.shown('note') ? problems.note : undefined} className="col-span-2">
             <Input value={form.note} onChange={(e) => set({ note: e.target.value })} onBlur={reveal.leave('note')} onFocus={reveal.enter('note', problems.note)} aria-invalid={reveal.shown('note') && !!problems.note} />
           </FormField>
+          {emailChanged && (
+            <div className="col-span-2 flex flex-col gap-4">
+              <p className="rounded-md bg-[var(--surface-muted)] px-3.5 py-2.5 text-[13px] leading-relaxed text-[color:var(--text-secondary)]">
+                改聯絡 Email 會寄通知到新、舊兩個信箱；舊信箱在冷卻期（預設 24 小時）內仍會收到簽名地址、憑證、API Key、簽核鎖等安全通知。
+              </p>
+              <PasswordField value={password} onChange={setPassword} error={passwordError || undefined} onEnter={() => { if (!busy) void save() }} />
+            </div>
+          )}
         </div>
         <DialogFooter>
           <Button size="lg" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>取消</Button>
-          <Button size="lg" onClick={save} disabled={busy}>{busy ? '處理中…' : '儲存'}</Button>
+          <Button size="lg" onClick={save} disabled={busy || (emailChanged && !password)}>{busy ? '處理中…' : '儲存'}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

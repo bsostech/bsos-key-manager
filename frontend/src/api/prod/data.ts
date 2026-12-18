@@ -33,6 +33,7 @@ function institution(list: Json, detail: Json): Institution {
     ipAllowlist: (detail.ipAllowlist as string[] | undefined) ?? [],
     ipAllowlistUpdatedAt: opt(detail.ipAllowlistUpdatedAt),
     clientCert: cert ? { fingerprint: str(cert.fingerprint), subject: opt(cert.subject), expiresAt: taipeiDay(str(cert.expiresAt)), registeredAt: str(cert.registeredAt) } : undefined,
+    previousContactEmails: ((detail.previousContactEmails as Json[] | undefined) ?? []).map((c) => ({ email: str(c.email), changedAt: str(c.changedAt), notifyUntil: str(c.notifyUntil) })),
     recentCalls: recentCalls(detail),
   }
 }
@@ -68,7 +69,7 @@ function mail(m: Json): MailNotification {
   return {
     id: str(m.id), name: str(m.name), trigger: str(m.trigger), description: str(m.description),
     subject: str(m.subject), body: str(m.body), placeholders: (m.placeholders as string[] | undefined) ?? [],
-    enabled: m.enabled === true, toInstitutionContact: m.toInstitutionContact === true, recipients: (m.recipients as string[] | undefined) ?? [],
+    enabled: m.enabled === true, security: m.security === true, toInstitutionContact: m.toInstitutionContact === true, recipients: (m.recipients as string[] | undefined) ?? [],
     lastSentAt: opt(m.lastSentAt), updatedAt: opt(m.updatedAt),
     failedLast7Days: typeof m.failedLast7Days === 'number' ? m.failedLast7Days : null,
   }

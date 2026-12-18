@@ -5,6 +5,8 @@ import type { ActivationCode, AdminSession, ApiKey, Institution, InstitutionDisp
 
 export const ACTIVATION_HOURS = 72
 export const IDLE_TIMEOUT_MINUTES = 15
+/** 冷卻期的預設值（小時）。prod 由後端的部署設定決定（custody.security.change-cooldown），畫面不要拿它算時間；mock 用它。 */
+export const CHANGE_COOLDOWN_HOURS = 24
 /** 登入鎖定：從第一次失敗起 15 分鐘內失敗 5 次，鎖 15 分鐘，時間到自動解鎖。 */
 export const LOCK_POLICY = { maxFailures: 5, windowMinutes: 15, lockMinutes: 15 }
 /** 救援信封：備援碼信封裡備援碼（代替驗證器）的組數；密碼重設碼信封固定 1 組密碼重設碼。 */

@@ -102,6 +102,7 @@ SQL Server 沒有現成的排程，要自己建。例如用 SQL Server Agent 每
 | `CUSTODY_ADMIN_TOTP_KEY` | 驗證器密鑰的加密鑰匙，Base64 的 32 bytes。沒設定服務不啟動 | 是 |
 | `CUSTODY_ADMIN_INITIAL_PASSWORD` | 管理員的一次性初始密碼。第一次部署才給，綁定驗證器後清掉（用 `deploy/` 部署時是把祕密檔的內容清空，見 `deploy/README.md`「管理員第一次登入」） | 第一次 |
 | `CUSTODY_ADMIN_TOTPISSUER` | 驗證器 App 顯示的服務名稱，預設 `BSOS Key Manager`，用自己的品牌時換掉（跟前端品牌的 `mfaIssuer` 相同）。只在綁定驗證器時寫進 QR code，改了只影響之後綁定的帳號；不能是空的、不能有冒號，否則服務不啟動 | 否 |
+| `CUSTODY_SECURITY_CHANGECOOLDOWN` | 冷卻期，預設 `24h`（例如 `48h`、`3d`），1 小時到 30 天，設錯服務不啟動。改掉客戶聯絡 Email 後，舊信箱在這段時間內繼續收安全相關的通知信，見 `docs/design.md`「安全通知與聯絡 Email」 | 否 |
 | `CUSTODY_GATEWAY_TRUSTEDSOURCES` | 閘道的 IP 或網段（CIDR，逗號分隔）。只有從這些來源連進來的請求，後端才採用它帶的客戶端憑證與客戶端 IP 標頭。預設是空的 | 要用客戶 API 時 |
 | `CUSTODY_GATEWAY_SHARED_SECRET` | 閘道與後端之間的共用祕密。設了 `CUSTODY_GATEWAY_TRUSTEDSOURCES` 就一定要設，否則服務不啟動 | 要用客戶 API 時 |
 | `CUSTODY_GATEWAY_CERTSOURCE` | 閘道怎麼把客戶端憑證交給後端：`fingerprint`（預設，閘道算好 SHA-256 指紋）或 `certificate`（閘道轉整張憑證，後端自己算指紋並檢查效期）。`deploy/` 的 nginx 用 `certificate` | 否 |

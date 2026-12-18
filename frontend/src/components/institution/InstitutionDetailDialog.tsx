@@ -48,6 +48,7 @@ export function InstitutionDetailDialog({ institutionId, onClose, session, onVie
   const actStatus = activation ? activationStatus(activation) : null
   const cert = institution?.clientCert
   const certNotice = cert ? certExpiryNotice(cert.expiresAt) : null
+  const nowIso = new Date().toISOString()
 
   return (
     <Dialog open={!!institution} onOpenChange={(o) => { if (!o) onClose() }}>
@@ -76,7 +77,12 @@ export function InstitutionDetailDialog({ institutionId, onClose, session, onVie
                   <Field label="統一編號">{institution.taxId}</Field>
                   <Field label="聯絡人">{institution.contactName}</Field>
                   <Field label="聯絡電話">{institution.contactPhone || '—'}</Field>
-                  <Field label="聯絡 Email">{institution.contactEmail}</Field>
+                  <Field label="聯絡 Email">
+                    {institution.contactEmail}
+                    {(institution.previousContactEmails ?? []).filter((c) => c.notifyUntil > nowIso).map((c) => (
+                      <span key={c.email + c.changedAt} className="mt-1 block text-xs text-[color:var(--text-muted)]">舊 Email {c.email} 在 {fmtDateTime(c.notifyUntil)} 前仍收安全通知</span>
+                    ))}
+                  </Field>
                   {institution.note && <Field label="備註" span>{institution.note}</Field>}
                   {institution.status === 'suspended' && <Field label="停用原因" span>{institution.suspendReason || '—'}</Field>}
                 </FieldGrid>

@@ -26,7 +26,8 @@ import tw.bsos.hsmsigning.mail.MailStore.Template;
 
 /**
  * 產生通知信：依目前的範本與收件人設定，把主旨、內文、收件人算好存進 mail_message。
- * 該種信停用、或收件人是空的（沒勾客戶技術聯絡人、也沒指定信箱）時不產生。產生時更新「最近產生」（last_sent_at）。
+ * 該種信停用、或收件人是空的（沒勾客戶技術聯絡人、也沒指定信箱）時不產生；安全相關的信（{@link MailType#security()}）例外，
+ * 一定產生、一定寄給客戶技術聯絡人，聯絡 Email 改掉後舊信箱在冷卻期內也收得到。產生時更新「最近產生」（last_sent_at）。
  * 寄信功能開啟時，同一個交易裡每個收件人多寫一列 mail_delivery，由 {@link MailDelivery} 寄出；關閉時只產生、不寄出。
  * <ul>
  *   <li>{@link #generate}：事件觸發，跟著呼叫端的交易走：業務操作回滾，信也不會留下。</li>
@@ -109,16 +110,17 @@ public class MailService {
         if (institutionId != null && inst == null) throw new IllegalStateException("找不到客戶：" + institutionId);
 
         Map<String, String> all = fields(type, inst, values);
-        if (!t.enabled()) {
+        Instant now = clock.instant();
+        // 安全相關的信不看停用與「客戶技術聯絡人」的勾選：後台改不掉（見 MailTemplateService），這裡再擋一次，資料庫被直接改了也一樣寄
+        if (!t.enabled() && !type.security()) {
             LOG.info("通知信已停用，不產生：{}", type.id());
             return false;
         }
-        List<String> to = recipientsOf(t, inst);
+        List<String> to = recipientsOf(type, t, inst, now);
         if (to.isEmpty()) {
             LOG.info("通知信沒有收件人，不產生：{}", type.id());
             return false;
         }
-        Instant now = clock.instant();
         store.insertMessage(id, type.id(), institutionId, dedupeKey, subject(render(t.subject(), all)), render(t.body(), all), now, to);
         if (smtp.enabled()) deliveries.insert(id, to, now);
         return true;
@@ -149,9 +151,16 @@ public class MailService {
         return all;
     }
 
-    private List<String> recipientsOf(Template t, InstitutionInfo inst) {
+    /**
+     * 客戶技術聯絡人（有勾選時；安全相關的信一定有）在前，聯絡 Email 剛改掉、還在冷卻期內的舊信箱（只有安全相關的信）其次，指定信箱在後。
+     * 不分大小寫去重。
+     */
+    private List<String> recipientsOf(MailType type, Template t, InstitutionInfo inst, Instant now) {
         Map<String, String> byLower = new LinkedHashMap<>();
-        if (t.toInstitutionContact() && inst != null) byLower.putIfAbsent(inst.contactEmail().toLowerCase(), inst.contactEmail());
+        if ((t.toInstitutionContact() || type.security()) && inst != null) byLower.putIfAbsent(inst.contactEmail().toLowerCase(), inst.contactEmail());
+        if (type.security() && inst != null) {
+            for (String email : store.previousContacts(inst.id(), now)) byLower.putIfAbsent(email.toLowerCase(), email);
+        }
         for (String email : store.recipients(t.id())) byLower.putIfAbsent(email.toLowerCase(), email);
         return new ArrayList<>(byLower.values());
     }

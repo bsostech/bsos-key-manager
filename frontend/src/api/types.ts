@@ -30,7 +30,8 @@ export interface AdminApi {
   finishMfaReset(session: AdminSession, secret: string, code: string, via: string): Promise<RescueKit>
 
   createInstitution(session: AdminSession, input: NewInstitutionInput): Promise<{ institution: Institution; address: SigningAddress; activationCode: string; expiresAt: string }>
-  updateInstitution(session: AdminSession, id: string, patch: Pick<Institution, 'name' | 'taxId' | 'contactName' | 'contactEmail' | 'contactPhone' | 'note'>): Promise<void>
+  /** 改了聯絡 Email 要帶 password（再驗一次密碼）；其他欄位不用。 */
+  updateInstitution(session: AdminSession, id: string, patch: Pick<Institution, 'name' | 'taxId' | 'contactName' | 'contactEmail' | 'contactPhone' | 'note'>, password?: string): Promise<void>
   suspendInstitution(session: AdminSession, id: string, reason: string, password: string): Promise<void>
   resumeInstitution(session: AdminSession, id: string, password: string, reissue: boolean): Promise<ActivationIssued | null>
   changeAddress(session: AdminSession, institutionId: string, reason: string, password: string): Promise<{ previous: SigningAddress; next: SigningAddress }>

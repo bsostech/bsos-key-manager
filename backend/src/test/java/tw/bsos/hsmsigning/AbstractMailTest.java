@@ -428,12 +428,12 @@ abstract class AbstractMailTest extends AdminTestBase {
     @Test
     void theContactAndTheDesignatedAddressesAreMergedWithoutDuplicates() throws Exception {
         Seeded s = seed();
-        setRecipients("address-changed", "TECH@client.example", "audit@bank.example");
-        assertThat(mail.generate(MailType.ADDRESS_CHANGED, s.institutionId(), Map.of("舊地址", "0xaaa", "新地址", "0xbbb", "時間", "t"))).isTrue();
-        assertThat(mailTo(mails(s.institutionId(), "address-changed").get(0).get("id"))).as("同一個信箱（不分大小寫）只留一個").containsExactlyInAnyOrder("tech@client.example", "audit@bank.example");
-        app().update("update custody.mail_notification set to_institution_contact = ? where id = 'address-changed'", false);
-        mail.generate(MailType.ADDRESS_CHANGED, s.institutionId(), Map.of("舊地址", "0xaaa", "新地址", "0xbbb", "時間", "t"));
-        List<Map<String, Object>> all = mails(s.institutionId(), "address-changed");
+        setRecipients("institution-created", "TECH@client.example", "audit@bank.example");
+        assertThat(mail.generate(MailType.INSTITUTION_CREATED, s.institutionId(), Map.of())).isTrue();
+        assertThat(mailTo(mails(s.institutionId(), "institution-created").get(0).get("id"))).as("同一個信箱（不分大小寫）只留一個").containsExactlyInAnyOrder("tech@client.example", "audit@bank.example");
+        app().update("update custody.mail_notification set to_institution_contact = ? where id = 'institution-created'", false);
+        mail.generate(MailType.INSTITUTION_CREATED, s.institutionId(), Map.of());
+        List<Map<String, Object>> all = mails(s.institutionId(), "institution-created");
         assertThat(all).hasSize(2);
         assertThat(all.stream().map(m -> mailTo(m.get("id"))).toList()).as("沒勾客戶技術聯絡人，只寄指定的信箱")
             .anyMatch(r -> r.size() == 2 && r.contains("TECH@client.example") && !r.contains("tech@client.example"));
@@ -496,7 +496,7 @@ abstract class AbstractMailTest extends AdminTestBase {
     void theAdminApiListsEveryTypeAndRefusesBadEdits() throws Exception {
         Cookie in = signIn();
         JsonNode list = body(mvc.perform(admin(get("/admin/mail-notifications"), in)).andReturn()).get("data");
-        assertThat(list).hasSize(MailType.values().length).hasSize(11);
+        assertThat(list).hasSize(MailType.values().length).hasSize(12);
         JsonNode first = list.get(0);
         assertThat(first.get("id").asString()).isEqualTo("institution-created");
         assertThat(first.get("placeholders")).isNotEmpty();
@@ -562,6 +562,44 @@ abstract class AbstractMailTest extends AdminTestBase {
         assertThat(status(locked)).as("跟其他高風險操作合計 5 次就鎖定").isEqualTo(423);
         assertThat(errorCode(locked)).isEqualTo("ACCOUNT_LOCKED");
         assertThat(app().queryForObject("select enabled from custody.mail_notification where id = 'hsm-health'", Boolean.class)).isFalse();
+    }
+
+    @Test
+    void aSecurityMailCannotBeTurnedOffOrLoseTheContactButItsWordingAndExtraRecipientsCanChange() throws Exception {
+        Cookie in = signIn();
+        JsonNode list = body(mvc.perform(admin(get("/admin/mail-notifications"), in)).andReturn()).get("data");
+        for (JsonNode t : list) {
+            MailType type = MailType.ofId(t.get("id").asString());
+            assertThat(t.get("security").asBoolean()).as(type.id()).isEqualTo(type.security());
+        }
+        assertThat(MailType.values()).filteredOn(MailType::security).extracting(MailType::id).containsExactlyInAnyOrder(
+            "activation-done", "address-changed", "cert-changed", "sign-lock-changed", "key-revoked", "institution-status", "contact-email-changed");
+
+        for (String edit : List.of("{\"enabled\":false}", "{\"toInstitutionContact\":false}", "{\"enabled\":false,\"subject\":\"x {{客戶名稱}}\"}")) {
+            MvcResult r = patchTemplate(in, "cert-changed", edit);
+            assertThat(status(r)).as(edit).isEqualTo(409);
+            assertThat(errorCode(r)).isEqualTo("SECURITY_MAIL_REQUIRED");
+        }
+        MvcResult wrongPassword = patchTemplateRaw(in, "cert-changed", "{\"password\":\"Wrong-Pass-1234\",\"enabled\":false}");
+        assertThat(status(wrongPassword)).as("先擋下、不驗密碼").isEqualTo(409);
+        assertThat(failureCount()).isZero();
+        assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "ok") + logRows("MAIL_NOTIFICATION_UPDATE", "failed")).isZero();
+
+        MvcResult reworded = patchTemplate(in, "cert-changed", "{\"enabled\":true,\"toInstitutionContact\":true,\"subject\":\"憑證更換 {{客戶名稱}}\",\"recipients\":[\"audit@bank.example\"]}");
+        assertThat(status(reworded)).as(reworded.getResponse().getContentAsString()).isEqualTo(200);
+        assertThat(status(patchTemplate(in, "hsm-health", "{\"enabled\":false}"))).as("不是安全相關的信照樣可以停用").isEqualTo(200);
+
+        // 資料庫被直接改掉（或升級前就停用的）也照樣產生、寄給客戶技術聯絡人
+        Seeded s = seed();
+        app().update("update custody.mail_notification set enabled = ?, to_institution_contact = ? where id = 'cert-changed'", false, false);
+        assertThat(mail.generate(MailType.CERT_CHANGED, s.institutionId(), Map.of("憑證指紋", "AA", "到期日", "2027-01-01", "時間", "t"))).isTrue();
+        assertThat(mailTo(mails(s.institutionId(), "cert-changed").get(0).get("id"))).containsExactlyInAnyOrder("tech@client.example", "audit@bank.example");
+        JsonNode shown = body(mvc.perform(admin(get("/admin/mail-notifications"), in)).andReturn()).get("data");
+        for (JsonNode t : shown) {
+            if (t.get("id").asString().equals("cert-changed")) {
+                assertThat(t.get("enabled").asBoolean() && t.get("toInstitutionContact").asBoolean()).as("畫面照實際的行為顯示").isTrue();
+            }
+        }
     }
 
     int failureCount() {

@@ -34,6 +34,8 @@ import tools.jackson.databind.node.ObjectNode;
 import tw.bsos.hsmsigning.hsm.FakeHsm;
 import tw.bsos.hsmsigning.hsm.Secp256k1;
 import tw.bsos.hsmsigning.hsm.TestSigner;
+import tw.bsos.hsmsigning.mail.MailService;
+import tw.bsos.hsmsigning.mail.MailType;
 
 /** 後台「客戶管理」API；同一組檢查對每個資料庫各跑一遍。 */
 abstract class AbstractInstitutionAdminTest extends AdminTestBase {
@@ -41,6 +43,7 @@ abstract class AbstractInstitutionAdminTest extends AdminTestBase {
     static final ZoneId TAIPEI = ZoneId.of("Asia/Taipei");
 
     @Autowired FakeHsm hsm;
+    @Autowired MailService mail;
     Cookie in;
     /** 這個測試案例的統一編號；要建第二家客戶時另外用 newTaxId()。 */
     String taxId;
@@ -226,6 +229,67 @@ abstract class AbstractInstitutionAdminTest extends AdminTestBase {
         JsonNode out = create();
         assertThat(hsm.generateCalls.get()).as("重用，不再產生").isEqualTo(keys);
         assertThat(out.get("signingAddress").get("address").asString()).isEqualTo(Secp256k1.address(orphan));
+    }
+
+    String profileWithEmail(String email, String password) {
+        return "{" + (password == null ? "" : "\"password\":\"" + password + "\",") + "\"name\":\"星河範例股份有限公司\",\"taxId\":\"" + taxId
+            + "\",\"contactName\":\"林怡安\",\"contactEmail\":\"" + email + "\",\"contactPhone\":\"02-2345-6789\",\"note\":\"測試\"}";
+    }
+
+    List<String> lastMailTo(String institutionId, String type) {
+        List<Map<String, Object>> all = app().queryForList("select id from custody.mail_message where institution_id = ? and notification_id = ? order by created_at desc, id desc", institutionId, type);
+        return mailTo(all.get(0).get("id"));
+    }
+
+    @Test
+    void changingTheContactEmailNeedsThePasswordAndTellsBothTheOldAndTheNewAddress() throws Exception {
+        String id = create().get("id").asString();
+        String old = "it-ops@xinghe.client.example", fresh = "new-ops@xinghe.client.example";
+
+        MvcResult noPassword = send(body(patch("/admin/institutions/" + id), profileWithEmail(fresh, null)));
+        assertThat(status(noPassword)).isEqualTo(400);
+        MvcResult wrong = send(body(patch("/admin/institutions/" + id), profileWithEmail(fresh, WRONG)));
+        assertThat(status(wrong)).isEqualTo(401);
+        assertThat(errorCode(wrong)).isEqualTo("PASSWORD_INVALID");
+        assertThat(logRows("CUSTOMER_UPDATE", "failed")).isEqualTo(1);
+        assertThat(app().queryForObject("select contact_email from custody.institution where id = ?", String.class, id)).isEqualTo(old);
+        assertThat(status(send(body(patch("/admin/institutions/" + id), profileWithEmail(old, null))))).as("聯絡 Email 沒變不用密碼").isEqualTo(200);
+
+        MvcResult ok = send(body(patch("/admin/institutions/" + id), profileWithEmail(fresh, PASSWORD)));
+        assertThat(status(ok)).as(ok.getResponse().getContentAsString()).isEqualTo(200);
+        Instant until = clock.instant().plus(Duration.ofHours(24));
+        JsonNode previous = body(ok).get("previousContactEmails");
+        assertThat(previous).hasSize(1);
+        assertThat(previous.get(0).get("email").asString()).isEqualTo(old);
+        assertThat(Instant.parse(previous.get(0).get("notifyUntil").asString())).isEqualTo(until);
+        assertThat(lastMailTo(id, "contact-email-changed")).as("新舊信箱都收到").containsExactlyInAnyOrder(old, fresh);
+        assertThat(app().queryForList("select detail from custody.admin_log where seq > ? and action = 'CUSTOMER_UPDATE' and result = 'ok' order by seq desc", String.class, logBase).get(0))
+            .contains("聯絡 Email：" + old + " → " + fresh).contains("舊 Email 在").contains("前續收安全通知");
+
+        // 冷卻期內：安全相關的信也寄給舊信箱，其他的信只寄新信箱
+        Map<String, String> cert = Map.of("憑證指紋", "AA", "到期日", "2027-01-01", "時間", "t");
+        mail.generate(MailType.CERT_CHANGED, id, cert);
+        assertThat(lastMailTo(id, "cert-changed")).containsExactlyInAnyOrder(old, fresh);
+        mail.generate(MailType.CERT_EXPIRING, id, Map.of("到期日", "2027-01-01", "剩餘天數", "7", "憑證指紋", "AA"));
+        assertThat(lastMailTo(id, "cert-expiring")).containsExactly(fresh);
+
+        // 冷卻期內再改一次：兩個舊信箱都續收，免得先改到中間的信箱、再改掉它，把最早的聯絡人甩開
+        String third = "third@xinghe.client.example";
+        advance(Duration.ofHours(1));
+        in = loginFully(PASSWORD);   // 閒置 15 分鐘就登出
+        assertThat(status(send(body(patch("/admin/institutions/" + id), profileWithEmail(third, PASSWORD))))).isEqualTo(200);
+        assertThat(lastMailTo(id, "contact-email-changed")).containsExactlyInAnyOrder(old, fresh, third);
+
+        clock.set(until.plusSeconds(1));
+        mail.generate(MailType.CERT_CHANGED, id, cert);
+        assertThat(lastMailTo(id, "cert-changed")).as("第一個舊信箱過了冷卻期就不再收").containsExactlyInAnyOrder(fresh, third);
+        in = loginFully(PASSWORD);
+        assertThat(detail(id).get("previousContactEmails")).hasSize(1);
+        advance(Duration.ofHours(1));
+        mail.generate(MailType.CERT_CHANGED, id, cert);
+        assertThat(lastMailTo(id, "cert-changed")).containsExactly(third);
+        in = loginFully(PASSWORD);
+        assertThat(detail(id).get("previousContactEmails")).isEmpty();
     }
 
     @Test
