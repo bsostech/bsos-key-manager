@@ -28,6 +28,8 @@ import tw.bsos.hsmsigning.admin.InstitutionAdminStore.RecentCalls;
 import tw.bsos.hsmsigning.api.ApiKeyGrace;
 import tw.bsos.hsmsigning.api.Ids;
 import tw.bsos.hsmsigning.api.IpRange;
+import tw.bsos.hsmsigning.change.PendingChangeStore;
+import tw.bsos.hsmsigning.change.PendingChangeStore.Change;
 import tw.bsos.hsmsigning.db.InstitutionLock;
 import tw.bsos.hsmsigning.db.RowLockTimeoutException;
 import tw.bsos.hsmsigning.hsm.HsmKey;
@@ -44,6 +46,7 @@ import tw.bsos.hsmsigning.signlock.SignLockStore;
 
 /**
  * 後台「客戶管理」的動作：新增、編輯、更換憑證、變更地址、重新產生啟用碼、IP 白名單、撤銷 API Key、停用、恢復。
+ * 更換憑證與重新產生啟用碼（含恢復時重發）走冷卻期：先通知客戶，過了才生效（{@link PendingChangeService}）。
  * 每個動作：高風險的先過密碼閘門（在開交易之前，見 {@link AdminGate}）→ 向 HSM 要的先要（交易之外）→ 一個資料庫交易：
  * 鎖客戶列、重讀再判斷、改資料、寫操作紀錄。所以不論哪一步失敗，資料庫裡都不會有半成品；HSM 最多多一把沒用到的私鑰，
  * 金鑰代號是固定的（客戶編號加序號），重試時會重用那把，不會越積越多。
@@ -75,6 +78,7 @@ public class InstitutionAdminService {
     private final Argon2idHasher hasher;
     private final MailService mail;
     private final ChangeCooldown cooldown;
+    private final PendingChangeService pendingChanges;
     private final InstitutionLock lock;
     private final Clock clock;
     private final TransactionTemplate tx;
@@ -83,7 +87,7 @@ public class InstitutionAdminService {
     private final ReentrantLock keyAllocation = new ReentrantLock();
 
     InstitutionAdminService(InstitutionAdminStore store, SignLockStore signLocks, AdminStore adminStore, AdminGate gate, ObjectProvider<HsmService> hsm,
-                            Argon2idHasher hasher, MailService mail, ChangeCooldown cooldown, InstitutionLock lock, Clock clock, TransactionTemplate tx, HsmKeyLabels labels) {
+                            Argon2idHasher hasher, MailService mail, ChangeCooldown cooldown, PendingChangeService pendingChanges, InstitutionLock lock, Clock clock, TransactionTemplate tx, HsmKeyLabels labels) {
         this.store = store;
         this.labels = labels;
         this.signLocks = signLocks;
@@ -93,6 +97,7 @@ public class InstitutionAdminService {
         this.hasher = hasher;
         this.mail = mail;
         this.cooldown = cooldown;
+        this.pendingChanges = pendingChanges;
         this.lock = lock;
         this.clock = clock;
         this.tx = tx;
@@ -175,7 +180,7 @@ public class InstitutionAdminService {
                 store.insertInstitution(row);
                 if (!cidrs.isEmpty()) store.replaceAllowlist(id, cidrs, now);
                 store.insertAddress(Ids.newId("adr"), id, 1, key.label(), key.address(), key.publicKey(), now);
-                store.insertActivation(actId, id, activationHash, ActivationCodes.hint(activationCode), p.username(), now);
+                store.insertActivation(actId, id, activationHash, ActivationCodes.hint(activationCode), p.username(), now, null);
                 log(p, AdminAction.CUSTOMER_CREATE, "統一編號 " + profile.taxId() + "，聯絡人 " + profile.contactName(), row);
                 log(p, AdminAction.CLIENT_CERT_REGISTER, "指紋 " + shortFingerprint(cert.fingerprint()) + "…，到期 " + cert.expiresAt(), row);
                 log(p, AdminAction.ADDRESS_ADD, key.address() + "（HSM 金鑰代號 " + key.label() + "）", row);
@@ -244,24 +249,38 @@ public class InstitutionAdminService {
         return detailOf(require(id));
     }
 
+    /**
+     * 更換客戶端憑證：不當下生效，登記一筆待生效的變更、通知客戶，冷卻期過了（或客戶用目前的憑證提早同意）才換（{@link PendingChangeService}）。
+     * 拿到新憑證的人就能用客戶的身分重新啟用，所以不能讓管理員一個人當下換掉。同一家客戶同時只能有一筆待生效的憑證更換。
+     */
     public Map<String, Object> replaceCert(Principal p, String id, String password, Cert in) {
         InstitutionRow before = require(id);
         Cert cert = validCert(in);
         gate.requirePassword(p, password, AdminAction.CLIENT_CERT_REPLACE, id, before.name());
         Instant now = clock.instant();
-        try {
-            locked(() -> tx.executeWithoutResult(s -> {
-                lock.lock(id);
-                InstitutionRow cur = require(id);
-                if (store.certFingerprintInUse(cert.fingerprint(), id)) throw certInUse();
-                store.updateCert(id, cert.fingerprint(), blank(cert.subject()), expiresAt(cert.expiresAt()), now);
-                log(p, AdminAction.CLIENT_CERT_REPLACE, shortFingerprint(cur.certFingerprint()) + "… → " + shortFingerprint(cert.fingerprint()) + "…，到期 " + cert.expiresAt(), cur);
-                mail.generate(MailType.CERT_CHANGED, id, Map.of("憑證指紋", MailService.formatFingerprint(cert.fingerprint()), "到期日", cert.expiresAt(), "時間", MailService.taipeiTime(now)));
-            }));
-        } catch (DuplicateKeyException e) {
-            throw certInUse();
-        }
+        locked(() -> tx.executeWithoutResult(s -> {
+            lock.lock(id);
+            InstitutionRow cur = require(id);
+            if (store.certFingerprintInUse(cert.fingerprint(), id)) throw certInUse();
+            if (cur.certFingerprint().equals(cert.fingerprint())) throw new AdminException(409, "INVALID_STATE", "這張憑證就是目前登記的憑證。");
+            if (pendingChanges.hasPending(id, PendingChangeStore.CERT_REPLACE, null)) throw changePending("憑證更換");
+            String summary = "更換客戶端憑證：新憑證指紋 " + shortFingerprint(cert.fingerprint()) + "…，到期 " + cert.expiresAt();
+            Change c = pendingChanges.schedule(p, cur, PendingChangeStore.CERT_REPLACE, summary, null, null,
+                new PendingChangeService.NewCert(cert.fingerprint(), blank(cert.subject()), expiresAt(cert.expiresAt())), now);
+            log(p, AdminAction.CLIENT_CERT_REPLACE, "待生效（" + pendingChanges.scheduledNote(c) + "）：" + shortFingerprint(cur.certFingerprint()) + "… → "
+                + shortFingerprint(cert.fingerprint()) + "…，到期 " + cert.expiresAt(), cur);
+        }));
         return detailOf(require(id));
+    }
+
+    /** 取消一筆待生效的變更（要再驗密碼），回客戶詳情。 */
+    public Map<String, Object> cancelPendingChange(Principal p, String id, String changeId, String password) {
+        pendingChanges.cancel(p, id, changeId, password);
+        return detailOf(require(id));
+    }
+
+    private static AdminException changePending(String what) {
+        return new AdminException(409, "CHANGE_PENDING", "已經有一筆待生效的" + what + "；要改內容請先取消那一筆。");
     }
 
     /**
@@ -325,21 +344,30 @@ public class InstitutionAdminService {
         return "；簽核鎖設定（" + (lock.policy().required() ? "要求" : "不要求") + "、" + lock.keys().size() + " 個位址）複製到新地址";
     }
 
-    /** 重新產生啟用碼：舊的 API Key 全部撤銷、未用的啟用碼作廢，客戶回到待啟用；新啟用碼只在這次回應出現。 */
+    /**
+     * 重新產生啟用碼：舊的 API Key 全部撤銷、未用的啟用碼作廢（當下生效），客戶回到待啟用；新啟用碼只在這次回應出現，
+     * 但冷卻期過了（或客戶提早同意）才能用，72 小時的效期從那時起算。
+     */
     public Map<String, Object> regenerateActivation(Principal p, String id, String password) {
         InstitutionRow before = require(id);
         gate.requirePassword(p, password, AdminAction.ACTIVATION_CODE_ISSUE, id, before.name());
         String code = ActivationCodes.generate();
         String hash = hasher.hash(ActivationCodes.normalize(code));
         Instant now = clock.instant();
+        Instant[] usableFrom = new Instant[1];
         locked(() -> tx.executeWithoutResult(s -> {
             lock.lock(id);
-            reissue(p, require(id), code, hash, now, "重新產生啟用碼");
+            usableFrom[0] = reissue(p, require(id), code, hash, now, "重新產生啟用碼");
         }));
         Map<String, Object> out = detailOf(require(id));
-        out.put("activationCode", code);
-        out.put("activationExpiresAt", now.plus(ActivationCodes.TTL).toString());
+        putActivation(out, code, usableFrom[0]);
         return out;
+    }
+
+    private static void putActivation(Map<String, Object> out, String code, Instant usableFrom) {
+        out.put("activationCode", code);
+        out.put("activationUsableFrom", usableFrom.toString());
+        out.put("activationExpiresAt", usableFrom.plus(ActivationCodes.TTL).toString());
     }
 
     public Map<String, Object> updateAllowlist(Principal p, String id, String password, List<String> ips) {
@@ -400,7 +428,7 @@ public class InstitutionAdminService {
         String code = mayReissue ? ActivationCodes.generate() : null;
         String hash = code == null ? null : hasher.hash(ActivationCodes.normalize(code));
         Instant now = clock.instant();
-        boolean[] reissued = {false};
+        Instant[] reissued = {null};
         locked(() -> tx.executeWithoutResult(s -> {
             lock.lock(id);
             InstitutionRow cur = require(id);
@@ -412,25 +440,32 @@ public class InstitutionAdminService {
             log(p, AdminAction.CUSTOMER_RESUME, reissue ? base + "；一併撤銷全部 API Key 並重發啟用碼" : base, cur);
             mail.generate(MailType.INSTITUTION_STATUS, id, Map.of("狀態", "恢復", "時間", MailService.taipeiTime(now), "原因", selfSuspended ? "客戶自助凍結後，已完成核身" : "管理員恢復服務"));
             if (reissue) {
-                reissue(p, cur, code, hash, now, "恢復時重新產生啟用碼");
-                reissued[0] = true;
+                reissued[0] = reissue(p, cur, code, hash, now, "恢復時重新產生啟用碼");
             }
         }));
         Map<String, Object> out = detailOf(require(id));
-        if (reissued[0]) {
-            out.put("activationCode", code);
-            out.put("activationExpiresAt", now.plus(ActivationCodes.TTL).toString());
-        }
+        if (reissued[0] != null) putActivation(out, code, reissued[0]);
         return out;
     }
 
-    /** 撤銷全部 API Key、作廢未使用的啟用碼、另發一組新碼。要在交易內、客戶列已鎖定時呼叫。 */
-    private void reissue(Principal p, InstitutionRow inst, String code, String hash, Instant now, String why) {
+    /**
+     * 撤銷全部 API Key、作廢未使用的啟用碼（當下生效），另發一組新碼並登記成待生效的變更：冷卻期過了（或客戶提早同意）才能用。
+     * 還在等生效的上一次重發一併結案（它的啟用碼已作廢）。要在交易內、客戶列已鎖定時呼叫。回傳新啟用碼開始能用的時間。
+     */
+    private Instant reissue(Principal p, InstitutionRow inst, String code, String hash, Instant now, String why) {
         List<String> revoked = store.revokeAllKeys(inst.id(), now);
         store.supersedePendingActivations(inst.id());
-        store.insertActivation(Ids.newId("act"), inst.id(), hash, ActivationCodes.hint(code), p.username(), now);
-        log(p, AdminAction.ACTIVATION_CODE_ISSUE, ActivationCodes.hint(code) + "，" + ActivationCodes.TTL.toHours() + " 小時內有效" + (revoked.isEmpty() ? "" : "；撤銷 " + String.join("、", revoked)), inst);
+        for (Change old : pendingChanges.pending(inst.id())) {
+            if (old.kind().equals(PendingChangeStore.ACTIVATION_REISSUE)) pendingChanges.supersede(old, now, p.username(), "被新的啟用碼取代");
+        }
+        String actId = Ids.newId("act");
+        Instant usableFrom = now.plus(cooldown.duration());
+        store.insertActivation(actId, inst.id(), hash, ActivationCodes.hint(code), p.username(), now, usableFrom);
+        Change c = pendingChanges.schedule(p, inst, PendingChangeStore.ACTIVATION_REISSUE, why + "：新啟用碼 " + ActivationCodes.hint(code) + " 開始可以使用", null, actId, null, now);
+        log(p, AdminAction.ACTIVATION_CODE_ISSUE, ActivationCodes.hint(code) + "，" + MailService.taipeiTime(usableFrom) + " 起 " + ActivationCodes.TTL.toHours() + " 小時內有效（"
+            + pendingChanges.scheduledNote(c) + "）" + (revoked.isEmpty() ? "" : "；撤銷 " + String.join("、", revoked)), inst);
         mail.generate(MailType.KEY_REVOKED, inst.id(), Map.of("操作", "重新產生啟用碼", "API Key", revoked.isEmpty() ? "（無）" : String.join("、", revoked), "時間", MailService.taipeiTime(now)));
+        return usableFrom;
     }
 
     /** 這個代號的金鑰已經在 HSM 裡（上一次沒寫進資料庫留下的）就重用，沒有才產生。 */
@@ -643,6 +678,7 @@ public class InstitutionAdminService {
         m.put("signLock", signLockBody(active == null ? new SignLockStore.Lock(SignLockStore.Policy.NONE, List.of()) : signLocks.lock(active.address())));
         m.put("apiKeys", store.keys(r.id()).stream().map(k -> keyBody(k, now)).toList());
         m.put("activationCodes", store.activationCodes(r.id()).stream().map(a -> activationBody(a, now)).toList());
+        m.put("pendingChanges", PendingChangeService.views(pendingChanges.pending(r.id()), r.code()));
         // 近 7 天含今天（台北日界）：6 天前的 00:00 到今天結束，與呼叫紀錄用 from／to 日期篩選的區間完全相同。
         // 起訖日一併回傳，後台顯示與「查看 API 呼叫紀錄」的預帶篩選都用這兩個值、不自己算。
         // 上界不能省：呼叫紀錄的時間由資料庫填，資料庫的時鐘比這裡快幾秒時，剛過午夜的那筆屬於明天、不在篩選裡。
@@ -704,14 +740,17 @@ public class InstitutionAdminService {
         return m;
     }
 
+    /** 效期從開始能用的時間起算（重發的啟用碼要等冷卻期）。 */
     private static Map<String, Object> activationBody(ActivationRow a, Instant now) {
-        Instant expires = a.createdAt().plus(ActivationCodes.TTL);
+        Instant from = a.usableFrom() == null ? a.createdAt() : a.usableFrom();
+        Instant expires = from.plus(ActivationCodes.TTL);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", a.id());
         m.put("hint", a.hint());
         m.put("status", a.status().equals("pending") && expires.isBefore(now) ? "expired" : a.status());
         m.put("createdBy", a.createdBy());
         m.put("createdAt", a.createdAt().toString());
+        m.put("usableFrom", from.toString());
         m.put("expiresAt", expires.toString());
         m.put("activatedAt", a.activatedAt() == null ? null : a.activatedAt().toString());
         return m;

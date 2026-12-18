@@ -81,7 +81,12 @@ public class ActivationService {
                     case "activated" -> throw error(caller, 409, "ACTIVATION_CODE_USED", "啟用碼已被使用；若非貴公司所為請立即聯繫服務窗口");
                     case "superseded" -> throw error(caller, 400, "INVALID_ACTIVATION_CODE", "啟用碼已作廢，請使用最新產生的啟用碼");
                     default -> {
-                        if (current.createdAt().plus(ActivationCodes.TTL).isBefore(now)) {
+                        // 重發的啟用碼要等冷卻期過了才能用；客戶提出的可以先用 POST /v1/pending-changes/{id}/approve 提早同意
+                        if (current.validFrom().isAfter(now)) {
+                            throw error(caller, 409, "ACTIVATION_CODE_NOT_YET_VALID", "啟用碼於 " + MailService.taipeiTime(current.validFrom())
+                                + "（台北時間）起才能使用；若是貴公司提出的重發，可以先以 POST /v1/pending-changes/{id}/approve 同意變更");
+                        }
+                        if (current.validFrom().plus(ActivationCodes.TTL).isBefore(now)) {
                             throw error(caller, 409, "ACTIVATION_CODE_EXPIRED", "啟用碼已過期，請洽服務窗口重新產生");
                         }
                     }

@@ -8,7 +8,7 @@ export interface EndpointDef {
   path: string
   /** 呼叫紀錄顯示的名稱：方法＋路徑樣板 */
   name: string
-  group: '啟用' | '連線' | '簽名地址' | '簽名' | 'API Key' | '緊急'
+  group: '啟用' | '連線' | '簽名地址' | '簽名' | 'API Key' | '緊急' | '待生效的變更'
   description: string
   /** 不需 API Key */
   public?: boolean
@@ -29,6 +29,12 @@ export const ENDPOINTS: EndpointDef[] = [
   { id: 'api-keys', method: 'GET', path: '/v1/api-keys', name: 'GET /v1/api-keys', group: 'API Key', description: '列出客戶的 API Key 與狀態' },
   { id: 'api-keys-rotate', method: 'POST', path: '/v1/api-keys/rotate', name: 'POST /v1/api-keys/rotate', group: 'API Key', description: '輪替目前使用的 API Key，舊 API Key 進入寬限期', sampleBody: JSON.stringify({ graceHours: 24 }, null, 2) },
   { id: 'suspend', method: 'POST', path: '/v1/suspend', name: 'POST /v1/suspend', group: '緊急', description: '自助凍結：立即停用整戶（所有 API Key 與簽名），須經服務窗口核身後才能恢復', sampleBody: JSON.stringify({ reason: '疑似 API Key 外洩' }, null, 2) },
+  { id: 'pending-changes', method: 'GET', path: '/v1/pending-changes', name: 'GET /v1/pending-changes', group: '待生效的變更', description: '列出還在冷卻期、還沒生效的變更（不需 API Key，用客戶端憑證）', public: true },
+  {
+    id: 'pending-changes-approve', method: 'POST', path: '/v1/pending-changes/{id}/approve', name: 'POST /v1/pending-changes/{id}/approve', group: '待生效的變更',
+    description: '提早同意一筆待生效的變更，同意後立即生效（不需 API Key；開啟簽核鎖時附每一個簽核鎖的簽名）', public: true,
+    samplePath: '/v1/pending-changes/chg_…/approve', sampleBody: JSON.stringify({ approvals: [] }, null, 2),
+  },
   { id: 'api-keys-revoke', method: 'POST', path: '/v1/api-keys/{id}/revoke', name: 'POST /v1/api-keys/{id}/revoke', group: 'API Key', description: '立即撤銷指定 API Key', samplePath: '/v1/api-keys/key_…/revoke' },
 ]
 

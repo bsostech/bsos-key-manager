@@ -21,7 +21,12 @@ class ApiStore {
 
     record KeyDetail(String id, String hint, String status, Instant createdAt, String createdBy, Instant graceUntil, Instant revokedAt, Instant lastUsedAt) {}
 
-    record ActivationRow(String id, String codeHash, String hint, String status, Instant createdAt) {}
+    /** usableFrom：重發的啟用碼在冷卻期過了才能用（null＝產生當下就能用）；72 小時的效期從能用的時間起算。 */
+    record ActivationRow(String id, String codeHash, String hint, String status, Instant createdAt, Instant usableFrom) {
+        Instant validFrom() {
+            return usableFrom == null ? createdAt : usableFrom;
+        }
+    }
 
     record CallLogEntry(String requestId, String institutionId, String apiKeyId, String method, String path, String endpoint,
                         int httpStatus, String errorCode, String errorMessage, int latencyMs, String ip, String reference, String summary,
@@ -64,17 +69,17 @@ class ApiStore {
 
     List<ActivationRow> activationCandidates(String institutionId, int limit) {
         return jdbc.sql("""
-            select id, code_hash, hint, status, created_at from custody.activation_code where institution_id = :id
+            select id, code_hash, hint, status, created_at, usable_from from custody.activation_code where institution_id = :id
             order by case when status = 'pending' then 0 else 1 end, created_at desc
             offset 0 rows fetch next :limit rows only""")
             .param("id", institutionId).param("limit", limit)
-            .query((rs, n) -> new ActivationRow(rs.getString("id"), rs.getString("code_hash"), rs.getString("hint"), rs.getString("status"), instant(rs, "created_at")))
+            .query((rs, n) -> new ActivationRow(rs.getString("id"), rs.getString("code_hash"), rs.getString("hint"), rs.getString("status"), instant(rs, "created_at"), instant(rs, "usable_from")))
             .list();
     }
 
     ActivationRow findActivationCode(String id) {
-        return jdbc.sql("select id, code_hash, hint, status, created_at from custody.activation_code where id = :id").param("id", id)
-            .query((rs, n) -> new ActivationRow(rs.getString("id"), rs.getString("code_hash"), rs.getString("hint"), rs.getString("status"), instant(rs, "created_at")))
+        return jdbc.sql("select id, code_hash, hint, status, created_at, usable_from from custody.activation_code where id = :id").param("id", id)
+            .query((rs, n) -> new ActivationRow(rs.getString("id"), rs.getString("code_hash"), rs.getString("hint"), rs.getString("status"), instant(rs, "created_at"), instant(rs, "usable_from")))
             .optional().orElse(null);
     }
 

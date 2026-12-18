@@ -9,10 +9,10 @@ import { certExpiryNotice } from '@/lib/cert'
 import { fmtDateTime, fmtRelative, recentWeekTpe, shortAddress, tpeDayStart } from '@/lib/format'
 import { activationStatus, formatFingerprint, institutionDisplayStatus } from '@/api'
 import { API_MODE, refreshRecentCalls, useStore, type CallsPreset } from '@/api'
-import type { AdminSession, ApiKey, SignLock, SignLockKey } from '@/mock/types'
+import type { AdminSession, ApiKey, PendingChange, SignLock, SignLockKey } from '@/mock/types'
 import { NO_SIGN_LOCK } from '@/lib/sign-lock'
 import { AddSignLockKeyDialog, RemoveSignLockKeyDialog, SignLockSettingsDialog } from './SignLockDialogs'
-import { ChangeAddressDialog, EditInstitutionDialog, IpAllowlistDialog, RegenerateCodeDialog, ReplaceCertDialog, ResumeDialog, RevokeKeyDialog, SuspendDialog } from './InstitutionDialogs'
+import { CancelPendingChangeDialog, ChangeAddressDialog, EditInstitutionDialog, IpAllowlistDialog, RegenerateCodeDialog, ReplaceCertDialog, ResumeDialog, RevokeKeyDialog, SuspendDialog } from './InstitutionDialogs'
 
 export function InstitutionDetailDialog({ institutionId, onClose, session, onViewCalls }: {
   institutionId: string | null
@@ -25,6 +25,8 @@ export function InstitutionDetailDialog({ institutionId, onClose, session, onVie
   const [dialog, setDialog] = useState<'edit' | 'change' | 'cert' | 'regenerate' | 'ip' | 'suspend' | 'resume' | 'lock' | 'lock-add' | null>(null)
   const [revoking, setRevoking] = useState<ApiKey | null>(null)
   const [removingLock, setRemovingLock] = useState<SignLockKey | null>(null)
+  const [cancelling, setCancelling] = useState<PendingChange | null>(null)
+  const pending = useMemo(() => state.pendingChanges.filter((c) => c.institutionId === institutionId).sort((a, b) => a.effectiveAt.localeCompare(b.effectiveAt)), [state.pendingChanges, institutionId])
 
   const currentAddress = useMemo(() => state.addresses.find((a) => a.institutionId === institutionId && a.status === 'active'), [state.addresses, institutionId])
   const retiredAddresses = useMemo(() => state.addresses.filter((a) => a.institutionId === institutionId && a.status === 'retired').sort((a, b) => (b.retiredAt ?? '').localeCompare(a.retiredAt ?? '')), [state.addresses, institutionId])
@@ -60,6 +62,30 @@ export function InstitutionDetailDialog({ institutionId, onClose, session, onVie
         {institution && (
           <>
             <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-6">
+              {pending.length > 0 && (
+                <Section title="待生效的變更">
+                  <div className="flex flex-col gap-3">
+                    <div className="-mx-3 overflow-x-auto">
+                      <table className="data-table">
+                        <thead>
+                          <tr><th>變更內容</th><th>生效時間</th><th>申請</th><th /></tr>
+                        </thead>
+                        <tbody>
+                          {pending.map((c) => (
+                            <tr key={c.id}>
+                              <td>{c.summary}<span className="block font-mono text-[11.5px] text-[color:var(--text-muted)]">{c.id}</span></td>
+                              <td className="whitespace-nowrap">{fmtDateTime(c.effectiveAt)}</td>
+                              <td className="whitespace-nowrap text-[color:var(--text-secondary)]">{fmtDateTime(c.requestedAt)}・{c.requestedBy}</td>
+                              <td className="text-right"><Button size="sm" variant="outline" onClick={() => setCancelling(c)}>取消</Button></td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <p className="text-xs leading-relaxed text-[color:var(--text-muted)]">已通知客戶，到了生效時間才生效。客戶提出的變更，客戶可以用目前的憑證（開啟簽核鎖時另附每一個簽核鎖的簽名）透過 API 提早同意；客戶說不是他們提出的，請在這裡取消。</p>
+                  </div>
+                </Section>
+              )}
               <Section title="基本資料" actions={<Button size="sm" variant="outline" onClick={() => setDialog('edit')}>編輯</Button>}>
                 <FieldGrid cols={3}>
                   <Field label="客戶編號">{institution.code}</Field>
@@ -143,7 +169,7 @@ export function InstitutionDetailDialog({ institutionId, onClose, session, onVie
                   </div>
                 )}
               >
-                <SignLockSection lock={currentAddress?.signLock ?? NO_SIGN_LOCK} onRemove={setRemovingLock} />
+                <SignLockSection lock={currentAddress?.signLock ?? NO_SIGN_LOCK} onRemove={setRemovingLock} pending={pending} />
               </Section>
 
               <Section title="啟用碼與 API Key" actions={<Button size="sm" variant="outline" onClick={() => setDialog('regenerate')}><Key /> 重新產生啟用碼</Button>}>
@@ -155,7 +181,9 @@ export function InstitutionDetailDialog({ institutionId, onClose, session, onVie
                         <code className="font-mono text-[12.5px]">{activation.hint}</code>
                         <ActivationBadge status={actStatus} />
                         <span className="text-xs text-[color:var(--text-muted)]">
-                          {actStatus === 'pending' && `${fmtDateTime(activation.expiresAt)} 前有效`}
+                          {actStatus === 'pending' && (activation.usableFrom && activation.usableFrom > nowIso
+                            ? `${fmtDateTime(activation.usableFrom)} 起可用（冷卻期），${fmtDateTime(activation.expiresAt)} 前有效`
+                            : `${fmtDateTime(activation.expiresAt)} 前有效`)}
                           {actStatus === 'activated' && `${fmtDateTime(activation.activatedAt)}${activation.activatedIp ? ` 由 ${activation.activatedIp}` : ''} 啟用`}
                           {actStatus === 'expired' && `${fmtDateTime(activation.expiresAt)} 過期，未啟用`}
                           {actStatus === 'superseded' && '已被新的啟用碼取代'}
@@ -252,6 +280,7 @@ export function InstitutionDetailDialog({ institutionId, onClose, session, onVie
             <SignLockSettingsDialog open={dialog === 'lock'} onOpenChange={(o) => !o && setDialog(null)} session={session} institution={institution} />
             <AddSignLockKeyDialog open={dialog === 'lock-add'} onOpenChange={(o) => !o && setDialog(null)} session={session} institution={institution} />
             <RemoveSignLockKeyDialog open={!!removingLock} onOpenChange={(o) => !o && setRemovingLock(null)} session={session} institution={institution} lockKey={removingLock} />
+            <CancelPendingChangeDialog open={!!cancelling} onOpenChange={(o) => !o && setCancelling(null)} session={session} institution={institution} change={cancelling} />
             <ResumeDialog open={dialog === 'resume'} onOpenChange={(o) => !o && setDialog(null)} session={session} institution={institution} />
           </>
         )}
@@ -260,7 +289,9 @@ export function InstitutionDetailDialog({ institutionId, onClose, session, onVie
   )
 }
 
-function SignLockSection({ lock, onRemove }: { lock: SignLock; onRemove: (key: SignLockKey) => void }) {
+function SignLockSection({ lock, onRemove, pending }: { lock: SignLock; onRemove: (key: SignLockKey) => void; pending: PendingChange[] }) {
+  const disabling = pending.find((c) => c.kind === 'sign-lock-disable')
+  const removing = new Map(pending.filter((c) => c.kind === 'sign-lock-key-remove' && c.targetId).map((c) => [c.targetId!, c]))
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
@@ -278,6 +309,7 @@ function SignLockSection({ lock, onRemove }: { lock: SignLock; onRemove: (key: S
           </>
         )}
         {lock.updatedAt && <span className="text-xs text-[color:var(--text-muted)]">{fmtDateTime(lock.updatedAt)} 更新</span>}
+        {disabling && <Badge tone="warning">{fmtDateTime(disabling.effectiveAt)} 關閉</Badge>}
       </div>
       {lock.keys.length === 0 ? (
         <EmptyState>尚未登記簽核鎖位址</EmptyState>
@@ -293,7 +325,11 @@ function SignLockSection({ lock, onRemove }: { lock: SignLock; onRemove: (key: S
                   <td className="whitespace-nowrap"><Mono value={k.lockAddress} /></td>
                   <td>{k.note || '—'}</td>
                   <td className="whitespace-nowrap text-[color:var(--text-secondary)]">{fmtDateTime(k.boundAt)}</td>
-                  <td className="text-right"><Button size="sm" variant="ghost" onClick={() => onRemove(k)}>移除</Button></td>
+                  <td className="text-right">
+                    {removing.has(k.id)
+                      ? <span className="text-xs whitespace-nowrap text-[color:var(--warning-text)]">{fmtDateTime(removing.get(k.id)!.effectiveAt)} 移除</span>
+                      : <Button size="sm" variant="ghost" onClick={() => onRemove(k)}>移除</Button>}
+                  </td>
                 </tr>
               ))}
             </tbody>

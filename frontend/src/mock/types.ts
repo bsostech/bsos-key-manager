@@ -112,6 +112,8 @@ export interface ActivationCode {
   createdAt: string
   createdBy: string
   expiresAt: string
+  /** 重發的啟用碼要等冷卻期過了（或客戶提早同意）才能用；沒有＝產生當下就能用。expiresAt 從這個時間起算 72 小時。 */
+  usableFrom?: string
   activatedAt?: string
   activatedIp?: string
   apiKeyId?: string
@@ -200,6 +202,7 @@ export type AdminAction =
   | '更新 IP 白名單' | '更新郵件通知' | '寄測試信'
   | '匯出呼叫紀錄' | '匯出操作紀錄' | '匯出通知信寄送紀錄'
   | '新增簽核鎖位址' | '移除簽核鎖位址' | '開啟簽核鎖' | '關閉簽核鎖'
+  | '取消待生效的變更'
 
 /**
  * 管理員操作紀錄：只能新增，不能修改或刪除（append-only，由資料層保證：
@@ -283,6 +286,27 @@ export interface MailDelivery {
   failedAt?: string
 }
 
+/** 冷卻期內、還沒生效的變更（後端 pending_change）：換憑證、重發啟用碼、關閉簽核鎖、移除簽核鎖位址。 */
+export type PendingChangeKind = 'cert-replace' | 'activation-reissue' | 'sign-lock-disable' | 'sign-lock-key-remove'
+
+export interface PendingChange {
+  id: string
+  institutionId: string
+  kind: PendingChangeKind
+  /** 變更內容（給人看的一句話） */
+  summary: string
+  requestedBy: string
+  requestedAt: string
+  /** 冷卻期結束、生效的時間 */
+  effectiveAt: string
+  /** 客戶提早同意時，簽核鎖要簽的文字（EIP-191） */
+  approvalMessage: string
+  /** mock 套用時要的內容；prod 由後端保存，畫面不需要 */
+  address?: string
+  targetId?: string
+  cert?: { fingerprint: string; expiresAt: string; subject?: string }
+}
+
 export interface AdminSession {
   username: string
   displayName: string
@@ -293,11 +317,13 @@ export interface AdminSession {
 }
 
 export interface State {
-  version: 17
+  version: 18
   seededAt: string
   institutions: Institution[]
   addresses: SigningAddress[]
   activationCodes: ActivationCode[]
+  /** 只放還在等生效的；生效、取消後移除（經過留在操作紀錄）。 */
+  pendingChanges: PendingChange[]
   apiKeys: ApiKey[]
   signRequests: SignRequest[]
   callLogs: CallLog[]

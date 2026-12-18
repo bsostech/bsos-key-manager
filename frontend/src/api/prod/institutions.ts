@@ -10,7 +10,7 @@ import { address, applyInstitution, applyMail } from './data'
 import { ApiError, request } from './http'
 
 type Institutions = Pick<AdminApi, 'createInstitution' | 'updateInstitution' | 'suspendInstitution' | 'resumeInstitution' | 'changeAddress' | 'replaceClientCert'
-  | 'regenerateActivationCode' | 'revokeApiKey' | 'updateIpAllowlist' | 'addSignLockKey' | 'removeSignLockKey' | 'updateSignLock'
+  | 'regenerateActivationCode' | 'revokeApiKey' | 'updateIpAllowlist' | 'cancelPendingChange' | 'addSignLockKey' | 'removeSignLockKey' | 'updateSignLock'
   | 'updateMailNotification' | 'restoreMailDefault' | 'sendTestMail'>
 
 type Json = Record<string, unknown>
@@ -47,7 +47,7 @@ export const institutions: Institutions = {
   resumeInstitution: (_session, id, password, reissue) => run(async () => {
     const r = await request<Json>('POST', path(id, '/resume'), { password, reissue })
     applyInstitution(r)
-    return typeof r.activationCode === 'string' ? { activationCode: r.activationCode, expiresAt: String(r.activationExpiresAt) } : null
+    return typeof r.activationCode === 'string' ? { activationCode: r.activationCode, expiresAt: String(r.activationExpiresAt), usableFrom: String(r.activationUsableFrom) } : null
   }),
 
   changeAddress: (_session, id, reason, password) => run(async () => {
@@ -63,7 +63,11 @@ export const institutions: Institutions = {
   regenerateActivationCode: (_session, id, password) => run(async () => {
     const r = await request<Json>('POST', path(id, '/activation-code'), { password })
     applyInstitution(r)
-    return { activationCode: String(r.activationCode), expiresAt: String(r.activationExpiresAt) }
+    return { activationCode: String(r.activationCode), expiresAt: String(r.activationExpiresAt), usableFrom: String(r.activationUsableFrom) }
+  }),
+
+  cancelPendingChange: (_session, id, changeId, password) => run(async () => {
+    applyInstitution(await request<Json>('POST', path(id, `/pending-changes/${encodeURIComponent(changeId)}/cancel`), { password }))
   }),
 
   revokeApiKey: (_session, id, keyId, password) => run(async () => {

@@ -409,12 +409,16 @@ abstract class AbstractInstitutionAdminTest extends AdminTestBase {
         String keyId = withLock.get("signLock").get("keys").get(0).get("id").asString();
         assertThat(assertSameAsDetail(id, send(body(put(path + "/sign-lock"), "{\"password\":\"" + PASSWORD + "\",\"required\":true}")))
             .get("signLock").get("required").asBoolean()).isTrue();
-        assertSameAsDetail(id, send(body(put(path + "/sign-lock"), "{\"password\":\"" + PASSWORD + "\",\"required\":false}")));
-        assertThat(assertSameAsDetail(id, send(body(post(path + "/sign-lock/keys/" + keyId + "/remove"), pw(PASSWORD)))).get("signLock").get("keys")).isEmpty();
+        assertThat(assertSameAsDetail(id, send(body(put(path + "/sign-lock"), "{\"password\":\"" + PASSWORD + "\",\"required\":false}")))
+            .get("pendingChanges")).as("關閉走冷卻期").isNotEmpty();
+        in = afterCooldown();
+        assertThat(assertSameAsDetail(id, send(body(post(path + "/sign-lock/keys/" + keyId + "/remove"), pw(PASSWORD)))).get("pendingChanges")).hasSize(1);
+        in = afterCooldown();
+        assertThat(detail(id).get("signLock").get("keys")).isEmpty();
         Seeded withKey = addKey(id, created.get("code").asString(), fp, taxId, "active");
         assertSameAsDetail(id, send(body(post(path + "/api-keys/" + withKey.keyId() + "/revoke"), pw(PASSWORD))));
         r = assertSameAsDetail(id, send(body(post(path + "/activation-code"), pw(PASSWORD))));
-        assertThat(r.has("activationCode") && r.has("activationExpiresAt")).isTrue();
+        assertThat(r.has("activationCode") && r.has("activationExpiresAt") && r.has("activationUsableFrom")).isTrue();
         assertSameAsDetail(id, send(body(post(path + "/suspend"), pw(PASSWORD))));
         r = assertSameAsDetail(id, send(body(post(path + "/resume"), "{\"password\":\"" + PASSWORD + "\",\"reissue\":true}")));
         assertThat(r.has("activationCode") && r.has("activationExpiresAt")).isTrue();
@@ -446,7 +450,7 @@ abstract class AbstractInstitutionAdminTest extends AdminTestBase {
         assertThat(status(r)).as(r.getResponse().getContentAsString()).isEqualTo(200);
         JsonNode out = body(r);
         ObjectNode bare = (ObjectNode) out.deepCopy();
-        bare.remove(List.of("addressChange", "activationCode", "activationExpiresAt"));
+        bare.remove(List.of("addressChange", "activationCode", "activationExpiresAt", "activationUsableFrom"));
         assertThat(bare).isEqualTo(detail(id));
         return out;
     }
@@ -599,12 +603,14 @@ abstract class AbstractInstitutionAdminTest extends AdminTestBase {
         MvcResult ok = send(body(post("/admin/institutions/" + a.institutionId() + "/client-cert"),
             "{\"password\":\"" + PASSWORD + "\",\"fingerprint\":\"" + fp + "\",\"expiresAt\":\"" + expiry() + "\",\"subject\":\"CN=new\"}"));
         assertThat(status(ok)).as(ok.getResponse().getContentAsString()).isEqualTo(200);
+        assertThat(app().queryForObject("select cert_fingerprint from custody.institution where id = ?", String.class, a.institutionId())).as("冷卻期內還是舊的").isEqualTo(a.fingerprint());
+        in = afterCooldown();
         assertThat(app().queryForObject("select cert_fingerprint from custody.institution where id = ?", String.class, a.institutionId())).isEqualTo(fp);
         MvcResult dup = send(body(post("/admin/institutions/" + b.institutionId() + "/client-cert"),
             "{\"password\":\"" + PASSWORD + "\",\"fingerprint\":\"" + fp + "\",\"expiresAt\":\"" + expiry() + "\"}"));
         assertThat(status(dup)).isEqualTo(409);
         assertThat(errorCode(dup)).isEqualTo("CERT_FINGERPRINT_IN_USE");
-        assertThat(logRows("CLIENT_CERT_REPLACE", "ok")).isEqualTo(1);
+        assertThat(logRows("CLIENT_CERT_REPLACE", "ok")).as("申請一筆、生效一筆").isEqualTo(2);
     }
 
     @Test
@@ -941,11 +947,14 @@ abstract class AbstractInstitutionAdminTest extends AdminTestBase {
         assertThat((String) address.get(0).get("body")).contains(oldAddress, changed.get("addressChange").get("next").get("address").asString()).doesNotContain("{{");
         assertThat(mailTo(address.get(0).get("id"))).containsExactly(contact);
 
-        String fp = hex(64).toUpperCase();
-        assertThat(status(send(body(post("/admin/institutions/" + id + "/client-cert"), "{\"password\":\"" + PASSWORD + "\",\"fingerprint\":\"" + fp + "\",\"expiresAt\":\"" + expiry() + "\"}")))).isEqualTo(200);
+        String fp = hex(64).toUpperCase(), exp = expiry();
+        assertThat(status(send(body(post("/admin/institutions/" + id + "/client-cert"), "{\"password\":\"" + PASSWORD + "\",\"fingerprint\":\"" + fp + "\",\"expiresAt\":\"" + exp + "\"}")))).isEqualTo(200);
+        assertThat(mails(id, "cert-changed")).as("冷卻期過了才換，才寄").isEmpty();
+        assertThat(mailTo(mails(id, "change-pending").get(0).get("id"))).containsExactly(contact);
+        in = afterCooldown();
         List<Map<String, Object>> cert = mails(id, "cert-changed");
         assertThat(cert).hasSize(1);
-        assertThat((String) cert.get(0).get("body")).contains(tw.bsos.hsmsigning.mail.MailService.formatFingerprint(fp), expiry()).doesNotContain("{{");
+        assertThat((String) cert.get(0).get("body")).contains(tw.bsos.hsmsigning.mail.MailService.formatFingerprint(fp), exp).doesNotContain("{{");
 
         Seeded withKey = addKey(id, code, fp, taxId, "active");
         assertThat(status(send(body(post("/admin/institutions/" + id + "/api-keys/" + withKey.keyId() + "/revoke"), pw(PASSWORD))))).isEqualTo(200);

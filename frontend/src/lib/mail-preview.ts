@@ -27,6 +27,8 @@ const SAMPLE_VALUES: Record<string, string> = {
   舊Email: 'it-ops@client.example',
   新Email: 'tech-ops@client.example',
   續收期限: '2026-10-25 10:31:12',
+  變更編號: 'chg_7k3m9x2p4q8w',
+  生效時間: '2026-10-25 10:31:12',
 }
 
 export function renderTemplate(template: string): string {
