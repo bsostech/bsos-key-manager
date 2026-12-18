@@ -33,6 +33,7 @@ import tw.bsos.hsmsigning.hsm.FakeHsm;
 import tw.bsos.hsmsigning.mail.MailJobs;
 import tw.bsos.hsmsigning.mail.MailService;
 import tw.bsos.hsmsigning.mail.MailType;
+import tw.bsos.hsmsigning.mail.SecurityEvent;
 import tw.bsos.hsmsigning.support.TestDb;
 
 abstract class AbstractMailTest extends AdminTestBase {
@@ -478,7 +479,8 @@ abstract class AbstractMailTest extends AdminTestBase {
             .as("已產生的信不受影響，之後的信用新範本").contains("【簽名服務】HSM 連線異常（T1）", "改過的主旨 T2");
         assertThat(app().queryForObject("select body from custody.mail_message where notification_id = 'hsm-health' and subject = '改過的主旨 T2'", String.class)).isEqualTo("新內文 3");
         assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "ok")).isEqualTo(1);
-        assertThat(app().queryForObject("select detail from custody.admin_log where seq > ? and action = 'MAIL_NOTIFICATION_UPDATE'", String.class, logBase)).contains("主旨：改過的主旨", "修改內文");
+        assertThat(app().queryForObject("select detail from custody.admin_log where seq > ? and action = 'MAIL_NOTIFICATION_UPDATE'", String.class, logBase))
+            .startsWith("修改主旨；修改內文\n\n").contains("【主旨】\n改前：" + MailType.HSM_HEALTH.subject() + "\n改後：改過的主旨 {{時間}}", "改後：\n  新內文 {{連續失敗次數}}");
 
         MvcResult restored = restoreDefault(in, "hsm-health", PASSWORD);
         assertThat(restored.getResponse().getStatus()).isEqualTo(200);
@@ -618,7 +620,7 @@ abstract class AbstractMailTest extends AdminTestBase {
         // 資料庫被直接改掉（或升級前就停用的）也照樣產生、寄給客戶技術聯絡人
         Seeded s = seed();
         app().update("update custody.mail_notification set enabled = ?, to_institution_contact = ? where id = 'cert-changed'", false, false);
-        assertThat(mail.generate(MailType.CERT_CHANGED, s.institutionId(), Map.of("憑證指紋", "AA", "到期日", "2027-01-01", "時間", "t"))).isTrue();
+        assertThat(mail.generate(SecurityEvent.CERT_CHANGED, s.institutionId(), clock.instant(), Map.of("憑證指紋", "AA", "到期日", "2027-01-01", "時間", "t"), List.of())).isTrue();
         assertThat(mailTo(mails(s.institutionId(), "cert-changed").get(0).get("id"))).containsExactlyInAnyOrder("tech@client.example", "audit@bank.example");
         JsonNode shown = body(mvc.perform(admin(get("/admin/mail-notifications"), in)).andReturn()).get("data");
         for (JsonNode t : shown) {

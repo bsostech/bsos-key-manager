@@ -29,6 +29,10 @@ import tw.bsos.hsmsigning.mail.MailStore.Template;
  * 該種信停用、或收件人是空的（沒勾客戶技術聯絡人、也沒指定信箱）時不產生；安全相關的信（{@link MailType#security()}）例外，
  * 一定產生、一定寄給客戶技術聯絡人，聯絡 Email 改掉後舊信箱在冷卻期內也收得到。產生時更新「最近產生」（last_sent_at）。
  * 寄信功能開啟時，同一個交易裡每個收件人多寫一列 mail_delivery，由 {@link MailDelivery} 寄出；關閉時只產生、不寄出。
+ * <p>
+ * 安全相關的信要用 {@link #generate(SecurityEvent, String, Instant, Map, List)} 產生：主旨前面固定加事件標籤（例如「[憑證更換]」），
+ * 內文最前面固定加一段事件摘要（事件、客戶、時間，以及這個事件的指紋或地址）。標籤與摘要不是範本的欄位，由這裡加在範本外面，
+ * 管理員從後台改範本、或直接改資料庫的範本都拿不掉；範本被改成「例行維護，無需處理」，客戶也看得到實際發生的事。
  * <ul>
  *   <li>{@link #generate}：事件觸發，跟著呼叫端的交易走：業務操作回滾，信也不會留下。</li>
  *   <li>{@link #generateOnce}：排程用，自己一個交易，以 dedupe_key 擋掉重複（排程重跑、服務重啟）。</li>
@@ -58,15 +62,36 @@ public class MailService {
         this.tx = tx;
     }
 
-    /** 事件觸發：values 放該種信的欄位（客戶名稱、客戶編號、聯絡人由客戶資料自動帶入）。回傳有沒有產生。 */
+    /** 事件摘要裡，事件、客戶、時間之後的一行：這個事件的指紋、地址等。 */
+    public record Fact(String label, String value) {}
+
+    /** 安全相關的信的事件摘要：哪一種事件、發生的時間、這個事件的指紋或地址（依序列出）。 */
+    record Notice(SecurityEvent event, Instant at, List<Fact> facts) {}
+
+    static final String SUMMARY_TITLE = "【事件摘要】以下由系統依實際發生的事件產生，與內文不一致時以這段為準。";
+    static final String SUMMARY_END = "------------------------------";
+
+    /**
+     * 事件觸發：values 放該種信的欄位（客戶名稱、客戶編號、聯絡人由客戶資料自動帶入）。回傳有沒有產生。
+     * 安全相關的信不能用這個產生（要附事件摘要）。
+     */
     public boolean generate(MailType type, String institutionId, Map<String, String> values) {
+        requireNotSecurity(type);
         String id = Ids.newId("mail");
-        return create(type, institutionId, id, id, values);
+        return create(type, institutionId, id, id, values, null);
+    }
+
+    /** 安全相關的信：除了範本欄位，另外帶事件發生的時間與這個事件的指紋、地址等，產生標籤與事件摘要。一定要有客戶。 */
+    public boolean generate(SecurityEvent event, String institutionId, Instant at, Map<String, String> values, List<Fact> facts) {
+        if (institutionId == null) throw new IllegalArgumentException(event.type().id() + " 一定要有客戶");
+        String id = Ids.newId("mail");
+        return create(event.type(), institutionId, id, id, values, new Notice(event, at, List.copyOf(facts)));
     }
 
     public boolean generateOnce(MailType type, String institutionId, String dedupeKey, Map<String, String> values) {
+        requireNotSecurity(type);
         try {
-            return Boolean.TRUE.equals(tx.execute(s -> create(type, institutionId, Ids.newId("mail"), dedupeKey, values)));
+            return Boolean.TRUE.equals(tx.execute(s -> create(type, institutionId, Ids.newId("mail"), dedupeKey, values, null)));
         } catch (DuplicateKeyException e) {
             return false;
         }
@@ -104,7 +129,11 @@ public class MailService {
         }
     }
 
-    private boolean create(MailType type, String institutionId, String id, String dedupeKey, Map<String, String> values) {
+    private static void requireNotSecurity(MailType type) {
+        if (type.security()) throw new IllegalArgumentException(type.id() + " 是安全相關的信，要附事件摘要（SecurityEvent）");
+    }
+
+    private boolean create(MailType type, String institutionId, String id, String dedupeKey, Map<String, String> values, Notice notice) {
         Template t = findOrSeedTemplate(type);
         InstitutionInfo inst = institutionId == null ? null : store.institution(institutionId);
         if (institutionId != null && inst == null) throw new IllegalStateException("找不到客戶：" + institutionId);
@@ -121,7 +150,12 @@ public class MailService {
             LOG.info("通知信沒有收件人，不產生：{}", type.id());
             return false;
         }
-        store.insertMessage(id, type.id(), institutionId, dedupeKey, subject(render(t.subject(), all)), render(t.body(), all), now, to);
+        String subject = render(t.subject(), all), body = render(t.body(), all);
+        if (notice != null) {
+            subject = tagged(notice.event(), subject);
+            body = summary(notice, inst) + "\n\n" + body;
+        }
+        store.insertMessage(id, type.id(), institutionId, dedupeKey, subject(subject), body, now, to);
         if (smtp.enabled()) deliveries.insert(id, to, now);
         return true;
     }
@@ -163,6 +197,31 @@ public class MailService {
         }
         for (String email : store.recipients(t.id())) byLower.putIfAbsent(email.toLowerCase(), email);
         return new ArrayList<>(byLower.values());
+    }
+
+    /** 主旨前面的事件標籤：「[憑證更換] 」加範本的主旨。過長時截掉的是後面，標籤一定留著。 */
+    static String tagged(SecurityEvent event, String subject) {
+        return "[" + event.tag() + "] " + subject;
+    }
+
+    /**
+     * 內文最前面的事件摘要：標題、事件、客戶、時間、這個事件的指紋或地址，最後一行分隔線。
+     * 值裡的換行換成空白（例如客戶自己填的停用原因），摘要每一行都是系統寫的，不會被值撐出假的一行。
+     */
+    static String summary(Notice n, InstitutionInfo inst) {
+        List<String> lines = new ArrayList<>();
+        lines.add(SUMMARY_TITLE);
+        lines.add(line("事件", n.event().what()));
+        lines.add(line("客戶", inst.name() + "（客戶編號 " + inst.code() + "）"));
+        lines.add(line("時間", taipeiTime(n.at())));
+        for (Fact f : n.facts()) lines.add(line(f.label(), f.value()));
+        lines.add(SUMMARY_END);
+        return String.join("\n", lines);
+    }
+
+    private static String line(String label, String value) {
+        String v = value == null || value.isBlank() ? "（無）" : value.replaceAll("\\s*\\R+\\s*", " ").strip();
+        return label + "：" + v;
     }
 
     static String render(String template, Map<String, String> values) {

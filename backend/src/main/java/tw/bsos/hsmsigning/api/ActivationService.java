@@ -16,7 +16,8 @@ import tw.bsos.hsmsigning.api.ApiStore.ActivationRow;
 import tw.bsos.hsmsigning.api.ClientAuthenticator.Identified;
 import tw.bsos.hsmsigning.db.InstitutionLock;
 import tw.bsos.hsmsigning.mail.MailService;
-import tw.bsos.hsmsigning.mail.MailType;
+import tw.bsos.hsmsigning.mail.MailService.Fact;
+import tw.bsos.hsmsigning.mail.SecurityEvent;
 import tw.bsos.hsmsigning.security.ActivationCodes;
 import tw.bsos.hsmsigning.security.Argon2idHasher;
 
@@ -106,7 +107,8 @@ public class ActivationService {
                 out.put("secret", issued.secret());
                 String summary = "以啟用碼 " + current.hint() + " 換取第一把 API Key";
                 audit.record(caller.institutionId(), issued.id(), summary, out, ApiKeyService.withoutSecret(out));
-                mail.generate(MailType.ACTIVATION_DONE, caller.institutionId(), Map.of("時間", MailService.taipeiTime(now), "來源IP", clientIp, "API Key", created.hint()));
+                mail.generate(SecurityEvent.ACTIVATED, caller.institutionId(), now, Map.of("時間", MailService.taipeiTime(now), "來源IP", clientIp, "API Key", created.hint()),
+                    List.of(new Fact("來源 IP", clientIp), new Fact("API Key", created.hint())));
                 return new Result(out, summary, ApiKeyService.withoutSecret(out), caller.institutionId(), issued.id());
             }));
         } catch (ApiException e) {
