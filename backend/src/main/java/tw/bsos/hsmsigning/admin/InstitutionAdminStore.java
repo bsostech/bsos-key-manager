@@ -32,6 +32,8 @@ public class InstitutionAdminStore {
 
     public record RecentCalls(long total, long failed, Instant lastAt) {}
 
+    public record PreviousContact(String email, Instant changedAt, Instant notifyUntil) {}
+
     private static final String INSTITUTION = """
         select id, code, name, tax_id, contact_name, contact_email, contact_phone, note, status, suspended_at, suspend_reason, suspended_by,
                cert_fingerprint, cert_subject, cert_expires_at, cert_registered_at, address_seq_next, ip_allowlist_updated_at, created_at, updated_at
@@ -95,6 +97,23 @@ public class InstitutionAdminStore {
             where id = :id""")
             .param("name", name).param("tax", taxId).param("cn", contactName).param("ce", contactEmail).param("cp", contactPhone).param("note", note)
             .param("now", utc(now)).param("id", id).update();
+    }
+
+    /** 改掉的聯絡 Email：notifyUntil 之前，安全相關的通知信也寄給它（MailService）。 */
+    void insertPreviousContact(String id, String email, Instant changedAt, Instant notifyUntil, String changedBy) {
+        jdbc.sql("""
+            insert into custody.institution_previous_contact (institution_id, email, changed_at, notify_until, changed_by)
+            values (:id, :email, :at, :until, :by)""")
+            .param("id", id).param("email", email).param("at", utc(changedAt)).param("until", utc(notifyUntil)).param("by", changedBy).update();
+    }
+
+    /** 還在續收安全通知的舊聯絡 Email（後台客戶詳情顯示），依改掉的時間排序。 */
+    List<PreviousContact> previousContacts(String id, Instant now) {
+        return jdbc.sql("""
+            select email, changed_at, notify_until from custody.institution_previous_contact
+            where institution_id = :id and notify_until > :now order by changed_at, email""")
+            .param("id", id).param("now", utc(now))
+            .query((rs, n) -> new PreviousContact(rs.getString("email"), instant(rs, "changed_at"), instant(rs, "notify_until"))).list();
     }
 
     void updateCert(String id, String fingerprint, String subject, Instant expiresAt, Instant now) {

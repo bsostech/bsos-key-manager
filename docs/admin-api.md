@@ -75,7 +75,7 @@
 | `GET /admin/institutions/{id}` | | 客戶詳情：資料、`clientCert`、`ipAllowlist`、`addresses`（含歷史）、`apiKeys`（只有提示碼與狀態）、`activationCodes`（只有提示碼與狀態，沒有明文）、`recentCalls`（近 7 天的呼叫統計，欄位見表格下方） |
 | `GET /admin/institutions/details?ids=<id>,<id>,…` | | 一次取多家客戶的詳情：`ids` 以逗號分隔，最多 100 家，沒帶或超過回 `400 INVALID_REQUEST`。回 `{ "data": [ … ] }`，每一項與 `GET /admin/institutions/{id}` 相同；順序照 `ids`，重複的只回一次，不存在的略過（不回 404）。只讀，不寫操作紀錄。後台載入客戶列表時用它：列表一次、批次詳情每 100 家一次（100 家以內就是兩次）。帶 `X-Custody-Background: 1` 時不算一次活動（見「共通約定」） |
 | `POST /admin/institutions` | | 新增客戶：`name`、`taxId`、`contactName`、`contactEmail`、`contactPhone`、`note`、`ipAllowlist`、`clientCert`（`fingerprint`、`expiresAt`、`subject`）。向 HSM 產生簽名私鑰、登記憑證與白名單、產生一次性啟用碼。回應是新客戶的完整詳情（與 `GET /admin/institutions/{id}` 相同），另附 `signingAddress`、`activationCode`（明文只有這一次）與 `activationExpiresAt` |
-| `PATCH /admin/institutions/{id}` | | 編輯客戶資料（不含憑證與地址）：本文要帶完整的 `name`、`taxId`、`contactName`、`contactEmail`、`contactPhone`、`note`，整筆覆蓋；沒帶的選填欄位（`contactPhone`、`note`）會被清空 |
+| `PATCH /admin/institutions/{id}` | 改聯絡 Email 時 | 編輯客戶資料（不含憑證與地址）：本文要帶完整的 `name`、`taxId`、`contactName`、`contactEmail`、`contactPhone`、`note`，整筆覆蓋；沒帶的選填欄位（`contactPhone`、`note`）會被清空。`contactEmail` 跟現在的不同（大小寫不同也算）時要帶 `password`；改了之後新舊信箱都收到「聯絡 Email 變更」，舊信箱在冷卻期內繼續收安全相關的通知信，詳情的 `previousContactEmails` 列出還在續收的舊信箱（`email`、`changedAt`、`notifyUntil`）。操作紀錄 `CUSTOMER_UPDATE` 的說明會寫續收到什麼時候 |
 | `POST /admin/institutions/{id}/client-cert` | 要 | 更換憑證：`fingerprint`、`expiresAt`、`subject` |
 | `POST /admin/institutions/{id}/address` | 要 | 變更地址：`assetsMigrated` 必須為 `true`（已與客戶確認資產已搬遷）、`reason`。向 HSM 產生新私鑰，舊地址保留為歷史、之後簽名回 `410`；回應的 `addressChange` 有新舊地址 |
 | `POST /admin/institutions/{id}/activation-code` | 要 | 重新產生啟用碼：舊的 API Key 全部撤銷、未用的啟用碼作廢，客戶回到待啟用；回應附 `activationCode`（只有這一次），72 小時內有效 |
@@ -213,20 +213,21 @@ Nonce: <16 碼小寫十六進位>
 
 ## 郵件通知管理
 
-十一種通知信的範本、啟用與否、收件人，以及寄送紀錄與寄測試信。查詢只要已登入；修改與寄測試信要帶 `X-Custody-Admin` 標頭。信存在 `mail_message`（主旨、內文、收件人是產生當下算好的結果）；開啟內建寄送（`CUSTODY_MAIL_SMTP_ENABLED`，預設關閉）時由後端寄出，規則見 `docs/design.md`「通知信怎麼送出去」。
+十二種通知信的範本、啟用與否、收件人，以及寄送紀錄與寄測試信。查詢只要已登入；修改與寄測試信要帶 `X-Custody-Admin` 標頭。信存在 `mail_message`（主旨、內文、收件人是產生當下算好的結果）；開啟內建寄送（`CUSTODY_MAIL_SMTP_ENABLED`，預設關閉）時由後端寄出，規則見 `docs/design.md`「通知信怎麼送出去」。
 
 | 端點 | 說明 |
 |---|---|
-| `GET /admin/mail-notifications` | `data` 是十一種信，每種有 `id`、`name`、`trigger`、`description`、`placeholders`（可代入的欄位）、`subject`、`body`、`enabled`、`toInstitutionContact`、`recipients`、`lastSentAt`（最近一次產生，畫面寫「最近產生」）、`updatedAt`、`failedLast7Days`（最近 7 天寄送失敗的收件人數，寄信功能關閉時是 `null`）；`sendingEnabled` 是寄信功能是否開啟；`smtp` 是目前生效的寄信設定，寄信功能關閉時是 `null`：`host`、`port`、`security`（`starttls`、`tls`、`none`）、`username`（不認證時 `null`）、`from`、`certificate`（`system` 系統內建的 CA、`ca-file` 另加 CA 檔、`skip-verify` 不驗證、`none` 不加密），以及從寄送紀錄查的 `lastSentAt`、`lastFailedAt`、`lastError`。不含密碼，後台也不能修改這些設定（由部署設定決定） |
+| `GET /admin/mail-notifications` | `data` 是十二種信，每種有 `id`、`name`、`trigger`、`description`、`placeholders`（可代入的欄位）、`security`（安全相關的信，不能停用、一定寄給客戶技術聯絡人）、`subject`、`body`、`enabled`、`toInstitutionContact`、`recipients`、`lastSentAt`（最近一次產生，畫面寫「最近產生」）、`updatedAt`、`failedLast7Days`（最近 7 天寄送失敗的收件人數，寄信功能關閉時是 `null`）；`sendingEnabled` 是寄信功能是否開啟；`smtp` 是目前生效的寄信設定，寄信功能關閉時是 `null`：`host`、`port`、`security`（`starttls`、`tls`、`none`）、`username`（不認證時 `null`）、`from`、`certificate`（`system` 系統內建的 CA、`ca-file` 另加 CA 檔、`skip-verify` 不驗證、`none` 不加密），以及從寄送紀錄查的 `lastSentAt`、`lastFailedAt`、`lastError`。不含密碼，後台也不能修改這些設定（由部署設定決定） |
 | `PATCH /admin/mail-notifications/{id}` | 要密碼：`password`。其餘只送要改的欄位：`subject`、`body`、`enabled`、`toInstitutionContact`、`recipients`。回改完的那一種信。寫一筆操作紀錄 `MAIL_NOTIFICATION_UPDATE`（更新郵件通知），說明列出改了什麼；送來的內容和現有的一樣時不存、不寫操作紀錄，照樣回 200 與現有的那一種信（密碼照樣要驗） |
 | `POST /admin/mail-notifications/{id}/restore-default` | 要密碼：`password`。主旨與內文還原成預設，啟用與否與收件人不動。回還原後的那一種信。同樣寫一筆操作紀錄；本來就是預設內容時不存、不寫 |
 | `GET /admin/mail-deliveries` | 寄送紀錄：每封信的每個收件人一列，依產生時間新的在前。篩選 `type`（通知信的 `id`）、`status`（`pending`、`sent`、`failed`）、`from`、`to`（產生日期，台北時間，規則同紀錄查詢），分頁 `page`、`pageSize`（預設 20、最多 100）。每列有 `messageId`、`type`、`typeName`、`institutionId`、`subject`、`email`、`status`（多一種 `sending`：正在寄、還沒寫回結果）、`attempts`、`lastError`、`createdAt`、`nextAttemptAt`（還沒寄出時的下次嘗試時間）、`sentAt`、`failedAt`；`page` 有 `page`、`pageSize`、`total`。寄信功能關閉時只看得到開啟期間的紀錄 |
 | `POST /admin/mail-deliveries/export` | 匯出寄送紀錄的 CSV：本文 `type`、`status`、`from`、`to`（同上）。規則同「匯出 CSV」（上限、公式防護、BOM 與 CRLF、先寫操作紀錄才交出內容）；欄位是產生時間、信件、客戶、主旨、收件人、狀態、嘗試次數、寄出時間、失敗時間、下次嘗試、最後錯誤，檔名 `mail-deliveries-<from>-<to>.csv`。操作紀錄 `MAIL_DELIVERY_EXPORT`（匯出通知信寄送紀錄），說明是期間、信件、狀態、筆數 |
 | `POST /admin/mail-notifications/test` | 寄測試信：`email`。內容固定、不含客戶資料，當下直接寄出，不存進 `mail_message`、不進寄送紀錄。成功回 `email`。成功與失敗都寫一筆操作紀錄 `MAIL_TEST_SEND`（寄測試信），說明是收件信箱，失敗時加上原因。不再驗一次密碼，每位管理員每分鐘最多 5 封 |
 
+- 安全相關的信（`security` 為 `true`：啟用完成、簽名地址變更、憑證更換、簽核鎖設定變更、API Key 撤銷、客戶停用與恢復、聯絡 Email 變更）不能停用、也不能拿掉客戶技術聯絡人：送 `enabled: false` 或 `toInstitutionContact: false` 回 `409 SECURITY_MAIL_REQUIRED`，在驗密碼之前擋下、不算猜測；主旨、內文與指定信箱照樣可以改。後端產生這幾種信時也不看這兩個設定。
 - 主旨一行、最長 300 字；內文最長 10000 字；主旨與內文只能用該種信的 `placeholders` 列的欄位（`{{欄位}}`），用了別的欄位回 `400 INVALID_REQUEST`。收件人最多 20 個，不分大小寫去重。修改與還原預設都要再驗一次密碼（規則同其他「要密碼」的操作：沒帶回 `400 INVALID_REQUEST`，錯了回 `401 PASSWORD_INVALID`、寫一筆操作紀錄 `MAIL_NOTIFICATION_UPDATE`（結果 `failed`）並計入鎖定）；內容檢查在驗密碼之前，格式不對直接回 400、不算猜測。
-- 產生一封信：客戶技術聯絡人（有勾選時）在前，指定信箱在後，不分大小寫去重。該種信停用、或收件人是空的時**不產生**。每次產生更新「最近產生」（`lastSentAt`）。代入的值若有換行（例如停用原因），主旨裡換成空白。
-- 事件觸發的信：客戶建立、啟用完成、簽名地址變更、憑證更換、API Key 撤銷（含重新產生啟用碼）、客戶停用與恢復（含客戶自助凍結）。排程的信：憑證即將到期（到期前 30 天、7 天、當天各一封，停用與自助凍結的客戶不提醒，天數由設定 `custody.mail.cert-reminder-days` 調整）、呼叫異常（每個台北整點窗口，每家客戶：至少 15 次呼叫且 5xx 失敗率超過 10%，或因來源 IP 不在白名單被拒超過 20 次）、HSM 連線異常（每分鐘健康檢查，連續 3 次失敗）、系統檢查異常（見下一節）。
+- 產生一封信：客戶技術聯絡人（有勾選時，安全相關的信一定有）在前，聯絡 Email 改掉後還在冷卻期內的舊信箱（只有安全相關的信）其次，指定信箱在後，不分大小寫去重。該種信停用、或收件人是空的時**不產生**。每次產生更新「最近產生」（`lastSentAt`）。代入的值若有換行（例如停用原因），主旨裡換成空白。
+- 事件觸發的信：客戶建立、啟用完成、簽名地址變更、憑證更換、API Key 撤銷（含重新產生啟用碼）、客戶停用與恢復（含客戶自助凍結）、聯絡 Email 變更（新舊信箱都寄）。排程的信：憑證即將到期（到期前 30 天、7 天、當天各一封，停用與自助凍結的客戶不提醒，天數由設定 `custody.mail.cert-reminder-days` 調整）、呼叫異常（每個台北整點窗口，每家客戶：至少 15 次呼叫且 5xx 失敗率超過 10%，或因來源 IP 不在白名單被拒超過 20 次）、HSM 連線異常（每分鐘健康檢查，連續 3 次失敗）、系統檢查異常（見下一節）。
 
 | 狀態 | 代碼 | 什麼時候 |
 |---|---|---|
@@ -234,6 +235,7 @@ Nonce: <16 碼小寫十六進位>
 | 400 | `INVALID_REQUEST` | 主旨或內文空白、主旨超過一行或長度、用了不支援的欄位、收件人格式不對或超過 20 個；寄送紀錄（查詢與匯出）的 `type`、`status`、`from`、`to` 不合法；測試信的信箱空白或格式不對 |
 | 404 | `NOT_FOUND` | 沒有這種通知信 |
 | 409 | `MAIL_SENDING_DISABLED` | 寄信功能沒有開啟時寄測試信 |
+| 409 | `SECURITY_MAIL_REQUIRED` | 停用安全相關的信，或拿掉它的客戶技術聯絡人 |
 | 429 | `RATE_LIMITED` | 測試信超過每分鐘 5 封，附 `Retry-After` |
 | 502 | `MAIL_SEND_FAILED` | 測試信沒有寄出，訊息帶 SMTP 的錯誤（例如連不上、認證失敗、收件人被拒） |
 
@@ -266,7 +268,7 @@ Nonce: <16 碼小寫十六進位>
 
 ## 給後台操作的開發者
 
-高風險操作（變更地址、更換憑證、重新產生啟用碼、撤銷 API Key、停用客戶、恢復客戶、更新 IP 白名單，簽核鎖的新增位址、移除位址、開啟或關閉，以及修改通知信與還原預設內容）在**開業務交易之前**呼叫 `AdminGate.requirePassword(principal, 密碼, 操作代碼, 目標編號, 目標名稱)`；換驗證器與換救援信封再呼叫 `requireSecondFactor`（可傳 `SecondFactor(code, backupCode)`，備援碼通過就立刻作廢）。閘門驗錯時先在自己的交易裡提交計次與操作紀錄，再丟出錯誤，所以業務交易的回滾不會帶走它們。
+高風險操作（變更地址、更換憑證、重新產生啟用碼、撤銷 API Key、停用客戶、恢復客戶、更新 IP 白名單，簽核鎖的新增位址、移除位址、開啟或關閉，修改通知信與還原預設內容，以及改客戶的聯絡 Email）在**開業務交易之前**呼叫 `AdminGate.requirePassword(principal, 密碼, 操作代碼, 目標編號, 目標名稱)`；換驗證器與換救援信封再呼叫 `requireSecondFactor`（可傳 `SecondFactor(code, backupCode)`，備援碼通過就立刻作廢）。閘門驗錯時先在自己的交易裡提交計次與操作紀錄，再丟出錯誤，所以業務交易的回滾不會帶走它們。
 
 ## 初始密碼與環境變數
 

@@ -19,7 +19,10 @@ import { useStore } from '@/api'
 import type { AdminSession, MailNotification } from '@/mock/types'
 
 /** 會牽涉到某家客戶的信件才提供「寄給客戶技術聯絡人」選項；HSM 異常是內部事務。 */
-const INSTITUTION_RELATED = new Set(['institution-created', 'activation-done', 'address-changed', 'cert-changed', 'cert-expiring', 'key-revoked', 'institution-status', 'call-anomaly'])
+const INSTITUTION_RELATED = new Set(['institution-created', 'activation-done', 'address-changed', 'cert-changed', 'sign-lock-changed', 'cert-expiring', 'key-revoked', 'institution-status', 'contact-email-changed', 'call-anomaly'])
+
+/** 與後端相同：安全相關的信不能停用，也不能拿掉客戶技術聯絡人。 */
+const SECURITY_NOTE = '安全相關的通知信，不能停用，也一定寄給客戶技術聯絡人。'
 
 const hasNoRecipients = (m: MailNotification) => !m.toInstitutionContact && m.recipients.length === 0
 
@@ -106,7 +109,10 @@ function MailTemplateTable({ session, sendingEnabled, onViewDeliveries }: { sess
                 <Section title="信件">
                   <FieldGrid cols={2}>
                     <Field label="名稱">{selected.name}</Field>
-                    <Field label="狀態">{selected.enabled ? <Badge tone="success">啟用</Badge> : <Badge tone="neutral">停用</Badge>}</Field>
+                    <Field label="狀態">
+                      {selected.enabled ? <Badge tone="success">啟用</Badge> : <Badge tone="neutral">停用</Badge>}
+                      {selected.security && <span className="mt-1 block text-xs text-[color:var(--text-muted)]">{SECURITY_NOTE}</span>}
+                    </Field>
                     <Field label="寄送時機" span>{selected.trigger}</Field>
                     <Field label="用途" span>{selected.description}</Field>
                     <Field label="最近產生">{fmtDateTime(selected.lastSentAt)}</Field>
@@ -152,9 +158,11 @@ function MailTemplateTable({ session, sendingEnabled, onViewDeliveries }: { sess
                 </Section>
               </div>
               <DialogFooter className="mx-0 mb-0 items-center px-6 py-4 sm:justify-between">
-                <Button size="lg" variant={selected.enabled ? 'danger' : 'outline'} onClick={() => setEditing('toggle')}>
-                  {selected.enabled ? '停用通知' : '啟用通知'}
-                </Button>
+                {selected.security ? <span /> : (
+                  <Button size="lg" variant={selected.enabled ? 'danger' : 'outline'} onClick={() => setEditing('toggle')}>
+                    {selected.enabled ? '停用通知' : '啟用通知'}
+                  </Button>
+                )}
                 <Button size="lg" variant="outline" onClick={() => setSelectedId(null)}>關閉</Button>
               </DialogFooter>
               <EditRecipientsDialog open={editing === 'recipients'} onOpenChange={(o) => !o && setEditing(null)} session={session} mail={selected} />
@@ -176,7 +184,7 @@ function EditRecipientsDialog({ open, onOpenChange, session, mail }: { open: boo
   const [passwordError, setPasswordError] = useState('')
   const [busy, setBusy] = useState(false)
   useOnOpen(open, () => { setToContact(mail.toInstitutionContact); setText(mail.recipients.join('\n')); setError(''); setPassword(''); setPasswordError(''); setBusy(false) })
-  const toInstitutionContact = INSTITUTION_RELATED.has(mail.id) && toContact
+  const toInstitutionContact = !!mail.security || (INSTITUTION_RELATED.has(mail.id) && toContact)
   const recipients = Array.from(new Set(text.split(/[\n,，、;]+/).map((s) => s.trim()).filter(Boolean)))
   // 和後端的比對一樣：收件人不看順序
   const unchanged = toInstitutionContact === mail.toInstitutionContact && [...recipients].sort().join('\n') === [...mail.recipients].sort().join('\n')
@@ -210,8 +218,8 @@ function EditRecipientsDialog({ open, onOpenChange, session, mail }: { open: boo
           <p className="text-[13px] text-[color:var(--text-secondary)]">{mail.name}・{mail.trigger}</p>
           {INSTITUTION_RELATED.has(mail.id) ? (
             <label className="flex cursor-pointer items-start gap-2 text-[13px]">
-              <input type="checkbox" className="mt-0.5 size-4 accent-[var(--brand-accent)]" checked={toContact} onChange={(e) => setToContact(e.target.checked)} />
-              <span>寄給該事件相關客戶的技術聯絡人<span className="block text-xs text-[color:var(--text-muted)]">聯絡人以客戶資料中的「聯絡 Email」為準。</span></span>
+              <input type="checkbox" className="mt-0.5 size-4 accent-[var(--brand-accent)]" checked={toContact || !!mail.security} disabled={mail.security} onChange={(e) => setToContact(e.target.checked)} />
+              <span>寄給該事件相關客戶的技術聯絡人<span className="block text-xs text-[color:var(--text-muted)]">{mail.security ? SECURITY_NOTE : '聯絡人以客戶資料中的「聯絡 Email」為準。'}</span></span>
             </label>
           ) : (
             <p className="text-xs text-[color:var(--text-muted)]">這封信只給內部人員，不會寄給客戶。</p>

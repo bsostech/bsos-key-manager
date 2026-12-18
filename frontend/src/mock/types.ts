@@ -32,8 +32,17 @@ export interface Institution {
   ipAllowlistUpdatedAt?: string
   /** 客戶端憑證（mTLS）：由本服務 PKI 核發，指紋登記在此；API 閘道驗證憑證後，應用層比對指紋。 */
   clientCert?: ClientCert
+  /** 聯絡 Email 改掉後，在冷卻期內仍會收到安全通知的舊信箱（過期的不列）。 */
+  previousContactEmails?: PreviousContactEmail[]
   /** 近 7 天呼叫（含今天，台北日界；prod 由後端的客戶詳情算好；mock 沒有這個欄位，畫面由 store 的呼叫紀錄現算） */
   recentCalls?: RecentCalls
+}
+
+export interface PreviousContactEmail {
+  email: string
+  changedAt: string
+  /** 這個時間之前，安全相關的通知信也寄給它 */
+  notifyUntil: string
 }
 
 export interface RecentCalls {
@@ -222,6 +231,8 @@ export interface MailNotification {
   body: string
   placeholders: string[]
   enabled: boolean
+  /** 安全相關的信：不能停用、一定寄給客戶技術聯絡人（後端 MailType.security()）。 */
+  security?: boolean
   /** 寄給該事件相關客戶的技術聯絡人 */
   toInstitutionContact: boolean
   /** 其他指定收件人 */
@@ -282,7 +293,7 @@ export interface AdminSession {
 }
 
 export interface State {
-  version: 16
+  version: 17
   seededAt: string
   institutions: Institution[]
   addresses: SigningAddress[]

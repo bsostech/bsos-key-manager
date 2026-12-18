@@ -332,7 +332,7 @@ export async function buildSeed(): Promise<State> {
   })
 
   return {
-    version: 16, seededAt: nowIso, institutions, addresses, activationCodes, apiKeys, signRequests, callLogs, adminLogs,
+    version: 17, seededAt: nowIso, institutions, addresses, activationCodes, apiKeys, signRequests, callLogs, adminLogs,
     mailNotifications, mailSendingEnabled: true, mailDeliveries, demoSecrets,
     mailSmtp: { host: 'mail-relay.bank.example', port: 587, security: 'starttls', username: 'custody-notify', from: '簽名服務 <noreply@bank.example>', certificate: 'system' },
   }

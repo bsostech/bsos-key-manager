@@ -32,7 +32,8 @@ public class AdminInstitutionController extends AdminControllerBase {
         }
     }
 
-    record ProfileBody(String name, String taxId, String contactName, String contactEmail, String contactPhone, String note) {
+    /** password 只在聯絡 Email 有變時需要。 */
+    record ProfileBody(String password, String name, String taxId, String contactName, String contactEmail, String contactPhone, String note) {
         Profile toProfile() {
             return new Profile(name, taxId, contactName, contactEmail, contactPhone, note);
         }
@@ -100,7 +101,7 @@ public class AdminInstitutionController extends AdminControllerBase {
     ResponseEntity<Map<String, Object>> update(HttpServletRequest req, @PathVariable String id, @RequestBody(required = false) ProfileBody body) {
         Principal p = writer(req);
         if (body == null) throw missing();
-        return ok(service.update(p, id, body.toProfile()), null);
+        return ok(service.update(p, id, body.password(), body.toProfile()), null);
     }
 
     @PostMapping("/admin/institutions/{id}/client-cert")

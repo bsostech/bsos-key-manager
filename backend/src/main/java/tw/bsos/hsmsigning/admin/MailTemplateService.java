@@ -25,6 +25,8 @@ import tw.bsos.hsmsigning.mail.SmtpSettings;
  * 後台「郵件通知管理」：每一種信的範本（主旨、內文）、啟用與否、收件人。改了寫一筆操作紀錄，內容沒變就不存也不記；之後產生的信用新的設定，
  * 已產生的不受影響。還原預設只還原主旨與內文。修改（含還原預設）都要再驗一次密碼（{@link AdminGate}）：停用信件或改收件人、內容，
  * 可以讓安全通知不再送到該收到的人手上。密碼在內容檢查通過之後、改資料之前驗；內容沒變也要驗。
+ * 安全相關的信（{@link MailType#security()}）不能停用、不能移除客戶技術聯絡人，回 409 SECURITY_MAIL_REQUIRED（不驗密碼、不記操作紀錄）；
+ * 主旨、內文與指定信箱照樣可以改。
  */
 @Service
 public class MailTemplateService {
@@ -73,6 +75,9 @@ public class MailTemplateService {
         String subject = patch.subject() == null ? null : validSubject(type, patch.subject());
         String body = patch.body() == null ? null : validBody(type, patch.body());
         List<String> recipients = patch.recipients() == null ? null : validRecipients(patch.recipients());
+        if (type.security() && (Boolean.FALSE.equals(patch.enabled()) || Boolean.FALSE.equals(patch.toInstitutionContact()))) {
+            throw new AdminException(409, "SECURITY_MAIL_REQUIRED", "「" + type.label() + "」是安全相關的通知信，不能停用，也不能移除客戶技術聯絡人。");
+        }
         gate.requirePassword(p, password, AdminAction.MAIL_NOTIFICATION_UPDATE, type.id(), type.label());
         return save(p, type, subject, body, patch.enabled(), patch.toInstitutionContact(), recipients, null);
     }
@@ -125,10 +130,12 @@ public class MailTemplateService {
         m.put("trigger", type.trigger());
         m.put("description", type.description());
         m.put("placeholders", type.placeholders());
+        m.put("security", type.security());
         m.put("subject", t.subject());
         m.put("body", t.body());
-        m.put("enabled", t.enabled());
-        m.put("toInstitutionContact", t.toInstitutionContact());
+        // 安全相關的信不論存的值都會產生、寄給客戶技術聯絡人（MailService），畫面照實際的行為顯示
+        m.put("enabled", t.enabled() || type.security());
+        m.put("toInstitutionContact", t.toInstitutionContact() || type.security());
         m.put("recipients", store.recipients(t.id()));
         m.put("lastSentAt", t.lastSentAt() == null ? null : t.lastSentAt().toString());
         m.put("updatedAt", t.updatedAt() == null ? null : t.updatedAt().toString());

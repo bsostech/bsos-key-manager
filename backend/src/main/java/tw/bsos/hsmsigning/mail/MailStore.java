@@ -79,6 +79,14 @@ public class MailStore {
         jdbc.sql("update custody.mail_notification set last_sent_at = :now where id = :id").param("now", utc(now)).param("id", notificationId).update();
     }
 
+    /** 聯絡 Email 改掉後，舊信箱在冷卻期內繼續收安全相關的通知信：還沒到期的舊信箱，依改掉的時間排序。 */
+    List<String> previousContacts(String institutionId, Instant now) {
+        return jdbc.sql("""
+            select email from custody.institution_previous_contact
+            where institution_id = :id and notify_until > :now order by changed_at, email""")
+            .param("id", institutionId).param("now", utc(now)).query(String.class).list();
+    }
+
     InstitutionInfo institution(String id) {
         return jdbc.sql("select id, code, name, contact_name, contact_email from custody.institution where id = :id").param("id", id)
             .query((rs, n) -> new InstitutionInfo(rs.getString("id"), rs.getString("code"), rs.getString("name"), rs.getString("contact_name"), rs.getString("contact_email")))
