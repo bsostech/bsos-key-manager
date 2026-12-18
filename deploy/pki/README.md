@@ -98,4 +98,6 @@ openssl crl -in /opt/hsm/config/tls/client-ca.crl -noout -nextupdate
 
 客戶若用自己 CA 發的憑證：把對方的 CA 憑證放 `~/hsm-pki/extra/<名稱>.pem`、對方的撤銷清單放 `~/hsm-pki/extra/<名稱>.crl`，`pki.sh push` 會併進信任清單與撤銷清單。後台照樣登記那張憑證的指紋，安全靠後端比對指紋。對方的撤銷清單要定期取得更新，過期時只影響那個 CA 發的憑證。
 
+**加入前要有人核准**：多信任一個 CA，就多一個發得出進得了閘道的憑證的單位。加入前由營運單位指定、不是動手的那位維運人員的人核准（例如資安負責人），留下核准紀錄（客戶、CA 的主體與 SHA-256 指紋：`openssl x509 -in <名稱>.pem -noout -subject -fingerprint -sha256`）。主機上 `client-ca.pem` 的每次異動都記在稽核紀錄，標籤 `hsm-config`（`sudo ausearch -k hsm-config`），定期拿來對照核准紀錄，見 `deploy/README.md`「主機上的稽核」與 `docs/design.md`「信任模型與殘餘風險」。
+
 **不收自簽憑證**：閘道對每個信任的 CA 都要求撤銷清單，自簽憑證沒有 CA 能替它發撤銷清單，放進信任清單也會被擋（`FAILED:unable to get certificate CRL`）。客戶要用自己的憑證，就要用他們自己的 CA 發，並提供那個 CA 的撤銷清單。
