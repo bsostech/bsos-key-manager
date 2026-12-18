@@ -36,6 +36,7 @@ import tw.bsos.hsmsigning.hsm.Secp256k1;
 import tw.bsos.hsmsigning.hsm.TestSigner;
 import tw.bsos.hsmsigning.mail.MailService;
 import tw.bsos.hsmsigning.mail.MailType;
+import tw.bsos.hsmsigning.mail.SecurityEvent;
 
 /** 後台「客戶管理」API；同一組檢查對每個資料庫各跑一遍。 */
 abstract class AbstractInstitutionAdminTest extends AdminTestBase {
@@ -268,7 +269,7 @@ abstract class AbstractInstitutionAdminTest extends AdminTestBase {
 
         // 冷卻期內：安全相關的信也寄給舊信箱，其他的信只寄新信箱
         Map<String, String> cert = Map.of("憑證指紋", "AA", "到期日", "2027-01-01", "時間", "t");
-        mail.generate(MailType.CERT_CHANGED, id, cert);
+        mail.generate(SecurityEvent.CERT_CHANGED, id, clock.instant(), cert, List.of());
         assertThat(lastMailTo(id, "cert-changed")).containsExactlyInAnyOrder(old, fresh);
         mail.generate(MailType.CERT_EXPIRING, id, Map.of("到期日", "2027-01-01", "剩餘天數", "7", "憑證指紋", "AA", "冷卻期", "24 小時"));
         assertThat(lastMailTo(id, "cert-expiring")).containsExactly(fresh);
@@ -281,12 +282,12 @@ abstract class AbstractInstitutionAdminTest extends AdminTestBase {
         assertThat(lastMailTo(id, "contact-email-changed")).containsExactlyInAnyOrder(old, fresh, third);
 
         clock.set(until.plusSeconds(1));
-        mail.generate(MailType.CERT_CHANGED, id, cert);
+        mail.generate(SecurityEvent.CERT_CHANGED, id, clock.instant(), cert, List.of());
         assertThat(lastMailTo(id, "cert-changed")).as("第一個舊信箱過了冷卻期就不再收").containsExactlyInAnyOrder(fresh, third);
         in = loginFully(PASSWORD);
         assertThat(detail(id).get("previousContactEmails")).hasSize(1);
         advance(Duration.ofHours(1));
-        mail.generate(MailType.CERT_CHANGED, id, cert);
+        mail.generate(SecurityEvent.CERT_CHANGED, id, clock.instant(), cert, List.of());
         assertThat(lastMailTo(id, "cert-changed")).containsExactly(third);
         in = loginFully(PASSWORD);
         assertThat(detail(id).get("previousContactEmails")).isEmpty();

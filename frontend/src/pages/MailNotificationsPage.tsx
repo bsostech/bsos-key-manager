@@ -13,7 +13,7 @@ import { MailSettingsDialog } from '@/components/mail/MailSettingsDialog'
 import { MAIL_SENDING_OFF, type DeliveriesPreset } from '@/lib/mail'
 import { fmtDateTime, isValidEmail } from '@/lib/format'
 import { PasswordError, restoreMailDefault, updateMailNotification } from '@/api'
-import { renderTemplate } from '@/lib/mail-preview'
+import { renderTemplate, securityNotice, type SecurityNotice } from '@/lib/mail-preview'
 import { useOnOpen } from '@/lib/use-on-open'
 import { useStore } from '@/api'
 import type { AdminSession, MailNotification } from '@/mock/types'
@@ -25,6 +25,28 @@ const INSTITUTION_RELATED = new Set(['institution-created', 'activation-done', '
 const SECURITY_NOTE = '安全相關的通知信，不能停用，也一定寄給客戶技術聯絡人。'
 
 const hasNoRecipients = (m: MailNotification) => !m.toInstitutionContact && m.recipients.length === 0
+
+/** 與後端 MailService 相同：安全通知寄出時，系統在範本外面加事件標籤與事件摘要。 */
+function securityNoticeNote(n: SecurityNotice) {
+  const tags = n.tags.length > 1 ? `依事件是 ${n.tags.join(' 或 ')}` : n.tags[0]
+  return `寄出時，系統會在主旨前加事件標籤（${tags}）、內文最前面加事件摘要（發生什麼事、哪個客戶、時間，以及相關的指紋或地址）。這兩段不在範本裡，改範本也拿不掉；預覽以灰字顯示。`
+}
+
+/** 主旨與內文的預覽：安全通知連同系統加的標籤與事件摘要一起顯示（灰字）。 */
+function MailPreview({ id, subject, body, boxed }: { id: string; subject: string; body: string; boxed?: boolean }) {
+  const notice = securityNotice(id)
+  const system = 'text-[color:var(--text-muted)]'
+  return (
+    <>
+      <Field label="主旨">{notice && <span className={system}>{notice.subjectPrefix}</span>}{renderTemplate(subject)}</Field>
+      <Field label="內文">
+        <div className={boxed ? 'rounded-md bg-[var(--surface-muted)] px-3.5 py-3 text-[13px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]' : 'text-[13px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]'}>
+          {notice && <span className={system}>{notice.summary}</span>}{renderTemplate(body)}
+        </div>
+      </Field>
+    </>
+  )
+}
 
 export function MailNotificationsPage({ session, onViewDeliveries }: { session: AdminSession; onViewDeliveries: (preset?: DeliveriesPreset) => void }) {
   const { mailSendingEnabled } = useStore()
@@ -58,6 +80,7 @@ function MailTemplateTable({ session, sendingEnabled, onViewDeliveries }: { sess
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [editing, setEditing] = useState<'recipients' | 'content' | 'toggle' | null>(null)
   const selected = mailNotifications.find((m) => m.id === selectedId) ?? null
+  const selectedNotice = selected ? securityNotice(selected.id) : null
   const activeInstitutions = useMemo(() => institutions.filter((i) => i.status === 'active').length, [institutions])
   const failed = useFailedLast7Days()
 
@@ -151,9 +174,9 @@ function MailTemplateTable({ session, sendingEnabled, onViewDeliveries }: { sess
                 </Section>
                 <Section title="信件內容" actions={<Button size="sm" variant="outline" onClick={() => setEditing('content')}>編輯內容</Button>}>
                   <div className="flex flex-col gap-3">
-                    <Field label="主旨">{renderTemplate(selected.subject)}</Field>
-                    <Field label="內文"><div className="rounded-md bg-[var(--surface-muted)] px-3.5 py-3 text-[13px] leading-relaxed whitespace-pre-wrap">{renderTemplate(selected.body)}</div></Field>
+                    <MailPreview id={selected.id} subject={selected.subject} body={selected.body} boxed />
                     <p className="text-xs text-[color:var(--text-muted)]">以範例值帶入預覽；實際寄出時代入該事件的客戶名稱、時間等欄位。</p>
+                    {selectedNotice && <p className="text-xs text-[color:var(--text-muted)]">{securityNoticeNote(selectedNotice)}</p>}
                   </div>
                 </Section>
               </div>
@@ -252,6 +275,7 @@ function EditContentDialog({ open, onOpenChange, session, mail }: { open: boolea
   const target = useRef<'subject' | 'body' | null>(null)
   useOnOpen(open, () => { setSubject(mail.subject); setBody(mail.body); setPreview(false); setError(''); setPassword(''); setPasswordError(''); setBusy(false); target.current = null })
   const unchanged = subject.trim() === mail.subject && body === mail.body
+  const notice = securityNotice(mail.id)
 
   function insert(key: string) {
     const token = `{{${key}}}`
@@ -311,10 +335,10 @@ function EditContentDialog({ open, onOpenChange, session, mail }: { open: boolea
               <button key={k} type="button" disabled={preview} onClick={() => insert(k)} className="rounded-full border bg-card px-2 py-0.5 font-mono text-[12px] text-foreground hover:bg-muted disabled:pointer-events-none disabled:opacity-50">{`{{${k}}}`}</button>
             ))}
           </div>
+          {notice && <p className="text-xs text-[color:var(--text-muted)]">{securityNoticeNote(notice)}</p>}
           {preview ? (
             <div className="flex flex-col gap-3 rounded-lg border bg-[var(--surface-muted)] px-4 py-3">
-              <Field label="主旨">{renderTemplate(subject)}</Field>
-              <Field label="內文"><div className="text-[13px] leading-relaxed whitespace-pre-wrap">{renderTemplate(body)}</div></Field>
+              <MailPreview id={mail.id} subject={subject} body={body} />
             </div>
           ) : (
             <>

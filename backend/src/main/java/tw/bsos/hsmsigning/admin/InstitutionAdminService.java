@@ -38,7 +38,9 @@ import tw.bsos.hsmsigning.hsm.HsmKeyNotFoundException;
 import tw.bsos.hsmsigning.hsm.HsmService;
 import tw.bsos.hsmsigning.hsm.HsmUnavailableException;
 import tw.bsos.hsmsigning.mail.MailService;
+import tw.bsos.hsmsigning.mail.MailService.Fact;
 import tw.bsos.hsmsigning.mail.MailType;
+import tw.bsos.hsmsigning.mail.SecurityEvent;
 import tw.bsos.hsmsigning.security.ActivationCodes;
 import tw.bsos.hsmsigning.security.Argon2idHasher;
 import tw.bsos.hsmsigning.security.ChangeCooldown;
@@ -237,8 +239,10 @@ public class InstitutionAdminService {
                     store.insertPreviousContact(id, before.contactEmail(), now, until, p.username());
                     changed.add("舊 Email 在 " + MailService.taipeiTime(until) + " 前續收安全通知");
                     // 舊信箱已記進續收名單，這封信會寄給新、舊兩個信箱
-                    mail.generate(MailType.CONTACT_EMAIL_CHANGED, id, Map.of("舊Email", before.contactEmail(), "新Email", profile.contactEmail(),
-                        "時間", MailService.taipeiTime(now), "續收期限", MailService.taipeiTime(until)));
+                    mail.generate(SecurityEvent.CONTACT_EMAIL_CHANGED, id, now, Map.of("舊Email", before.contactEmail(), "新Email", profile.contactEmail(),
+                        "時間", MailService.taipeiTime(now), "續收期限", MailService.taipeiTime(until)),
+                        List.of(new Fact("舊 Email", before.contactEmail()), new Fact("新 Email", profile.contactEmail()),
+                            new Fact("舊 Email 續收安全通知至", MailService.taipeiTime(until))));
                 }
                 log(p, AdminAction.CUSTOMER_UPDATE, changed.isEmpty() ? "未變更欄位" : String.join("；", changed), before);
             }));
@@ -318,7 +322,8 @@ public class InstitutionAdminService {
             store.setAddressSeqNext(id, seq + 1, now);
             String lockCopied = copySignLock(p, previous.address(), key.address(), now);
             log(p, AdminAction.ADDRESS_CHANGE, previous.address() + " → " + key.address() + "（HSM 金鑰代號 " + key.label() + "）；原因：" + (why == null ? "未填寫" : why) + lockCopied, cur);
-            mail.generate(MailType.ADDRESS_CHANGED, id, Map.of("舊地址", previous.address(), "新地址", key.address(), "時間", MailService.taipeiTime(now)));
+            mail.generate(SecurityEvent.ADDRESS_CHANGED, id, now, Map.of("舊地址", previous.address(), "新地址", key.address(), "時間", MailService.taipeiTime(now)),
+                List.of(new Fact("舊簽名地址（已停止簽名）", previous.address()), new Fact("新簽名地址", key.address())));
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("previous", addressBody(previous));
             m.put("next", addressBody(new AddressRow(newId, seq, key.label(), key.address(), key.publicKey(), now, null)));
@@ -396,7 +401,8 @@ public class InstitutionAdminService {
             KeyRow key = store.keys(id).stream().filter(k -> k.id().equals(keyId)).findFirst().orElseThrow(() -> new AdminException(404, "KEY_NOT_FOUND", "API Key 不存在或不屬於這家客戶。"));
             if (!store.revokeKey(id, keyId, now)) throw new AdminException(409, "KEY_ALREADY_REVOKED", "API Key 已是撤銷狀態。");
             log(p, AdminAction.API_KEY_REVOKE, "撤銷 " + key.hint(), cur);
-            mail.generate(MailType.KEY_REVOKED, id, Map.of("操作", "撤銷 API Key", "API Key", key.hint(), "時間", MailService.taipeiTime(now)));
+            mail.generate(SecurityEvent.API_KEY_REVOKED, id, now, Map.of("操作", "撤銷 API Key", "API Key", key.hint(), "時間", MailService.taipeiTime(now)),
+                List.of(new Fact("撤銷的 API Key", key.hint())));
         }));
         return detailOf(require(id));
     }
@@ -412,7 +418,8 @@ public class InstitutionAdminService {
             if (!cur.status().equals("active")) throw new AdminException(409, "INVALID_STATE", "客戶已經是停用或凍結狀態。");
             store.suspend(id, why, now);
             log(p, AdminAction.CUSTOMER_SUSPEND, why == null ? "未填寫原因" : "原因：" + why, cur);
-            mail.generate(MailType.INSTITUTION_STATUS, id, Map.of("狀態", "停用", "時間", MailService.taipeiTime(now), "原因", why == null ? "未填寫" : why));
+            mail.generate(SecurityEvent.SUSPENDED, id, now, Map.of("狀態", "停用", "時間", MailService.taipeiTime(now), "原因", why == null ? "未填寫" : why),
+                List.of(new Fact("停用方式", "由本服務停用"), new Fact("原因", why == null ? "未填寫" : why)));
         }));
         return detailOf(require(id));
     }
@@ -438,7 +445,9 @@ public class InstitutionAdminService {
             store.clearSuspension(id, now);
             String base = selfSuspended ? "客戶自助凍結後，核身完成恢復 API 服務" : "恢復 API 服務";
             log(p, AdminAction.CUSTOMER_RESUME, reissue ? base + "；一併撤銷全部 API Key 並重發啟用碼" : base, cur);
-            mail.generate(MailType.INSTITUTION_STATUS, id, Map.of("狀態", "恢復", "時間", MailService.taipeiTime(now), "原因", selfSuspended ? "客戶自助凍結後，已完成核身" : "管理員恢復服務"));
+            String resumeWhy = selfSuspended ? "客戶自助凍結後，已完成核身" : "管理員恢復服務";
+            mail.generate(SecurityEvent.RESUMED, id, now, Map.of("狀態", "恢復", "時間", MailService.taipeiTime(now), "原因", resumeWhy),
+                List.of(new Fact("原因", resumeWhy), new Fact("原有的 API Key", reissue ? "全部撤銷，另發新的啟用碼（另寄通知）" : "繼續可用")));
             if (reissue) {
                 reissued[0] = reissue(p, cur, code, hash, now, "恢復時重新產生啟用碼");
             }
@@ -464,7 +473,9 @@ public class InstitutionAdminService {
         Change c = pendingChanges.schedule(p, inst, PendingChangeStore.ACTIVATION_REISSUE, why + "：新啟用碼 " + ActivationCodes.hint(code) + " 開始可以使用", null, actId, null, now);
         log(p, AdminAction.ACTIVATION_CODE_ISSUE, ActivationCodes.hint(code) + "，" + MailService.taipeiTime(usableFrom) + " 起 " + ActivationCodes.TTL.toHours() + " 小時內有效（"
             + pendingChanges.scheduledNote(c) + "）" + (revoked.isEmpty() ? "" : "；撤銷 " + String.join("、", revoked)), inst);
-        mail.generate(MailType.KEY_REVOKED, inst.id(), Map.of("操作", "重新產生啟用碼", "API Key", revoked.isEmpty() ? "（無）" : String.join("、", revoked), "時間", MailService.taipeiTime(now)));
+        String revokedText = revoked.isEmpty() ? "（無）" : String.join("、", revoked);
+        mail.generate(SecurityEvent.ACTIVATION_REISSUED, inst.id(), now, Map.of("操作", "重新產生啟用碼", "API Key", revokedText, "時間", MailService.taipeiTime(now)),
+            List.of(new Fact("撤銷的 API Key", revokedText), new Fact("新啟用碼開始可用", MailService.taipeiTime(usableFrom) + "（變更編號 " + c.id() + "）")));
         return usableFrom;
     }
 

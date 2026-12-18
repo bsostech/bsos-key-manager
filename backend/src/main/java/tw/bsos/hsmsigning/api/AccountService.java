@@ -15,7 +15,8 @@ import tw.bsos.hsmsigning.api.ApiStore.InstitutionRow;
 import tw.bsos.hsmsigning.api.ClientAuthenticator.Authenticated;
 import tw.bsos.hsmsigning.db.InstitutionLock;
 import tw.bsos.hsmsigning.mail.MailService;
-import tw.bsos.hsmsigning.mail.MailType;
+import tw.bsos.hsmsigning.mail.MailService.Fact;
+import tw.bsos.hsmsigning.mail.SecurityEvent;
 import tw.bsos.hsmsigning.signlock.SignLockStore;
 
 /**
@@ -92,7 +93,8 @@ public class AccountService {
             result.put("suspendedAt", now.toString());
             result.put("message", "已凍結，所有 API 呼叫將被拒絕；請聯繫服務窗口核身後恢復");
             audit.record(auth.institutionId(), auth.apiKeyId(), summary, result, null);
-            mail.generate(MailType.INSTITUTION_STATUS, auth.institutionId(), Map.of("狀態", "停用", "時間", MailService.taipeiTime(now), "原因", stored));
+            mail.generate(SecurityEvent.SUSPENDED, auth.institutionId(), now, Map.of("狀態", "停用", "時間", MailService.taipeiTime(now), "原因", stored),
+                List.of(new Fact("停用方式", "客戶以 API 自助凍結"), new Fact("原因", stored)));
             return result;
         }));
         return new Reply(out, summary, null);

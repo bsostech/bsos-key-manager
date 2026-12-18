@@ -3,6 +3,8 @@ package tw.bsos.hsmsigning.admin;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -21,7 +23,8 @@ import tw.bsos.hsmsigning.db.InstitutionLock;
 import tw.bsos.hsmsigning.db.RowLockTimeoutException;
 import tw.bsos.hsmsigning.hsm.Secp256k1;
 import tw.bsos.hsmsigning.mail.MailService;
-import tw.bsos.hsmsigning.mail.MailType;
+import tw.bsos.hsmsigning.mail.MailService.Fact;
+import tw.bsos.hsmsigning.mail.SecurityEvent;
 import tw.bsos.hsmsigning.signlock.SignLockStore;
 import tw.bsos.hsmsigning.signlock.SignLockStore.Key;
 import tw.bsos.hsmsigning.signlock.SignLockStore.Lock;
@@ -98,7 +101,7 @@ public class SignLockAdminService {
                 signLocks.savePolicy(address, current.policy().required(), now, p.username());
                 String what = lockAddr + (note == null ? "" : "（" + note + "）");
                 log(p, AdminAction.SIGN_LOCK_KEY_ADD, what + "，簽名地址 " + shortAddress(address), cur);
-                notify(id, address, "新增簽核鎖位址 " + what, now);
+                notify(id, address, "新增簽核鎖位址 " + what, new Fact("新增的簽核鎖位址", lockAddr), now);
             }));
         } catch (DuplicateKeyException e) {
             throw alreadyRegistered();   // 唯一索引擋下（同一個簽名地址底下未移除的位址不重複）
@@ -163,7 +166,7 @@ public class SignLockAdminService {
             }
             signLocks.savePolicy(address, true, now, p.username());
             log(p, action, "開啟（登記 " + keys + " 個，每一個都要簽）" + "，簽名地址 " + shortAddress(address), cur);
-            notify(id, address, "開啟簽核鎖（登記的 " + keys + " 個簽核鎖每一個都要簽）", now);
+            notify(id, address, "開啟簽核鎖（登記的 " + keys + " 個簽核鎖每一個都要簽）", lockAddresses(current), now);
         }));
         return institutions.detail(id);
     }
@@ -195,8 +198,21 @@ public class SignLockAdminService {
     }
 
     /** 通知信「簽核鎖設定變更」：客戶技術聯絡人與指定信箱（依範本設定），與操作同一個交易。 */
-    private void notify(String institutionId, String address, String changes, Instant now) {
-        mail.generate(MailType.SIGN_LOCK_CHANGED, institutionId, Map.of("簽名地址", address, "變更內容", changes, "時間", MailService.taipeiTime(now)));
+    private void notify(String institutionId, String address, String changes, Fact lockFact, Instant now) {
+        mail.generate(SecurityEvent.SIGN_LOCK_CHANGED, institutionId, now, Map.of("簽名地址", address, "變更內容", changes, "時間", MailService.taipeiTime(now)),
+            lockFacts(address, changes, lockFact));
+    }
+
+    /** 簽核鎖相關的事件摘要：簽名地址、變更內容，加上這次牽涉的簽核鎖位址。 */
+    static List<Fact> lockFacts(String address, String changes, Fact lockFact) {
+        List<Fact> facts = new ArrayList<>(List.of(new Fact("簽名地址", address), new Fact("變更內容", changes)));
+        if (lockFact != null) facts.add(lockFact);
+        return facts;
+    }
+
+    /** 這個簽名地址目前登記的簽核鎖位址（事件摘要用）。 */
+    static Fact lockAddresses(Lock lock) {
+        return new Fact("登記的簽核鎖位址", String.join("、", lock.keys().stream().map(Key::lockAddress).toList()));
     }
 
     private String activeAddress(String institutionId) {
