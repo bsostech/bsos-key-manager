@@ -200,7 +200,7 @@ abstract class AbstractMailTest extends AdminTestBase {
             Seeded s = (Seeded) c[0];
             List<Map<String, Object>> m = mails(s.institutionId(), "cert-expiring");
             assertThat(m).as("剩 " + c[1] + " 天").hasSize(1);
-            assertThat((String) m.get(0).get("body")).contains("剩餘 " + c[1] + " 天", MailService.formatFingerprint(s.fingerprint())).doesNotContain("{{");
+            assertThat((String) m.get(0).get("body")).contains("剩餘 " + c[1] + " 天", MailService.formatFingerprint(s.fingerprint()), "預留冷卻期（24 小時）").doesNotContain("{{");
             assertThat(mailTo(m.get(0).get("id"))).containsExactly("tech@client.example");
         }
         assertThat((String) mails(at0.institutionId(), "cert-expiring").get(0).get("subject")).contains(today().toString());
@@ -255,6 +255,32 @@ abstract class AbstractMailTest extends AdminTestBase {
         jobs.checkCertExpiry();
         assertThat(mails(byAdmin.institutionId(), "cert-expiring")).hasSize(1);
         assertThat(mails(bySelf.institutionId(), "cert-expiring")).isEmpty();
+    }
+
+    /** V6 只換還是舊預設內文的「憑證即將到期」範本，換上去的就是 MailType 的新預設；管理員改過的不動。 */
+    @Test
+    void theCertExpiringMigrationOnlyReplacesTheOldDefaultBody() throws Exception {
+        String oldDefault = """
+            貴公司（{{客戶名稱}}）登記在本服務的客戶端憑證將於 {{到期日}} 到期（剩餘 {{剩餘天數}} 天）。
+            憑證指紋：{{憑證指紋}}
+
+            到期後所有 API 呼叫都會被拒絕（403 CLIENT_CERT_EXPIRED）。請及早申請換發，並由服務窗口登記新憑證；登記完成後舊憑證即不再被接受。
+
+            服務窗口""";
+        String script = new String(getClass().getResourceAsStream("/db/migration/" + (db().isSqlServer() ? "sqlserver" : "postgresql")
+            + "/V6__cert_expiring_cooldown.sql").readAllBytes(), StandardCharsets.UTF_8)
+            .lines().filter(l -> !l.startsWith("--") && !l.strip().equalsIgnoreCase("GO")).reduce("", (a, b) -> a + b + "\n");
+        JdbcTemplate owner = new JdbcTemplate(db().dataSource(TestDb.OWNER));
+        String body = "select body from custody.mail_notification where id = 'cert-expiring'";
+
+        app().update("update custody.mail_notification set body = ? where id = 'cert-expiring'", oldDefault);
+        owner.execute(script);
+        assertThat(owner.queryForObject(body, String.class)).isEqualTo(MailType.CERT_EXPIRING.body());
+
+        String edited = oldDefault.replace("服務窗口", "營運單位服務窗口");
+        app().update("update custody.mail_notification set body = ? where id = 'cert-expiring'", edited);
+        owner.execute(script);
+        assertThat(owner.queryForObject(body, String.class)).as("管理員改過").isEqualTo(edited);
     }
 
     @Test
@@ -496,7 +522,7 @@ abstract class AbstractMailTest extends AdminTestBase {
     void theAdminApiListsEveryTypeAndRefusesBadEdits() throws Exception {
         Cookie in = signIn();
         JsonNode list = body(mvc.perform(admin(get("/admin/mail-notifications"), in)).andReturn()).get("data");
-        assertThat(list).hasSize(MailType.values().length).hasSize(12);
+        assertThat(list).hasSize(MailType.values().length).hasSize(13);
         JsonNode first = list.get(0);
         assertThat(first.get("id").asString()).isEqualTo("institution-created");
         assertThat(first.get("placeholders")).isNotEmpty();
@@ -573,7 +599,7 @@ abstract class AbstractMailTest extends AdminTestBase {
             assertThat(t.get("security").asBoolean()).as(type.id()).isEqualTo(type.security());
         }
         assertThat(MailType.values()).filteredOn(MailType::security).extracting(MailType::id).containsExactlyInAnyOrder(
-            "activation-done", "address-changed", "cert-changed", "sign-lock-changed", "key-revoked", "institution-status", "contact-email-changed");
+            "activation-done", "address-changed", "cert-changed", "sign-lock-changed", "key-revoked", "institution-status", "contact-email-changed", "change-pending");
 
         for (String edit : List.of("{\"enabled\":false}", "{\"toInstitutionContact\":false}", "{\"enabled\":false,\"subject\":\"x {{客戶名稱}}\"}")) {
             MvcResult r = patchTemplate(in, "cert-changed", edit);

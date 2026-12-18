@@ -89,15 +89,32 @@ public enum MailType {
 
         服務窗口"""),
 
+    CHANGE_PENDING("change-pending", "待生效變更通知", "管理員更換憑證、重新產生啟用碼、關閉簽核鎖或移除簽核鎖位址時（冷卻期過後才生效）",
+        "這幾種變更可能讓別人拿到客戶的簽名能力，先通知客戶、冷卻期過後才生效。客戶可以用 API 提早同意；不是客戶提出的，客戶聯繫服務窗口取消。",
+        List.of("客戶名稱", "客戶編號", "變更內容", "變更編號", "時間", "生效時間"), true,
+        "【簽名服務】待生效的變更：{{變更內容}}（{{客戶名稱}}）",
+        """
+        本服務已於 {{時間}} 為貴公司（{{客戶名稱}}，客戶編號 {{客戶編號}}）登記一筆變更，將於 {{生效時間}} 生效：
+
+        {{變更內容}}
+        變更編號：{{變更編號}}
+
+        若為貴公司提出的需求，可以等到生效時間，或以 API 提早同意（POST /v1/pending-changes/{{變更編號}}/approve，使用目前登記的客戶端憑證；簽名地址開啟簽核鎖時另附每一個簽核鎖的簽名），同意後立即生效。
+        若貴公司未曾提出此需求，請立即與服務窗口聯繫，在生效前取消這筆變更。
+
+        服務窗口"""),
+
     CERT_EXPIRING("cert-expiring", "客戶端憑證即將到期", "到期前 30 天、7 天與到期當日各提醒一次，直到更換憑證",
-        "提醒客戶技術聯絡人與服務窗口及早換發憑證；憑證過期後該客戶所有 API 呼叫都會被拒絕。",
-        List.of("客戶名稱", "到期日", "剩餘天數", "憑證指紋"), true,
+        "提醒客戶技術聯絡人與服務窗口及早換發憑證；新憑證要等冷卻期才生效，憑證過期後該客戶所有 API 呼叫都會被拒絕。",
+        List.of("客戶名稱", "到期日", "剩餘天數", "憑證指紋", "冷卻期"), true,
         "【簽名服務】客戶端憑證將於 {{到期日}} 到期（{{客戶名稱}}）",
         """
         貴公司（{{客戶名稱}}）登記在本服務的客戶端憑證將於 {{到期日}} 到期（剩餘 {{剩餘天數}} 天）。
         憑證指紋：{{憑證指紋}}
 
-        到期後所有 API 呼叫都會被拒絕（403 CLIENT_CERT_EXPIRED）。請及早申請換發，並由服務窗口登記新憑證；登記完成後舊憑證即不再被接受。
+        到期後所有 API 呼叫都會被拒絕（403 CLIENT_CERT_EXPIRED）。請及早申請換發，並至少在到期前預留冷卻期（{{冷卻期}}）由服務窗口登記新憑證。
+        新憑證登記後要等冷卻期過了才生效，這段期間舊憑證照常可用；也可以用舊憑證以 API 提早同意，做法見「待生效變更通知」。
+        到期後才登記的話，要等冷卻期結束才能恢復呼叫。
 
         服務窗口"""),
 
@@ -217,7 +234,7 @@ public enum MailType {
      */
     public boolean security() {
         return switch (this) {
-            case ACTIVATION_DONE, ADDRESS_CHANGED, CERT_CHANGED, SIGN_LOCK_CHANGED, KEY_REVOKED, INSTITUTION_STATUS, CONTACT_EMAIL_CHANGED -> true;
+            case ACTIVATION_DONE, ADDRESS_CHANGED, CERT_CHANGED, SIGN_LOCK_CHANGED, KEY_REVOKED, INSTITUTION_STATUS, CONTACT_EMAIL_CHANGED, CHANGE_PENDING -> true;
             default -> false;
         };
     }

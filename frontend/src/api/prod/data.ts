@@ -4,7 +4,7 @@
  * 由三個紀錄頁依篩選條件向後端查（api/prod/logs.ts）。
  */
 import { getState, replaceState } from '@/mock/store'
-import type { ActivationCode, ApiKey, Institution, MailNotification, MailSmtpConfig, SignLock, SigningAddress } from '@/mock/types'
+import type { ActivationCode, ApiKey, Institution, MailNotification, MailSmtpConfig, PendingChange, PendingChangeKind, SignLock, SigningAddress } from '@/mock/types'
 import { freshness } from './freshness'
 import { request } from './http'
 
@@ -62,6 +62,15 @@ function activation(institutionId: string, a: Json): ActivationCode {
   return {
     id: str(a.id), institutionId, hint: str(a.hint), hash: '', status: a.status as ActivationCode['status'],
     createdAt: str(a.createdAt), createdBy: str(a.createdBy), expiresAt: str(a.expiresAt), activatedAt: opt(a.activatedAt),
+    // 新增客戶時的啟用碼 usableFrom 等於產生時間，畫面當成沒有等待
+    usableFrom: a.usableFrom && a.usableFrom !== a.createdAt ? str(a.usableFrom) : undefined,
+  }
+}
+
+function pendingChange(institutionId: string, c: Json): PendingChange {
+  return {
+    id: str(c.id), institutionId, kind: c.kind as PendingChangeKind, summary: str(c.summary), requestedBy: str(c.requestedBy),
+    requestedAt: str(c.requestedAt), effectiveAt: str(c.effectiveAt), approvalMessage: str(c.approvalMessage),
   }
 }
 
@@ -96,12 +105,13 @@ function signLock(d: Json): SignLock | undefined {
 }
 
 /** 一家客戶詳情裡的地址、API Key、啟用碼，轉成 store 的形狀；簽核鎖設定掛在目前的簽名地址上。 */
-function related(id: string, d: Json): { addresses: SigningAddress[]; apiKeys: ApiKey[]; activationCodes: ActivationCode[] } {
+function related(id: string, d: Json): { addresses: SigningAddress[]; apiKeys: ApiKey[]; activationCodes: ActivationCode[]; pendingChanges: PendingChange[] } {
   const lock = signLock(d)
   return {
     addresses: ((d.addresses as Json[] | undefined) ?? []).map((a) => address(id, a)).map((a) => (a.status === 'active' && lock ? { ...a, signLock: lock } : a)),
     apiKeys: ((d.apiKeys as Json[] | undefined) ?? []).map((k) => apiKey(id, k)),
     activationCodes: ((d.activationCodes as Json[] | undefined) ?? []).map((a) => activation(id, a)),
+    pendingChanges: ((d.pendingChanges as Json[] | undefined) ?? []).map((c) => pendingChange(id, c)),
   }
 }
 
@@ -130,6 +140,7 @@ export async function refreshInstitutions(opts: { signal?: AbortSignal; backgrou
   const addresses: SigningAddress[] = []
   const apiKeys: ApiKey[] = []
   const activationCodes: ActivationCode[] = []
+  const pendingChanges: PendingChange[] = []
   for (const row of data) {
     const id = str(row.id)
     const d = details.get(id)
@@ -139,8 +150,9 @@ export async function refreshInstitutions(opts: { signal?: AbortSignal; backgrou
     addresses.push(...r.addresses)
     apiKeys.push(...r.apiKeys)
     activationCodes.push(...r.activationCodes)
+    pendingChanges.push(...r.pendingChanges)
   }
-  replaceState({ ...getState(), institutions, addresses, apiKeys, activationCodes })
+  replaceState({ ...getState(), institutions, addresses, apiKeys, activationCodes, pendingChanges })
 }
 
 /**
@@ -159,6 +171,7 @@ export function applyInstitution(d: Json): Institution {
     addresses: [...s.addresses.filter((a) => a.institutionId !== id), ...r.addresses],
     apiKeys: [...s.apiKeys.filter((k) => k.institutionId !== id), ...r.apiKeys],
     activationCodes: [...s.activationCodes.filter((a) => a.institutionId !== id), ...r.activationCodes],
+    pendingChanges: [...s.pendingChanges.filter((c) => c.institutionId !== id), ...r.pendingChanges],
   })
   return next
 }

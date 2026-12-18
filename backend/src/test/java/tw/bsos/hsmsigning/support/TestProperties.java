@@ -18,5 +18,7 @@ public final class TestProperties {
         r.add("custody.mail.schedule.enabled", () -> "false");
         // 每日系統檢查也不跑（連啟動時的第一次都不跑），測試直接給結果（SystemHealth.record）或呼叫 SystemHealthChecker
         r.add("custody.health.schedule.enabled", () -> "false");
+        // 冷卻期到了的變更也不自己套用，測試撥時鐘後直接呼叫 PendingChangeService.applyDue
+        r.add("custody.security.schedule.enabled", () -> "false");
     }
 }

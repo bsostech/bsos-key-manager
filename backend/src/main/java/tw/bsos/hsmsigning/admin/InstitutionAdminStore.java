@@ -28,7 +28,8 @@ public class InstitutionAdminStore {
     public record KeyRow(String id, String hint, String status, String createdBy, Instant createdAt, Instant graceUntil, Instant revokedAt, String revokedBy,
                          Instant lastUsedAt) {}
 
-    public record ActivationRow(String id, String hint, String status, String createdBy, Instant createdAt, Instant activatedAt) {}
+    /** usableFrom：重發的啟用碼在冷卻期過了（或客戶提早同意）才能用；null＝產生當下就能用。 */
+    public record ActivationRow(String id, String hint, String status, String createdBy, Instant createdAt, Instant activatedAt, Instant usableFrom) {}
 
     public record RecentCalls(long total, long failed, Instant lastAt) {}
 
@@ -224,9 +225,10 @@ public class InstitutionAdminStore {
 
     List<ActivationRow> activationCodes(String id) {
         return jdbc.sql("""
-            select id, hint, status, created_by, created_at, activated_at from custody.activation_code where institution_id = :id order by created_at desc, id desc""")
+            select id, hint, status, created_by, created_at, activated_at, usable_from from custody.activation_code
+            where institution_id = :id order by created_at desc, id desc""")
             .param("id", id).query((rs, n) -> new ActivationRow(rs.getString("id"), rs.getString("hint"), rs.getString("status"), rs.getString("created_by"),
-                instant(rs, "created_at"), instant(rs, "activated_at"))).list();
+                instant(rs, "created_at"), instant(rs, "activated_at"), instant(rs, "usable_from"))).list();
     }
 
     /** since（含）到 until（不含）之間的呼叫次數、失敗次數（HTTP 400 以上，與呼叫紀錄的「失敗」篩選相同）與最近一次的時間。 */
@@ -242,11 +244,27 @@ public class InstitutionAdminStore {
         jdbc.sql("update custody.activation_code set status = 'superseded' where institution_id = :id and status = 'pending'").param("id", institutionId).update();
     }
 
-    void insertActivation(String id, String institutionId, String codeHash, String hint, String createdBy, Instant now) {
+    /** usableFrom 為 null＝當下就能用（新增客戶）；重發的啟用碼是冷卻期結束的時間。 */
+    void insertActivation(String id, String institutionId, String codeHash, String hint, String createdBy, Instant now, Instant usableFrom) {
         jdbc.sql("""
-            insert into custody.activation_code (id, institution_id, code_hash, hint, status, created_by, created_at)
-            values (:id, :inst, :hash, :hint, 'pending', :by, :now)""")
-            .param("id", id).param("inst", institutionId).param("hash", codeHash).param("hint", hint).param("by", createdBy).param("now", utc(now)).update();
+            insert into custody.activation_code (id, institution_id, code_hash, hint, status, created_by, created_at, usable_from)
+            values (:id, :inst, :hash, :hint, 'pending', :by, :now, :usable)""")
+            .param("id", id).param("inst", institutionId).param("hash", codeHash).param("hint", hint).param("by", createdBy).param("now", utc(now))
+            .param("usable", utc(usableFrom)).update();
+    }
+
+    boolean activationPending(String id) {
+        return jdbc.sql("select count(*) from custody.activation_code where id = :id and status = 'pending'").param("id", id).query(Integer.class).single() == 1;
+    }
+
+    /** 客戶提早同意：從現在起可用（效期也從現在起算）。已經可用的不往後延。 */
+    void makeActivationUsable(String id, Instant now) {
+        jdbc.sql("update custody.activation_code set usable_from = :now where id = :id and (usable_from is null or usable_from > :now)")
+            .param("now", utc(now)).param("id", id).update();
+    }
+
+    void supersedeActivation(String id) {
+        jdbc.sql("update custody.activation_code set status = 'superseded' where id = :id and status = 'pending'").param("id", id).update();
     }
 
     private static InstitutionRow institution(ResultSet rs, int n) throws SQLException {

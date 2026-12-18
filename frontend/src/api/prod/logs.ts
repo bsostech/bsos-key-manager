@@ -18,6 +18,7 @@ const ACTION_CODES: Record<AdminAction, string> = {
   '登記客戶端憑證': 'CLIENT_CERT_REGISTER', '更換客戶端憑證': 'CLIENT_CERT_REPLACE', '新增簽名地址': 'ADDRESS_ADD', '變更簽名地址': 'ADDRESS_CHANGE',
   '產生啟用碼': 'ACTIVATION_CODE_ISSUE', '撤銷 API Key': 'API_KEY_REVOKE', '更新 IP 白名單': 'IP_ALLOWLIST_UPDATE', '更新郵件通知': 'MAIL_NOTIFICATION_UPDATE', '寄測試信': 'MAIL_TEST_SEND',
   '新增簽核鎖位址': 'SIGN_LOCK_KEY_ADD', '移除簽核鎖位址': 'SIGN_LOCK_KEY_REMOVE', '開啟簽核鎖': 'SIGN_LOCK_ENABLE', '關閉簽核鎖': 'SIGN_LOCK_DISABLE',
+  '取消待生效的變更': 'PENDING_CHANGE_CANCEL',
   '匯出呼叫紀錄': 'CALL_LOG_EXPORT', '匯出操作紀錄': 'ADMIN_LOG_EXPORT', '匯出通知信寄送紀錄': 'MAIL_DELIVERY_EXPORT',
 }
 

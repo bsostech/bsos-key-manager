@@ -8,8 +8,8 @@ import type { State } from './types'
 import { expireGraceKey } from '@/api/shared'
 import brand from '@brand/brand.json'
 
-const STORAGE_KEY = `${brand.storagePrefix}.state.v17`
-const LEGACY_KEYS = Array.from({ length: 16 }, (_, i) => `${brand.storagePrefix}.state.v${i + 1}`)
+const STORAGE_KEY = `${brand.storagePrefix}.state.v18`
+const LEGACY_KEYS = Array.from({ length: 17 }, (_, i) => `${brand.storagePrefix}.state.v${i + 1}`)
 
 let state: State | null = null
 const listeners = new Set<() => void>()
@@ -40,7 +40,7 @@ export function replaceState(next: State) {
 
 export function emptyState(): State {
   return {
-    version: 17, seededAt: new Date().toISOString(), institutions: [], addresses: [], activationCodes: [], apiKeys: [],
+    version: 18, seededAt: new Date().toISOString(), institutions: [], addresses: [], activationCodes: [], pendingChanges: [], apiKeys: [],
     signRequests: [], callLogs: [], adminLogs: [], mailNotifications: [], mailSendingEnabled: false, mailDeliveries: [], demoSecrets: {},
   }
 }
@@ -86,9 +86,10 @@ export async function initStore(): Promise<void> {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (raw) {
       const parsed = JSON.parse(raw) as State
-      if (parsed.version === 17) {
+      if (parsed.version === 18) {
         // 信件名稱、時機、說明不可編輯，一律以程式預設為準。預設內容只在 mock 載入，prod 的產物不含它
-        const defaults = (await import('./mail-defaults')).defaultMailNotifications()
+        const { defaultMailNotifications, OUTDATED_DEFAULT_BODIES } = await import('./mail-defaults')
+        const defaults = defaultMailNotifications()
         if (!parsed.mailNotifications) parsed.mailNotifications = defaults
         // 依程式預設的順序重建；新加入的信件種類直接補上。
         const saved = parsed.mailNotifications
@@ -96,7 +97,7 @@ export async function initStore(): Promise<void> {
           const m = saved.find((x) => x.id === d.id)
           if (!m) return d
           const security = d.security ? { security: true, enabled: true, toInstitutionContact: true } : { security: false }
-          return { ...m, name: d.name, trigger: d.trigger, description: d.description, placeholders: d.placeholders, subject: m.subject ?? d.subject, body: m.body ?? d.body, ...security }
+          return { ...m, name: d.name, trigger: d.trigger, description: d.description, placeholders: d.placeholders, subject: m.subject ?? d.subject, body: m.body == null || OUTDATED_DEFAULT_BODIES[d.id]?.includes(m.body) ? d.body : m.body, ...security }
         })
         state = parsed
         notify()

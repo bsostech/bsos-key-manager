@@ -72,19 +72,20 @@
 | 端點 | 要密碼 | 說明 |
 |---|---|---|
 | `GET /admin/institutions` | | 客戶列表：`displayStatus` 是 `pending`（待啟用）、`active`（啟用中）、`self-suspended`（客戶凍結）、`suspended`（已停用）；附目前的 `activeAddress`。帶 `X-Custody-Background: 1` 時不算一次活動（見「共通約定」） |
-| `GET /admin/institutions/{id}` | | 客戶詳情：資料、`clientCert`、`ipAllowlist`、`addresses`（含歷史）、`apiKeys`（只有提示碼與狀態）、`activationCodes`（只有提示碼與狀態，沒有明文）、`recentCalls`（近 7 天的呼叫統計，欄位見表格下方） |
+| `GET /admin/institutions/{id}` | | 客戶詳情：資料、`clientCert`、`ipAllowlist`、`addresses`（含歷史）、`apiKeys`（只有提示碼與狀態）、`activationCodes`（只有提示碼與狀態，沒有明文；`usableFrom` 是開始能用的時間，`expiresAt` 從它起算 72 小時）、`pendingChanges`（還在冷卻期的變更，見下面「冷卻期」）、`recentCalls`（近 7 天的呼叫統計，欄位見表格下方） |
 | `GET /admin/institutions/details?ids=<id>,<id>,…` | | 一次取多家客戶的詳情：`ids` 以逗號分隔，最多 100 家，沒帶或超過回 `400 INVALID_REQUEST`。回 `{ "data": [ … ] }`，每一項與 `GET /admin/institutions/{id}` 相同；順序照 `ids`，重複的只回一次，不存在的略過（不回 404）。只讀，不寫操作紀錄。後台載入客戶列表時用它：列表一次、批次詳情每 100 家一次（100 家以內就是兩次）。帶 `X-Custody-Background: 1` 時不算一次活動（見「共通約定」） |
 | `POST /admin/institutions` | | 新增客戶：`name`、`taxId`、`contactName`、`contactEmail`、`contactPhone`、`note`、`ipAllowlist`、`clientCert`（`fingerprint`、`expiresAt`、`subject`）。向 HSM 產生簽名私鑰、登記憑證與白名單、產生一次性啟用碼。回應是新客戶的完整詳情（與 `GET /admin/institutions/{id}` 相同），另附 `signingAddress`、`activationCode`（明文只有這一次）與 `activationExpiresAt` |
 | `PATCH /admin/institutions/{id}` | 改聯絡 Email 時 | 編輯客戶資料（不含憑證與地址）：本文要帶完整的 `name`、`taxId`、`contactName`、`contactEmail`、`contactPhone`、`note`，整筆覆蓋；沒帶的選填欄位（`contactPhone`、`note`）會被清空。`contactEmail` 跟現在的不同（大小寫不同也算）時要帶 `password`；改了之後新舊信箱都收到「聯絡 Email 變更」，舊信箱在冷卻期內繼續收安全相關的通知信，詳情的 `previousContactEmails` 列出還在續收的舊信箱（`email`、`changedAt`、`notifyUntil`）。操作紀錄 `CUSTOMER_UPDATE` 的說明會寫續收到什麼時候 |
-| `POST /admin/institutions/{id}/client-cert` | 要 | 更換憑證：`fingerprint`、`expiresAt`、`subject` |
+| `POST /admin/institutions/{id}/client-cert` | 要 | 更換憑證：`fingerprint`、`expiresAt`、`subject`。走冷卻期：當下只登記一筆待生效的變更（`pendingChanges`），冷卻期過了或客戶提早同意才換；已經有一筆在等時回 `409 CHANGE_PENDING`，新憑證就是目前的憑證回 `409 INVALID_STATE` |
 | `POST /admin/institutions/{id}/address` | 要 | 變更地址：`assetsMigrated` 必須為 `true`（已與客戶確認資產已搬遷）、`reason`。向 HSM 產生新私鑰，舊地址保留為歷史、之後簽名回 `410`；回應的 `addressChange` 有新舊地址 |
-| `POST /admin/institutions/{id}/activation-code` | 要 | 重新產生啟用碼：舊的 API Key 全部撤銷、未用的啟用碼作廢，客戶回到待啟用；回應附 `activationCode`（只有這一次），72 小時內有效 |
+| `POST /admin/institutions/{id}/activation-code` | 要 | 重新產生啟用碼：舊的 API Key 全部撤銷、未用的啟用碼作廢（當下生效），客戶回到待啟用；回應附 `activationCode`（只有這一次）、`activationUsableFrom`（冷卻期結束、開始能用的時間）與 `activationExpiresAt`（從能用的時間起算 72 小時）。新啟用碼登記成待生效的變更，客戶提早同意就從那時起能用；還在等的上一次重發結案（取代） |
 | `PUT /admin/institutions/{id}/ip-allowlist` | 要 | 更新白名單：`ips`，IPv4 單一位址或 CIDR，最多 20 筆，空陣列表示不檢查來源 IP；沒帶 `ips` 回 `400 INVALID_REQUEST` |
 | `POST /admin/institutions/{id}/api-keys/{keyId}/revoke` | 要 | 撤銷 API Key（記為管理員撤銷） |
 | `POST /admin/institutions/{id}/suspend` | 要 | 停用客戶：`reason`（選填）；客戶所有 API 回 `INSTITUTION_SUSPENDED`。停用當下已經開始處理的簽名請求照常簽完（見 `docs/design.md`「認證順序」） |
-| `POST /admin/institutions/{id}/resume` | 要 | 恢復客戶：`reissue` 選填。客戶自助凍結的預設一併撤銷全部 API Key 並重發啟用碼，管理員停用的預設不撤銷；明確傳 `reissue` 可以覆蓋預設 |
+| `POST /admin/institutions/{id}/resume` | 要 | 恢復客戶：`reissue` 選填。客戶自助凍結的預設一併撤銷全部 API Key 並重發啟用碼，管理員停用的預設不撤銷；明確傳 `reissue` 可以覆蓋預設。重發走的路跟重新產生啟用碼相同（冷卻期、`activationUsableFrom`） |
+| `POST /admin/institutions/{id}/pending-changes/{changeId}/cancel` | 要 | 取消一筆還在冷卻期的變更。取消重新產生的啟用碼時那組啟用碼作廢，當初撤銷的 API Key 不會恢復。已生效、已取消的回 `409 CHANGE_NOT_PENDING`，不是這家客戶的回 `404 CHANGE_NOT_FOUND`。操作紀錄 `PENDING_CHANGE_CANCEL`（取消待生效的變更） |
 
-編輯客戶資料、更換憑證、變更地址、重新產生啟用碼、更新白名單、撤銷 API Key、停用、恢復這八個操作成功時，回應就是操作後的完整客戶詳情（與 `GET /admin/institutions/{id}` 相同），變更地址另附 `addressChange`，重新產生啟用碼與恢復時有重發另附 `activationCode`、`activationExpiresAt`。新增客戶的回應去掉附帶的欄位後，同樣與單筆詳情相同。
+編輯客戶資料、更換憑證、變更地址、重新產生啟用碼、更新白名單、撤銷 API Key、停用、恢復、取消待生效的變更這九個操作成功時，回應就是操作後的完整客戶詳情（與 `GET /admin/institutions/{id}` 相同），變更地址另附 `addressChange`，重新產生啟用碼與恢復時有重發另附 `activationCode`、`activationUsableFrom`、`activationExpiresAt`。新增客戶的回應去掉附帶的欄位後，同樣與單筆詳情相同。
 
 `recentCalls` 是近 7 天的呼叫統計，區間是台北時間 6 天前的 00:00 到今天結束，跟呼叫紀錄以日期篩選同一區間的筆數相同：
 
@@ -105,7 +106,7 @@
 
 停用中的客戶仍可更換憑證、更新白名單、撤銷 API Key、編輯資料；重新產生啟用碼與變更地址也不擋，但停用中客戶的所有 API 都被擋下，新啟用碼要等恢復後才能用（恢復時預設會視情況再重發一組）。
 
-通知信（客戶建立、簽名地址變更、憑證更換、API Key 撤銷與啟用碼重新產生、停用與恢復）在同一個交易裡產生（見下面「郵件通知管理」）：操作成功才有信，操作回滾信也不會留下。
+通知信（客戶建立、簽名地址變更、憑證更換、API Key 撤銷與啟用碼重新產生、停用與恢復、待生效變更通知）在同一個交易裡產生（見下面「郵件通知管理」）：操作成功才有信，操作回滾信也不會留下。
 
 | 狀態 | 代碼 | 什麼時候 |
 |---|---|---|
@@ -116,8 +117,25 @@
 | 409 | `HSM_KEY_ALREADY_REGISTERED` | HSM 裡這個金鑰代號的金鑰已經登記在別的簽名地址（例如資料庫還原後客戶編號重來）：不會把別人的金鑰綁給新客戶，請洽維運人員處理，不要重試 |
 | 409 | `INVALID_STATE` | 停用已停用的客戶、恢復沒被停用的客戶 |
 | 409 | `KEY_ALREADY_REVOKED` | API Key 已是撤銷狀態（寬限期已過的也算） |
+| 409 | `CHANGE_PENDING` | 同一種變更已經有一筆在冷卻期（憑證更換、關閉簽核鎖、同一個簽核鎖位址的移除）；要改內容先取消那一筆 |
+| 404 | `CHANGE_NOT_FOUND` | 取消時，變更不存在或不是這家客戶的 |
+| 409 | `CHANGE_NOT_PENDING` | 取消時，變更已經生效、取消或結案 |
 | 503 | `HSM_UNAVAILABLE` | HSM 暫時無法使用，客戶尚未建立或地址尚未變更 |
 | 503 | `CONCURRENT_OPERATION` | 同一家客戶的另一個操作正在處理，或客戶編號、金鑰代號剛好被另一個新增或變更地址使用，附 `Retry-After` |
+
+### 冷卻期
+
+更換憑證、重新產生啟用碼（含恢復時重發）、關閉簽核鎖、移除簽核鎖位址不當下生效：操作成功時登記一筆待生效的變更、產生「待生效變更通知」（`change-pending`，安全通知），冷卻期（部署設定 `CUSTODY_SECURITY_CHANGECOOLDOWN`，預設 24 小時）過了由後端排程（每 30 秒）套用。重新產生啟用碼時撤銷舊 API Key 當下生效，冷卻期只管新啟用碼什麼時候能用。新增簽核鎖位址、開啟簽核鎖、變更地址、撤銷 API Key、停用照舊當下生效。
+
+客戶詳情的 `pendingChanges` 是還在等的變更，依生效時間排序，每筆有 `id`（變更編號，`chg_…`）、`kind`（`cert-replace`、`activation-reissue`、`sign-lock-disable`、`sign-lock-key-remove`）、`summary`、`requestedBy`、`requestedAt`、`effectiveAt`、`approvalMessage`（客戶提早同意時簽核鎖要簽的文字）。
+
+結束的方式有三種：
+
+- **冷卻期到了**：後端套用，操作紀錄記一筆同一個動作代碼、管理員是 `system`、說明寫「待生效的變更生效（變更編號…，冷卻期到期）」；憑證更換產生「憑證更換」，簽核鎖產生「簽核鎖設定變更」。
+- **客戶提早同意**：客戶 API `POST /v1/pending-changes/{id}/approve`（`docs/openapi.yaml`），用目前登記的客戶端憑證，簽名地址要求簽核鎖時另附每一個簽核鎖對 `approvalMessage` 的簽名；操作紀錄同上，說明寫「客戶提早同意」。後台不能代替客戶同意。
+- **管理員取消**：`POST …/pending-changes/{changeId}/cancel`（要密碼）。
+
+套用時再檢查一次條件：簽名地址已變更（簽核鎖的變更）、新憑證的指紋已登記在別家、簽核鎖位址已移除、要求簽核鎖時會一個都不剩、啟用碼已作廢，都不套用，結案為失敗，記一筆結果 `failed` 的操作紀錄。待生效的變更存在 `pending_change`，應用程式帳號只能新增與結案（UPDATE 只開放狀態與結案欄位），不能刪。
 
 ## 簽核鎖（sign-lock）
 
@@ -160,10 +178,10 @@ Nonce: <16 碼小寫十六進位>
 規則：
 
 - 新增：同一地址底下未移除的位址不可重複；最多 10 個（一筆簽名請求最多附 10 個簽核鎖簽名）。`required` 為 `true` 時，新增的位址立即成為必簽。
-- 移除：`required` 為 `true` 時至少要留一個；要全部移除，先關閉簽核鎖。
-- 開啟或關閉：沒有未移除的位址時不能開啟；`required` 沒變時回 `409 INVALID_STATE`。
+- 移除：走冷卻期（見「冷卻期」），過了才標記移除。`required` 為 `true` 時至少要留一個，已經在等移除的位址也算拿掉了；要全部移除，先關閉簽核鎖。同一個位址已經在等移除時回 `409 CHANGE_PENDING`。
+- 開啟或關閉：開啟當下生效；關閉走冷卻期，已經有一筆在等時回 `409 CHANGE_PENDING`。沒有未移除的位址時不能開啟；`required` 沒變時回 `409 INVALID_STATE`（關閉在等生效時 `required` 還是 `true`）。
 - 操作紀錄的動作：`SIGN_LOCK_KEY_ADD`（新增簽核鎖位址）、`SIGN_LOCK_KEY_REMOVE`（移除簽核鎖位址）、`SIGN_LOCK_ENABLE`（開啟簽核鎖）、`SIGN_LOCK_DISABLE`（關閉簽核鎖）。
-- 每個操作在同一個交易產生「簽核鎖設定變更」通知信（`sign-lock-changed`）。
+- 新增與開啟在同一個交易產生「簽核鎖設定變更」通知信（`sign-lock-changed`）；移除與關閉當下產生「待生效變更通知」，生效時才產生「簽核鎖設定變更」。
 
 | 狀態 | 代碼 | 什麼時候 |
 |---|---|---|
@@ -213,21 +231,21 @@ Nonce: <16 碼小寫十六進位>
 
 ## 郵件通知管理
 
-十二種通知信的範本、啟用與否、收件人，以及寄送紀錄與寄測試信。查詢只要已登入；修改與寄測試信要帶 `X-Custody-Admin` 標頭。信存在 `mail_message`（主旨、內文、收件人是產生當下算好的結果）；開啟內建寄送（`CUSTODY_MAIL_SMTP_ENABLED`，預設關閉）時由後端寄出，規則見 `docs/design.md`「通知信怎麼送出去」。
+十三種通知信的範本、啟用與否、收件人，以及寄送紀錄與寄測試信。查詢只要已登入；修改與寄測試信要帶 `X-Custody-Admin` 標頭。信存在 `mail_message`（主旨、內文、收件人是產生當下算好的結果）；開啟內建寄送（`CUSTODY_MAIL_SMTP_ENABLED`，預設關閉）時由後端寄出，規則見 `docs/design.md`「通知信怎麼送出去」。
 
 | 端點 | 說明 |
 |---|---|
-| `GET /admin/mail-notifications` | `data` 是十二種信，每種有 `id`、`name`、`trigger`、`description`、`placeholders`（可代入的欄位）、`security`（安全相關的信，不能停用、一定寄給客戶技術聯絡人）、`subject`、`body`、`enabled`、`toInstitutionContact`、`recipients`、`lastSentAt`（最近一次產生，畫面寫「最近產生」）、`updatedAt`、`failedLast7Days`（最近 7 天寄送失敗的收件人數，寄信功能關閉時是 `null`）；`sendingEnabled` 是寄信功能是否開啟；`smtp` 是目前生效的寄信設定，寄信功能關閉時是 `null`：`host`、`port`、`security`（`starttls`、`tls`、`none`）、`username`（不認證時 `null`）、`from`、`certificate`（`system` 系統內建的 CA、`ca-file` 另加 CA 檔、`skip-verify` 不驗證、`none` 不加密），以及從寄送紀錄查的 `lastSentAt`、`lastFailedAt`、`lastError`。不含密碼，後台也不能修改這些設定（由部署設定決定） |
+| `GET /admin/mail-notifications` | `data` 是十三種信，每種有 `id`、`name`、`trigger`、`description`、`placeholders`（可代入的欄位）、`security`（安全相關的信，不能停用、一定寄給客戶技術聯絡人）、`subject`、`body`、`enabled`、`toInstitutionContact`、`recipients`、`lastSentAt`（最近一次產生，畫面寫「最近產生」）、`updatedAt`、`failedLast7Days`（最近 7 天寄送失敗的收件人數，寄信功能關閉時是 `null`）；`sendingEnabled` 是寄信功能是否開啟；`smtp` 是目前生效的寄信設定，寄信功能關閉時是 `null`：`host`、`port`、`security`（`starttls`、`tls`、`none`）、`username`（不認證時 `null`）、`from`、`certificate`（`system` 系統內建的 CA、`ca-file` 另加 CA 檔、`skip-verify` 不驗證、`none` 不加密），以及從寄送紀錄查的 `lastSentAt`、`lastFailedAt`、`lastError`。不含密碼，後台也不能修改這些設定（由部署設定決定） |
 | `PATCH /admin/mail-notifications/{id}` | 要密碼：`password`。其餘只送要改的欄位：`subject`、`body`、`enabled`、`toInstitutionContact`、`recipients`。回改完的那一種信。寫一筆操作紀錄 `MAIL_NOTIFICATION_UPDATE`（更新郵件通知），說明列出改了什麼；送來的內容和現有的一樣時不存、不寫操作紀錄，照樣回 200 與現有的那一種信（密碼照樣要驗） |
 | `POST /admin/mail-notifications/{id}/restore-default` | 要密碼：`password`。主旨與內文還原成預設，啟用與否與收件人不動。回還原後的那一種信。同樣寫一筆操作紀錄；本來就是預設內容時不存、不寫 |
 | `GET /admin/mail-deliveries` | 寄送紀錄：每封信的每個收件人一列，依產生時間新的在前。篩選 `type`（通知信的 `id`）、`status`（`pending`、`sent`、`failed`）、`from`、`to`（產生日期，台北時間，規則同紀錄查詢），分頁 `page`、`pageSize`（預設 20、最多 100）。每列有 `messageId`、`type`、`typeName`、`institutionId`、`subject`、`email`、`status`（多一種 `sending`：正在寄、還沒寫回結果）、`attempts`、`lastError`、`createdAt`、`nextAttemptAt`（還沒寄出時的下次嘗試時間）、`sentAt`、`failedAt`；`page` 有 `page`、`pageSize`、`total`。寄信功能關閉時只看得到開啟期間的紀錄 |
 | `POST /admin/mail-deliveries/export` | 匯出寄送紀錄的 CSV：本文 `type`、`status`、`from`、`to`（同上）。規則同「匯出 CSV」（上限、公式防護、BOM 與 CRLF、先寫操作紀錄才交出內容）；欄位是產生時間、信件、客戶、主旨、收件人、狀態、嘗試次數、寄出時間、失敗時間、下次嘗試、最後錯誤，檔名 `mail-deliveries-<from>-<to>.csv`。操作紀錄 `MAIL_DELIVERY_EXPORT`（匯出通知信寄送紀錄），說明是期間、信件、狀態、筆數 |
 | `POST /admin/mail-notifications/test` | 寄測試信：`email`。內容固定、不含客戶資料，當下直接寄出，不存進 `mail_message`、不進寄送紀錄。成功回 `email`。成功與失敗都寫一筆操作紀錄 `MAIL_TEST_SEND`（寄測試信），說明是收件信箱，失敗時加上原因。不再驗一次密碼，每位管理員每分鐘最多 5 封 |
 
-- 安全相關的信（`security` 為 `true`：啟用完成、簽名地址變更、憑證更換、簽核鎖設定變更、API Key 撤銷、客戶停用與恢復、聯絡 Email 變更）不能停用、也不能拿掉客戶技術聯絡人：送 `enabled: false` 或 `toInstitutionContact: false` 回 `409 SECURITY_MAIL_REQUIRED`，在驗密碼之前擋下、不算猜測；主旨、內文與指定信箱照樣可以改。後端產生這幾種信時也不看這兩個設定。
+- 安全相關的信（`security` 為 `true`：啟用完成、簽名地址變更、憑證更換、簽核鎖設定變更、API Key 撤銷、客戶停用與恢復、聯絡 Email 變更、待生效變更通知）不能停用、也不能拿掉客戶技術聯絡人：送 `enabled: false` 或 `toInstitutionContact: false` 回 `409 SECURITY_MAIL_REQUIRED`，在驗密碼之前擋下、不算猜測；主旨、內文與指定信箱照樣可以改。後端產生這幾種信時也不看這兩個設定。
 - 主旨一行、最長 300 字；內文最長 10000 字；主旨與內文只能用該種信的 `placeholders` 列的欄位（`{{欄位}}`），用了別的欄位回 `400 INVALID_REQUEST`。收件人最多 20 個，不分大小寫去重。修改與還原預設都要再驗一次密碼（規則同其他「要密碼」的操作：沒帶回 `400 INVALID_REQUEST`，錯了回 `401 PASSWORD_INVALID`、寫一筆操作紀錄 `MAIL_NOTIFICATION_UPDATE`（結果 `failed`）並計入鎖定）；內容檢查在驗密碼之前，格式不對直接回 400、不算猜測。
 - 產生一封信：客戶技術聯絡人（有勾選時，安全相關的信一定有）在前，聯絡 Email 改掉後還在冷卻期內的舊信箱（只有安全相關的信）其次，指定信箱在後，不分大小寫去重。該種信停用、或收件人是空的時**不產生**。每次產生更新「最近產生」（`lastSentAt`）。代入的值若有換行（例如停用原因），主旨裡換成空白。
-- 事件觸發的信：客戶建立、啟用完成、簽名地址變更、憑證更換、API Key 撤銷（含重新產生啟用碼）、客戶停用與恢復（含客戶自助凍結）、聯絡 Email 變更（新舊信箱都寄）。排程的信：憑證即將到期（到期前 30 天、7 天、當天各一封，停用與自助凍結的客戶不提醒，天數由設定 `custody.mail.cert-reminder-days` 調整）、呼叫異常（每個台北整點窗口，每家客戶：至少 15 次呼叫且 5xx 失敗率超過 10%，或因來源 IP 不在白名單被拒超過 20 次）、HSM 連線異常（每分鐘健康檢查，連續 3 次失敗）、系統檢查異常（見下一節）。
+- 事件觸發的信：客戶建立、啟用完成、簽名地址變更、憑證更換、API Key 撤銷（含重新產生啟用碼）、客戶停用與恢復（含客戶自助凍結）、聯絡 Email 變更（新舊信箱都寄）、待生效變更通知。排程的信：憑證即將到期（到期前 30 天、7 天、當天各一封，停用與自助凍結的客戶不提醒，天數由設定 `custody.mail.cert-reminder-days` 調整）、呼叫異常（每個台北整點窗口，每家客戶：至少 15 次呼叫且 5xx 失敗率超過 10%，或因來源 IP 不在白名單被拒超過 20 次）、HSM 連線異常（每分鐘健康檢查，連續 3 次失敗）、系統檢查異常（見下一節）。
 
 | 狀態 | 代碼 | 什麼時候 |
 |---|---|---|
@@ -268,7 +286,7 @@ Nonce: <16 碼小寫十六進位>
 
 ## 給後台操作的開發者
 
-高風險操作（變更地址、更換憑證、重新產生啟用碼、撤銷 API Key、停用客戶、恢復客戶、更新 IP 白名單，簽核鎖的新增位址、移除位址、開啟或關閉，修改通知信與還原預設內容，以及改客戶的聯絡 Email）在**開業務交易之前**呼叫 `AdminGate.requirePassword(principal, 密碼, 操作代碼, 目標編號, 目標名稱)`；換驗證器與換救援信封再呼叫 `requireSecondFactor`（可傳 `SecondFactor(code, backupCode)`，備援碼通過就立刻作廢）。閘門驗錯時先在自己的交易裡提交計次與操作紀錄，再丟出錯誤，所以業務交易的回滾不會帶走它們。
+高風險操作（變更地址、更換憑證、重新產生啟用碼、撤銷 API Key、停用客戶、恢復客戶、更新 IP 白名單、取消待生效的變更，簽核鎖的新增位址、移除位址、開啟或關閉，修改通知信與還原預設內容，以及改客戶的聯絡 Email）在**開業務交易之前**呼叫 `AdminGate.requirePassword(principal, 密碼, 操作代碼, 目標編號, 目標名稱)`；換驗證器與換救援信封再呼叫 `requireSecondFactor`（可傳 `SecondFactor(code, backupCode)`，備援碼通過就立刻作廢）。閘門驗錯時先在自己的交易裡提交計次與操作紀錄，再丟出錯誤，所以業務交易的回滾不會帶走它們。
 
 ## 初始密碼與環境變數
 

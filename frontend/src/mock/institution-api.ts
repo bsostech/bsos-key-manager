@@ -7,8 +7,9 @@ import { clampPage, ipAllowed, todayTpe, tpeDayEnd, tpeDayStart } from '@/lib/fo
 import { ENDPOINTS, type EndpointDef } from './endpoints'
 import { DIGEST_RE, hsm, HsmError } from './hsm'
 import { keyHint, maskedActivationRequest, newApiKeySecret, newId, normalizeActivationCode, sha256Hex } from './ids'
-import { recoverApprovers } from './sign-lock'
+import { recoverApprovers, recoverBindingSigner } from './sign-lock'
 import { getState, setState } from './store'
+import { applyDueChanges, applyPendingChange } from './admin-api'
 import type { ApiKey, CallLog, Hex, Institution, SignRequest, SigningAddress } from './types'
 import { LOCK_SIGNATURE_RE, MAX_APPROVALS } from '@/lib/sign-lock'
 
@@ -49,6 +50,9 @@ export const ERROR_CODES: Record<string, { status: number; description: string }
   INVALID_ACTIVATION_CODE: { status: 400, description: '啟用碼無效、已作廢，或統一編號不符' },
   ACTIVATION_CODE_USED: { status: 409, description: '啟用碼已被使用；若非貴公司所為請立即聯繫服務窗口' },
   ACTIVATION_CODE_EXPIRED: { status: 409, description: '啟用碼已過期，請洽服務窗口重新產生' },
+  ACTIVATION_CODE_NOT_YET_VALID: { status: 409, description: '重新產生的啟用碼還在冷卻期，生效時間之後才能用；貴公司提出的可以先提早同意變更' },
+  CHANGE_NOT_FOUND: { status: 404, description: '待生效的變更不存在或不屬於本機構' },
+  CHANGE_NOT_PENDING: { status: 409, description: '這筆變更已經生效或取消' },
   IDEMPOTENCY_CONFLICT: { status: 409, description: '相同 Idempotency-Key 但請求內容不同' },
   INVALID_LOCK_SIGNATURE: { status: 400, description: '簽核鎖簽名格式不正確，或無法還原簽名者' },
   LOCK_APPROVAL_INSUFFICIENT: { status: 403, description: '這個簽名地址要求簽核鎖，登記的簽核鎖沒有每一個都簽' },
@@ -351,8 +355,8 @@ const handlers: Record<string, (ctx: Ctx) => Promise<unknown>> = {
 
 }
 
-/** 以一次性啟用碼換取第一把 API Key（不需認證；成功後啟用碼即作廢）。 */
-async function activate(req: ApiRequest, body: Record<string, unknown>): Promise<{ institution: Institution; apiKey: ApiKey; response: unknown; summary: string }> {
+/** 不需 API Key 的端點（啟用、待生效的變更）：以客戶端憑證找出客戶，客戶狀態、憑證、來源 IP 照樣檢查。 */
+function identifyByCertificate(req: ApiRequest): Institution {
   const given = presentedFingerprint(req)
   if (!given) throw new ApiError('CLIENT_CERT_REQUIRED')
   const institution = getState().institutions.find((t) => t.clientCert?.fingerprint === given)
@@ -360,6 +364,52 @@ async function activate(req: ApiRequest, body: Record<string, unknown>): Promise
   if (institution.status === 'suspended') throw new ApiError('INSTITUTION_SUSPENDED')
   checkClientCert(req, institution)
   if (!ipAllowed(req.ip, institution.ipAllowlist)) throw new ApiError('FORBIDDEN_IP', `來源 IP ${req.ip} 不在本服務登記的白名單內`)
+  return institution
+}
+
+/** 還在等生效的變更，附提早同意時簽核鎖要簽的文字與位址（與後端 ChangeApprovalService 相同）。 */
+function listPendingChanges(req: ApiRequest): { institution: Institution; response: unknown; summary: string } {
+  const institution = identifyByCertificate(req)
+  const addr = getState().addresses.find((a) => a.institutionId === institution.id && a.status === 'active')
+  const required = !!addr?.signLock?.required
+  const data = getState().pendingChanges.filter((c) => c.institutionId === institution.id).sort((a, b) => a.effectiveAt.localeCompare(b.effectiveAt)).map((c) => ({
+    id: c.id, kind: c.kind, summary: c.summary, requestedAt: c.requestedAt, effectiveAt: c.effectiveAt,
+    approval: { message: c.approvalMessage, signLockRequired: required, lockAddresses: required ? addr!.signLock!.keys.map((k) => k.lockAddress) : [] },
+  }))
+  return { institution, response: { data }, summary: `查詢待生效的變更（${data.length} 筆）` }
+}
+
+/** 提早同意：目前的憑證，加上（開啟簽核鎖時）每一個簽核鎖對這筆變更的簽名。同意後立即生效。 */
+async function approvePendingChange(req: ApiRequest, changeId: string, body: Record<string, unknown>): Promise<{ institution: Institution; response: unknown; summary: string }> {
+  const institution = identifyByCertificate(req)
+  const approvals = approvalsOf(body)
+  const c = getState().pendingChanges.find((x) => x.id === changeId)
+  if (!c || c.institutionId !== institution.id) {
+    // 示範模式只留還在等的變更：生效或取消過的找不到，跟後端的 CHANGE_NOT_PENDING 分不出來，一律回找不到
+    throw new ApiError('CHANGE_NOT_FOUND')
+  }
+  const addr = getState().addresses.find((a) => a.institutionId === institution.id && a.status === 'active')
+  const lock = addr?.signLock
+  if (lock?.required) {
+    const signers = new Set<string>()
+    for (const [i, sig] of approvals.entries()) {
+      const who = await recoverBindingSigner(c.approvalMessage, sig)
+      if (!who) throw new ApiError('INVALID_LOCK_SIGNATURE', `approvals[${i}] 無法還原簽名者`)
+      signers.add(who)
+    }
+    const missing = lock.keys.filter((k) => !signers.has(k.lockAddress))
+    if (missing.length || lock.keys.length === 0) {
+      throw new ApiError('LOCK_APPROVAL_INSUFFICIENT', `簽名地址要求簽核鎖：登記的 ${lock.keys.length} 個簽核鎖每一個都要對這筆變更簽名，缺 ${missing.length} 個`)
+    }
+  }
+  const status = applyPendingChange(c, 'institution')
+  const summary = `提早同意待生效的變更 ${c.id}${status === 'applied' ? '，已生效' : '，條件已不成立、沒有生效'}`
+  return { institution, response: { id: c.id, kind: c.kind, summary: c.summary, status, closedAt: now() }, summary }
+}
+
+/** 以一次性啟用碼換取第一把 API Key（不需認證；成功後啟用碼即作廢）。 */
+async function activate(req: ApiRequest, body: Record<string, unknown>): Promise<{ institution: Institution; apiKey: ApiKey; response: unknown; summary: string }> {
+  const institution = identifyByCertificate(req)
   const codeRaw = str(body.activationCode, 'activationCode', 40, true)!
   const taxId = str(body.taxId, 'taxId', 8, true)!
   if (institution.taxId !== taxId.trim()) throw new ApiError('INVALID_ACTIVATION_CODE')
@@ -368,6 +418,9 @@ async function activate(req: ApiRequest, body: Record<string, unknown>): Promise
   if (!code) throw new ApiError('INVALID_ACTIVATION_CODE')
   if (code.status === 'activated') throw new ApiError('ACTIVATION_CODE_USED')
   if (code.status === 'superseded') throw new ApiError('INVALID_ACTIVATION_CODE', '啟用碼已作廢，請使用最新產生的啟用碼')
+  if (code.usableFrom && code.usableFrom > now()) {
+    throw new ApiError('ACTIVATION_CODE_NOT_YET_VALID', `啟用碼於 ${new Date(code.usableFrom).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false })}（台北時間）起才能使用；若是貴公司提出的重發，可以先以 POST /v1/pending-changes/{id}/approve 同意變更`)
+  }
   if (code.status === 'expired' || code.expiresAt < now()) {
     setState((s) => ({ ...s, activationCodes: s.activationCodes.map((c) => (c.id === code.id ? { ...c, status: 'expired' } : c)) }))
     throw new ApiError('ACTIVATION_CODE_EXPIRED')
@@ -452,12 +505,21 @@ export async function handleInstitutionRequest(req: ApiRequest): Promise<ApiResp
   let parsedBody: unknown = req.body
 
   try {
-    if (route?.def.public) {
+    // 示範模式沒有排程：先套用冷卻期已到的變更
+    applyDueChanges()
+    if (route?.def.id === 'activate') {
       const json = parseBody(req)
       parsedBody = maskedActivationRequest(json)
       const r = await activate(req, json)
       institution = r.institution
       apiKey = r.apiKey
+      body = r.response
+      summary = r.summary
+    } else if (route?.def.public) {
+      const json = parseBody(req)
+      parsedBody = route.def.id === 'pending-changes-approve' ? { approvals: json.approvals } : null
+      const r = route.def.id === 'pending-changes' ? listPendingChanges(req) : await approvePendingChange(req, route.params.id, json)
+      institution = r.institution
       body = r.response
       summary = r.summary
     } else {
@@ -489,7 +551,7 @@ export async function handleInstitutionRequest(req: ApiRequest): Promise<ApiResp
 
   const latencyMs = Math.round(performance.now() - started)
   // 速率限制在認證全部通過後才計算：認證沒過的回應不帶標頭；啟用與自助凍結不帶（後端只有凍結被拒到額度用完的 429 才帶，示範模式不模擬限速）。
-  const uncounted = route?.def.id === 'activate' || route?.def.id === 'suspend'
+  const uncounted = !!route?.def.public || route?.def.id === 'suspend'
   const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Request-Id': requestId }
   if (authenticated && !uncounted) {
     headers['X-RateLimit-Limit'] = String(RATE_LIMIT)

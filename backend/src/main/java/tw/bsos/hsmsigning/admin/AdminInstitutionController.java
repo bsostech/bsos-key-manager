@@ -111,6 +111,14 @@ public class AdminInstitutionController extends AdminControllerBase {
         return ok(service.replaceCert(p, id, body.password(), new Cert(body.fingerprint(), body.expiresAt(), body.subject())), null);
     }
 
+    /** 取消冷卻期內、還沒生效的變更（換憑證、重發啟用碼、關閉簽核鎖、移除簽核鎖位址）。 */
+    @PostMapping("/admin/institutions/{id}/pending-changes/{changeId}/cancel")
+    ResponseEntity<Map<String, Object>> cancelPendingChange(HttpServletRequest req, @PathVariable String id, @PathVariable String changeId, @RequestBody(required = false) PasswordBody body) {
+        Principal p = writer(req);
+        if (body == null) throw missing();
+        return ok(service.cancelPendingChange(p, id, changeId, body.password()), null);
+    }
+
     @PostMapping("/admin/institutions/{id}/address")
     ResponseEntity<Map<String, Object>> changeAddress(HttpServletRequest req, @PathVariable String id, @RequestBody(required = false) AddressBody body) {
         Principal p = writer(req);
