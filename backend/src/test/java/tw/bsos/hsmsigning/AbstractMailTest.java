@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MvcResult;
 
@@ -35,6 +36,8 @@ import tw.bsos.hsmsigning.mail.MailService;
 import tw.bsos.hsmsigning.mail.MailType;
 import tw.bsos.hsmsigning.support.TestDb;
 
+// 被拒絕的門檻故意不用預設的 10：設定的名稱打錯時，下面呼叫異常的測試會失敗
+@TestPropertySource(properties = "custody.mail.call-anomaly.denied-limit=7")
 abstract class AbstractMailTest extends AdminTestBase {
     static final ZoneId TAIPEI = ZoneId.of("Asia/Taipei");
 
@@ -126,17 +129,17 @@ abstract class AbstractMailTest extends AdminTestBase {
     }
 
     @Test
-    void callAnomalyIsDecidedPerCustomerWithAMinimumOfFifteenCallsAndCountsOnlyServerErrors() throws Exception {
-        Seeded busy = seed(), exactlyTen = seed(), tooFew = seed(), blocked = seed(), twentyBlocked = seed(), clientErrors = seed();
+    void callAnomalyIsDecidedPerCustomerFromTheServerErrorRateAndTheNumberOfDeniedCalls() throws Exception {
+        Seeded busy = seed(), exactlyTen = seed(), tooFew = seed(), blocked = seed(), atLimit = seed(), clientErrors = seed();
         setRecipients("call-anomaly", "ops@bank.example");
         calls(busy, 17, 200, null);
         calls(busy, 3, 503, "HSM_UNAVAILABLE");                  // 3/20 = 15% > 10%
         calls(exactlyTen, 18, 200, null);
         calls(exactlyTen, 2, 500, "INTERNAL_ERROR");             // 2/20 = 10%，要超過才算
         calls(tooFew, 5, 503, "HSM_UNAVAILABLE");                // 5 次全失敗，但不到 15 次呼叫
-        calls(blocked, 22, 403, "FORBIDDEN_IP");                 // 失敗率 0%，但被拒超過 20 次
-        calls(twentyBlocked, 20, 403, "FORBIDDEN_IP");           // 剛好 20，要超過才算
-        calls(clientErrors, 30, 400, "INVALID_REQUEST");         // 客戶自己的錯（4xx）不算失敗
+        calls(blocked, 22, 403, "FORBIDDEN_IP");                 // 失敗率 0%，但被拒超過門檻（測試設 7）
+        calls(atLimit, 7, 403, "FORBIDDEN_IP");                  // 剛好 7，要超過才算
+        calls(clientErrors, 30, 400, "INVALID_REQUEST");         // 400 不算失敗，也不算被拒絕
         calls(clientErrors, 1, 401, "KEY_REVOKED");
         clockToNextHour();
 
@@ -151,13 +154,49 @@ abstract class AbstractMailTest extends AdminTestBase {
         List<Map<String, Object>> b = mails(blocked.institutionId(), "call-anomaly");
         assertThat(b).hasSize(1);
         assertThat((String) b.get(0).get("body")).contains("0%（失敗 0 次，共 22 次）", "FORBIDDEN_IP 22 次");
-        for (Seeded quiet : List.of(exactlyTen, tooFew, twentyBlocked, clientErrors)) assertThat(mails(quiet.institutionId(), "call-anomaly")).isEmpty();
+        for (Seeded quiet : List.of(exactlyTen, tooFew, atLimit, clientErrors)) assertThat(mails(quiet.institutionId(), "call-anomaly")).isEmpty();
 
         jobs.checkCallAnomaly();
         advance(Duration.ofHours(1));
         jobs.checkCallAnomaly();
         assertThat(mails(busy.institutionId(), "call-anomaly")).hasSize(1);
         assertThat(mails(blocked.institutionId(), "call-anomaly")).hasSize(1);
+    }
+
+    @Test
+    void deniedCallsOfAnyKindAddUpButOtherClientErrorsAndSuspendedCustomersDoNot() throws Exception {
+        Seeded mixed = seed(), badLockSignature = seed(), gone = seed(), suspended = seed();
+        setRecipients("call-anomaly", "ops@bank.example");
+        calls(mixed, 3, 401, "KEY_REVOKED");                     // 3 + 3 + 2 = 8 次被拒絕，混在一起算
+        calls(mixed, 3, 403, "CLIENT_CERT_MISMATCH");
+        calls(mixed, 2, 403, "LOCK_APPROVAL_INSUFFICIENT");
+        calls(badLockSignature, 8, 400, "INVALID_LOCK_SIGNATURE");    // 簽名格式錯是 400，不是被拒絕
+        calls(gone, 8, 410, "ADDRESS_RETIRED");
+        calls(suspended, 8, 401, "KEY_REVOKED");                 // 停用中的客戶什麼都不判斷
+        app().update("update custody.institution set status = 'suspended', suspended_at = ?, suspended_by = 'admin', suspend_reason = 'x' where id = ?", at(clock.instant()), suspended.institutionId());
+        clockToNextHour();
+
+        jobs.checkCallAnomaly();
+
+        List<Map<String, Object>> m = mails(mixed.institutionId(), "call-anomaly");
+        assertThat(m).hasSize(1);
+        assertThat((String) m.get(0).get("body")).contains("呼叫數未達 15 次", "CLIENT_CERT_MISMATCH 3 次", "KEY_REVOKED 3 次", "LOCK_APPROVAL_INSUFFICIENT 2 次");
+        for (Seeded quiet : List.of(badLockSignature, gone, suspended)) assertThat(mails(quiet.institutionId(), "call-anomaly")).isEmpty();
+    }
+
+    @Test
+    void callsRejectedWhileSuspendedDoNotRaiseAnAnomalyAfterTheCustomerIsResumed() throws Exception {
+        Seeded s = seed();
+        setRecipients("call-anomaly", "ops@bank.example");
+        calls(s, 20, 403, "INSTITUTION_SUSPENDED");             // 停用期間客戶的排程還在打
+        app().update("update custody.institution set status = 'suspended', suspended_at = ?, suspended_by = 'admin', suspend_reason = 'x' where id = ?", at(clock.instant()), s.institutionId());
+        clockToNextHour();
+        jobs.checkCallAnomaly();
+        assertThat(mails(s.institutionId(), "call-anomaly")).isEmpty();
+
+        app().update("update custody.institution set status = 'active', suspended_at = null, suspended_by = null, suspend_reason = null where id = ?", s.institutionId());
+        jobs.checkCallAnomaly();                                  // 回頭看的 3 個整點還涵蓋停用期間
+        assertThat(mails(s.institutionId(), "call-anomaly")).as("停用是我方的處置，恢復後不補發").isEmpty();
     }
 
     @Test
@@ -565,9 +604,11 @@ abstract class AbstractMailTest extends AdminTestBase {
     }
 
     @Test
-    void theReminderDaysAreSortedAndDeduplicatedAndAWrongSettingStopsTheService() {
+    void theReminderDaysAreSortedAndDeduplicatedAndAWrongReminderOrDeniedLimitSettingStopsTheService() {
         assertThat(MailJobs.normalizeDays(new int[] {7, 30, 0, 7})).containsExactly(0, 7, 30);
         assertThatThrownBy(() -> MailJobs.normalizeDays(new int[] {})).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> MailJobs.normalizeDays(new int[] {30, -1})).isInstanceOf(IllegalArgumentException.class);
+        assertThat(MailJobs.checkDeniedLimit(1)).isEqualTo(1);
+        assertThatThrownBy(() -> MailJobs.checkDeniedLimit(0)).isInstanceOf(IllegalArgumentException.class);
     }
 }

@@ -210,7 +210,7 @@ export function InstitutionDetailDialog({ institutionId, onClose, session, onVie
                   <Field label="失敗（回應 400 以上）"><span className={`text-base font-semibold ${recent.failed ? 'text-[color:var(--danger-text)]' : ''}`}>{recent.failed.toLocaleString()}</span></Field>
                   <Field label="最近一次">{recent.lastAt ? fmtDateTime(recent.lastAt) : '—'}</Field>
                 </FieldGrid>
-                <p className="mt-3 text-xs text-[color:var(--text-muted)]">統計區間 <span className="tabular-nums">{recent.from}</span> 至 <span className="tabular-nums">{recent.to}</span>（台北時間）。郵件警示的呼叫異常只算回應 500 以上（系統端錯誤）。</p>
+                <p className="mt-3 text-xs text-[color:var(--text-muted)]">統計區間 <span className="tabular-nums">{recent.from}</span> 至 <span className="tabular-nums">{recent.to}</span>（台北時間）。郵件警示的呼叫異常看兩件事：回應 500 以上（系統端錯誤）的比例，以及回應 401、403（被拒絕）的次數。</p>
               </Section>
 
               {retiredAddresses.length > 0 && (
