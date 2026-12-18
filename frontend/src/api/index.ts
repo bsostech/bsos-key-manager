@@ -15,7 +15,7 @@ const api: AdminApi = import.meta.env.MODE === 'prod' ? prodApi : (await import(
 export const {
   restoreSession, login, startPasswordReset, completeLogin, finishPasswordReset, keepAlive, lockedUntil, logout, changePassword,
   rescueStatus, regenerateRescueKit, startMfaReset, finishMfaReset,
-  createInstitution, updateInstitution, suspendInstitution, resumeInstitution, changeAddress, replaceClientCert, regenerateActivationCode, revokeApiKey, updateIpAllowlist,
+  createInstitution, updateInstitution, suspendInstitution, resumeInstitution, changeAddress, replaceClientCert, regenerateActivationCode, revokeApiKey, updateIpAllowlist, cancelPendingChange,
   addSignLockKey, removeSignLockKey, updateSignLock,
   systemHealth, updateMailNotification, restoreMailDefault, sendTestMail,
 } = api

@@ -15,11 +15,11 @@ import { ipListProblem, parseIpList } from '@/lib/ip-list'
 import { useOnOpen } from '@/lib/use-on-open'
 import { focusFirstInvalid, useReveal } from '@/lib/use-reveal'
 import {
-  ACTIVATION_HOURS, changeAddress, changeCooldownLabel, formatFingerprint, PasswordError, regenerateActivationCode,
+  ACTIVATION_HOURS, cancelPendingChange, changeAddress, changeCooldownLabel, formatFingerprint, PasswordError, regenerateActivationCode,
   replaceClientCert, resumeInstitution, revokeApiKey, suspendInstitution, updateInstitution, updateIpAllowlist,
 } from '@/api'
 import { useStore } from '@/api'
-import type { AdminSession, ApiKey, Institution, SigningAddress } from '@/mock/types'
+import type { AdminSession, ApiKey, Institution, PendingChange, SigningAddress } from '@/mock/types'
 import { checkCert, ClientCertFields, EMPTY_CERT, type CertDraft, type CertField } from './ClientCertFields'
 import { InstitutionProfileFields } from './InstitutionProfileFields'
 
@@ -142,7 +142,7 @@ export function ReplaceCertDialog({ open, onOpenChange, session, institution }: 
     setBusy(true)
     try {
       await replaceClientCert(session, institution.id, checked, password)
-      toast.success('已更換客戶端憑證')
+      toast.success('已登記，冷卻期過後生效；客戶提早同意就立即生效')
       onOpenChange(false)
     } catch (e) {
       setError(errorText(e, '更換失敗，請稍後再試。'))
@@ -160,7 +160,7 @@ export function ReplaceCertDialog({ open, onOpenChange, session, institution }: 
           <DialogDescription className="sr-only">登記新的 mTLS 客戶端憑證</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-4">
-          <p className="text-[13px] leading-relaxed text-[color:var(--text-secondary)]">登記後，API 連線只接受新憑證，舊憑證立即不再被接受；請先確認客戶已拿到新憑證。目前：<code className="font-mono text-[12px]">{institution.clientCert ? `${formatFingerprint(institution.clientCert.fingerprint).slice(0, 23)}…` : '—'}</code></p>
+          <p className="text-[13px] leading-relaxed text-[color:var(--text-secondary)]">登記後先通知客戶，冷卻期（預設 24 小時）過後才生效，客戶可以用目前的憑證提早同意；生效後 API 連線只接受新憑證，舊憑證不再被接受。請先確認客戶已拿到新憑證。目前：<code className="font-mono text-[12px]">{institution.clientCert ? `${formatFingerprint(institution.clientCert.fingerprint).slice(0, 23)}…` : '—'}</code></p>
           <ClientCertFields label="新憑證" draft={cert} onChange={setCert} reveal={reveal} />
           <PasswordField value={password} onChange={setPassword} error={error || undefined} onEnter={() => { if (!busy) void run() }} />
         </div>
@@ -178,7 +178,7 @@ export function RegenerateCodeDialog({ open, onOpenChange, session, institution 
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [result, setResult] = useState<{ code: string; expiresAt: string } | null>(null)
+  const [result, setResult] = useState<{ code: string; expiresAt: string; usableFrom?: string } | null>(null)
   const [acknowledged, setAcknowledged] = useState(false)
   useEffect(() => { if (open) { setPassword(''); setError(''); setBusy(false); setResult(null); setAcknowledged(false) } }, [open])
   const live = apiKeys.filter((k) => k.institutionId === institution.id && k.status !== 'revoked')
@@ -188,7 +188,7 @@ export function RegenerateCodeDialog({ open, onOpenChange, session, institution 
     setError('')
     try {
       const r = await regenerateActivationCode(session, institution.id, password)
-      setResult({ code: r.activationCode, expiresAt: r.expiresAt })
+      setResult({ code: r.activationCode, expiresAt: r.expiresAt, usableFrom: r.usableFrom })
     } catch (e) {
       setError(errorText(e, '產生失敗，請稍後再試。'))
     } finally {
@@ -206,13 +206,13 @@ export function RegenerateCodeDialog({ open, onOpenChange, session, institution 
         </DialogHeader>
         {result ? (
           <div className="flex flex-col gap-3">
-            <DeliveryChecklist expiresAt={result.expiresAt} onAcknowledgedChange={setAcknowledged} />
+            <DeliveryChecklist expiresAt={result.expiresAt} usableFrom={result.usableFrom} onAcknowledgedChange={setAcknowledged} />
             <SecretReveal secret={result.code} warning="啟用碼只會顯示這一次，只能用一次。" />
           </div>
         ) : (
           <div className="flex flex-col gap-4">
             <div className="flex flex-col gap-3 text-[13px] leading-relaxed text-[color:var(--text-secondary)]">
-              <p>客戶遺失 API Key、啟用碼過期或懷疑外洩時使用。產生後，「{institution.name}」目前所有 API Key 會<span className="font-medium text-[color:var(--danger-text)]">立即失效</span>，客戶須以新啟用碼換取 API Key 才能繼續呼叫。</p>
+              <p>客戶遺失 API Key、啟用碼過期或懷疑外洩時使用。產生後，「{institution.name}」目前所有 API Key 會<span className="font-medium text-[color:var(--danger-text)]">立即失效</span>，客戶須以新啟用碼換取 API Key 才能繼續呼叫。新啟用碼先通知客戶，冷卻期（預設 24 小時）過後才能用，客戶可以用目前的憑證提早同意。</p>
               {live.length > 0 && (
                 <ul className="rounded-lg border px-4 py-2.5">
                   {live.map((k) => (
@@ -242,12 +242,14 @@ export function RegenerateCodeDialog({ open, onOpenChange, session, institution 
   )
 }
 
-export function DeliveryChecklist({ expiresAt, onAcknowledgedChange }: { expiresAt: string; onAcknowledgedChange: (allChecked: boolean) => void }) {
+export function DeliveryChecklist({ expiresAt, usableFrom, onAcknowledgedChange }: { expiresAt: string; usableFrom?: string; onAcknowledgedChange: (allChecked: boolean) => void }) {
   const [checked, setChecked] = useState([false, false, false])
   const items: { title: string; text: string }[] = [
     { title: '回撥核身', text: '已回撥客戶資料上的聯絡電話，核對技術聯絡人身分。' },
     { title: '安全管道', text: '會以約定的安全管道交付（加密郵件或親自交付），不用一般 email、即時通訊或工單。' },
-    { title: `${ACTIVATION_HOURS} 小時時效`, text: `已提醒客戶啟用碼要在 ${ACTIVATION_HOURS} 小時內用掉（${fmtDateTime(expiresAt)} 前），逾期要重新產生；啟用完成會收到通知。` },
+    usableFrom
+      ? { title: `冷卻期與 ${ACTIVATION_HOURS} 小時時效`, text: `已告知客戶啟用碼 ${fmtDateTime(usableFrom)} 起才能用（客戶可以用 API 提早同意），之後 ${ACTIVATION_HOURS} 小時內要用掉（${fmtDateTime(expiresAt)} 前），逾期要重新產生；啟用完成會收到通知。` }
+      : { title: `${ACTIVATION_HOURS} 小時時效`, text: `已提醒客戶啟用碼要在 ${ACTIVATION_HOURS} 小時內用掉（${fmtDateTime(expiresAt)} 前），逾期要重新產生；啟用完成會收到通知。` },
   ]
 
   function toggle(index: number, value: boolean) {
@@ -507,6 +509,60 @@ export function RevokeKeyDialog({ open, onOpenChange, session, institution, apiK
   )
 }
 
+/** 取消冷卻期內、還沒生效的變更。取消重發啟用碼時那組啟用碼作廢，已撤銷的 API Key 不會恢復。 */
+export function CancelPendingChangeDialog({ open, onOpenChange, session, institution, change }: Base & { change: PendingChange | null }) {
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { if (open) { setPassword(''); setError(''); setBusy(false) } }, [open])
+  // 關閉的動畫中上一層已經把 change 清掉：沿用最後一筆，內容才不會換
+  const [last, setLast] = useState(change)
+  if (change && change !== last) setLast(change)
+
+  async function run() {
+    if (!change) return
+    setBusy(true)
+    setError('')
+    try {
+      await cancelPendingChange(session, institution.id, change.id, password)
+      toast.success('已取消這筆變更')
+      onOpenChange(false)
+    } catch (e) {
+      setError(errorText(e, '取消失敗，請稍後再試。'))
+    } finally {
+      setBusy(false)
+      setPassword('')
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => { if (!busy) onOpenChange(o) }}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>取消待生效的變更</DialogTitle>
+          <DialogDescription className="sr-only">在生效前取消這筆變更</DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1 text-[13px] leading-relaxed">
+            <span>{last?.summary}</span>
+            <span className="text-xs text-[color:var(--text-muted)]">原訂 {fmtDateTime(last?.effectiveAt)} 生效・變更編號 <code className="font-mono">{last?.id}</code></span>
+          </div>
+          <p className="text-[13px] leading-relaxed text-[color:var(--text-secondary)]">
+            {last?.kind === 'activation-reissue'
+              ? '取消後這組啟用碼作廢；當初撤銷的 API Key 不會恢復，客戶要用 API 需要再重新產生啟用碼。'
+              : '取消後維持現在的設定，這筆變更不會生效。'}
+          </p>
+          <PasswordField value={password} onChange={setPassword} error={error || undefined} onEnter={() => { if (!busy) void run() }} />
+        </div>
+        <DialogFooter>
+          <Button size="lg" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>返回</Button>
+          <Button size="lg" variant="danger" onClick={run} disabled={busy || !password}>{busy ? '處理中…' : '取消這筆變更'}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 export function ResumeDialog({ open, onOpenChange, session, institution }: Base) {
   const { apiKeys } = useStore()
   const selfFrozen = institution.suspendedBy === 'institution'
@@ -514,7 +570,7 @@ export function ResumeDialog({ open, onOpenChange, session, institution }: Base)
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [result, setResult] = useState<{ code: string; expiresAt: string } | null>(null)
+  const [result, setResult] = useState<{ code: string; expiresAt: string; usableFrom?: string } | null>(null)
   const [acknowledged, setAcknowledged] = useState(false)
   useOnOpen(open, () => { setReissue(selfFrozen); setPassword(''); setError(''); setBusy(false); setResult(null); setAcknowledged(false) })
   const live = apiKeys.filter((k) => k.institutionId === institution.id && k.status !== 'revoked')
@@ -525,7 +581,7 @@ export function ResumeDialog({ open, onOpenChange, session, institution }: Base)
     try {
       const r = await resumeInstitution(session, institution.id, password, reissue)
       if (r) {
-        setResult({ code: r.activationCode, expiresAt: r.expiresAt })
+        setResult({ code: r.activationCode, expiresAt: r.expiresAt, usableFrom: r.usableFrom })
       } else {
         toast.success('已恢復客戶')
         onOpenChange(false)
@@ -548,7 +604,7 @@ export function ResumeDialog({ open, onOpenChange, session, institution }: Base)
         {result ? (
           <div className="flex flex-col gap-3">
             <p className="text-[13px] leading-relaxed text-[color:var(--text-secondary)]">「{institution.name}」已恢復，原有 API Key 已全部撤銷。以下啟用碼交給客戶的技術聯絡人，由客戶以 <code className="font-mono text-[12px]">POST /v1/activate</code> 換取新的 API Key。</p>
-            <DeliveryChecklist expiresAt={result.expiresAt} onAcknowledgedChange={setAcknowledged} />
+            <DeliveryChecklist expiresAt={result.expiresAt} usableFrom={result.usableFrom} onAcknowledgedChange={setAcknowledged} />
             <SecretReveal secret={result.code} warning="啟用碼只會顯示這一次，只能用一次。" />
           </div>
         ) : (
@@ -562,7 +618,7 @@ export function ResumeDialog({ open, onOpenChange, session, institution }: Base)
               <label className="flex cursor-pointer items-start gap-2 text-foreground">
                 <input type="checkbox" className="mt-0.5 size-4 accent-[var(--brand-accent)]" checked={reissue} onChange={(e) => setReissue(e.target.checked)} />
                 <span>
-                  同時撤銷全部 API Key 並重發啟用碼（客戶須以新啟用碼重新啟用）
+                  同時撤銷全部 API Key 並重發啟用碼（客戶須以新啟用碼重新啟用；新啟用碼冷卻期（預設 24 小時）過後才能用，客戶可以提早同意）
                   {selfFrozen && <span className="block text-xs text-[color:var(--text-secondary)]">客戶因懷疑外洩而凍結時，原有 API Key 不應再使用；取消勾選表示你已確認 API Key 未外洩。</span>}
                 </span>
               </label>

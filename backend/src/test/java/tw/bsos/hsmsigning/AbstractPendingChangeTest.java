@@ -1,0 +1,386 @@
+package tw.bsos.hsmsigning;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+
+import jakarta.servlet.http.Cookie;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tw.bsos.hsmsigning.hsm.FakeHsm;
+import tw.bsos.hsmsigning.hsm.TestSigner;
+
+/**
+ * 冷卻期：換憑證、重發啟用碼、關閉簽核鎖、移除簽核鎖位址先通知客戶，冷卻期（測試用預設 24 小時）過了才生效；
+ * 客戶可以用目前的憑證（加上每一個簽核鎖的簽名）提早同意；管理員可以取消。同一組檢查對每個資料庫各跑一遍。
+ */
+abstract class AbstractPendingChangeTest extends AdminTestBase {
+    static final TestSigner A = new TestSigner("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
+    static final TestSigner B = new TestSigner("0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a");
+    static final String CONTACT = "it-ops@cooldown.client.example";
+
+    @Autowired FakeHsm hsm;
+    Cookie in;
+
+    @BeforeEach
+    void loginAdmin() throws Exception {
+        hsm.down = false;
+        hsm.beforeSign = () -> {};
+        seedBound();
+        in = loginFully(PASSWORD);
+    }
+
+    record Customer(String id, String code, String address, Seeded client) {}
+
+    Customer customer() throws Exception {
+        String fp = hex(64).toUpperCase(), taxId = newTaxId();
+        String json = "{\"name\":\"冷卻期測試公司\",\"taxId\":\"" + taxId + "\",\"contactName\":\"林怡安\",\"contactEmail\":\"" + CONTACT + "\","
+            + "\"ipAllowlist\":[],\"clientCert\":{\"fingerprint\":\"" + fp + "\",\"expiresAt\":\"" + clock.instant().plus(Duration.ofDays(365)).toString().substring(0, 10) + "\"}}";
+        MvcResult r = adminPost("/admin/institutions", json);
+        assertThat(status(r)).as(r.getResponse().getContentAsString()).isEqualTo(200);
+        JsonNode out = body(r);
+        String id = out.get("id").asString(), code = out.get("code").asString();
+        return new Customer(id, code, out.get("signingAddress").get("address").asString(), addKey(id, code, fp, taxId, "active"));
+    }
+
+    MvcResult adminPost(String path, String json) throws Exception {
+        return mvc.perform(admin(post(path).contentType(MediaType.APPLICATION_JSON).content(json), in)).andReturn();
+    }
+
+    MvcResult adminPut(String path, String json) throws Exception {
+        return mvc.perform(admin(put(path).contentType(MediaType.APPLICATION_JSON).content(json), in)).andReturn();
+    }
+
+    JsonNode detail(String id) throws Exception {
+        return body(mvc.perform(admin(get("/admin/institutions/" + id), in)).andReturn());
+    }
+
+    JsonNode ok(MvcResult r) throws Exception {
+        assertThat(status(r)).as(r.getResponse().getContentAsString()).isEqualTo(200);
+        return body(r);
+    }
+
+    MvcResult replaceCert(Customer c, String fingerprint) throws Exception {
+        return adminPost("/admin/institutions/" + c.id() + "/client-cert",
+            "{\"password\":\"" + PASSWORD + "\",\"fingerprint\":\"" + fingerprint + "\",\"expiresAt\":\"" + clock.instant().plus(Duration.ofDays(300)).toString().substring(0, 10) + "\"}");
+    }
+
+    void addLock(Customer c, TestSigner lock) throws Exception {
+        String challenge = String.join("\n", "Key Manager sign-lock binding", "Customer: " + c.code(), "Address: " + c.address(), "Lock: " + lock.address(), "Nonce: " + hex(16));
+        ObjectNode n = JSON.createObjectNode().put("password", PASSWORD).put("lockAddress", lock.address()).put("challenge", challenge).put("signature", lock.signText(challenge));
+        ok(adminPost("/admin/institutions/" + c.id() + "/sign-lock/keys", n.toString()));
+    }
+
+    String keyIdOf(Customer c, TestSigner lock) throws Exception {
+        for (JsonNode k : detail(c.id()).get("signLock").get("keys")) if (k.get("lockAddress").asString().equals(lock.address())) return k.get("id").asString();
+        throw new AssertionError("沒有登記 " + lock.address());
+    }
+
+    /** 客戶端憑證（指紋）打 GET /v1/pending-changes，不帶 API Key。 */
+    MvcResult listChanges(String fingerprint) throws Exception {
+        return mvc.perform(viaGateway(get("/v1/pending-changes"), null, fingerprint, CLIENT_IP)).andReturn();
+    }
+
+    MvcResult approveChange(String fingerprint, String changeId, List<String> approvals) throws Exception {
+        ObjectNode n = JSON.createObjectNode();
+        if (approvals != null) {
+            ArrayNode arr = n.putArray("approvals");
+            approvals.forEach(arr::add);
+        }
+        return mvc.perform(viaGateway(post("/v1/pending-changes/" + changeId + "/approve").contentType(MediaType.APPLICATION_JSON).content(n.toString()),
+            null, fingerprint, CLIENT_IP)).andReturn();
+    }
+
+    MockHttpServletRequestBuilder activate(String fingerprint, String code, String taxId) {
+        return viaGateway(post("/v1/activate").contentType(MediaType.APPLICATION_JSON).content("{\"activationCode\":\"" + code + "\",\"taxId\":\"" + taxId + "\"}"),
+            null, fingerprint, CLIENT_IP);
+    }
+
+    String certOf(Customer c) {
+        return app().queryForObject("select cert_fingerprint from custody.institution where id = ?", String.class, c.id());
+    }
+
+    String changeStatus(String changeId) {
+        return app().queryForObject("select status from custody.pending_change where id = ?", String.class, changeId);
+    }
+
+    static String approvalMessage(Customer c, String changeId) {
+        return "Key Manager change approval\nCustomer: " + c.code() + "\nChange: " + changeId;
+    }
+
+    String onlyPending(JsonNode detail, String kind) {
+        JsonNode list = detail.get("pendingChanges");
+        assertThat(list).hasSize(1);
+        assertThat(list.get(0).get("kind").asString()).isEqualTo(kind);
+        return list.get(0).get("id").asString();
+    }
+
+    @Test
+    void aCertificateReplacementWaitsForTheCooldownAndThenTakesEffect() throws Exception {
+        Customer c = customer();
+        String oldFp = c.client().fingerprint(), newFp = hex(64).toUpperCase();
+        JsonNode out = ok(replaceCert(c, newFp));
+        String changeId = onlyPending(out, "cert-replace");
+        JsonNode pending = out.get("pendingChanges").get(0);
+        assertThat(Instant.parse(pending.get("effectiveAt").asString())).isEqualTo(clock.instant().plus(Duration.ofHours(24)));
+        assertThat(pending.get("approvalMessage").asString()).isEqualTo(approvalMessage(c, changeId));
+        assertThat(out.get("clientCert").get("fingerprint").asString()).as("冷卻期內還是舊的").isEqualTo(oldFp);
+        assertThat(certOf(c)).isEqualTo(oldFp);
+
+        List<Map<String, Object>> notice = mails(c.id(), "change-pending");
+        assertThat(notice).hasSize(1);
+        assertThat(mailTo(notice.get(0).get("id"))).containsExactly(CONTACT);
+        assertThat((String) notice.get(0).get("body")).contains(changeId, "POST /v1/pending-changes/" + changeId + "/approve").doesNotContain("{{");
+        assertThat(mails(c.id(), "cert-changed")).isEmpty();
+        assertThat(app().queryForObject("select detail from custody.admin_log where seq > ? and action = 'CLIENT_CERT_REPLACE'", String.class, logBase))
+            .startsWith("待生效（冷卻期 24 小時，").contains(changeId);
+
+        // 冷卻期內：舊憑證照常、新憑證連不上
+        assertThat(status(mvc.perform(ping(c.client())).andReturn())).isEqualTo(200);
+        Seeded withNew = new Seeded(c.id(), c.code(), c.client().keyId(), c.client().secret(), c.client().hint(), newFp, c.client().taxId());
+        assertError(mvc.perform(ping(withNew)).andReturn(), 403, "CLIENT_CERT_MISMATCH");
+        assertError(adminPost("/admin/institutions/" + c.id() + "/client-cert", "{\"password\":\"" + PASSWORD + "\",\"fingerprint\":\"" + hex(64).toUpperCase()
+            + "\",\"expiresAt\":\"2027-12-31\"}"), 409, "CHANGE_PENDING");
+
+        // 還差一秒：排程不套用
+        advance(Duration.ofHours(24).minusSeconds(1));
+        pendingChanges.applyDue();
+        assertThat(changeStatus(changeId)).isEqualTo("pending");
+        assertThat(certOf(c)).isEqualTo(oldFp);
+
+        advance(Duration.ofSeconds(1));
+        pendingChanges.applyDue();
+        assertThat(certOf(c)).isEqualTo(newFp);
+        assertThat(changeStatus(changeId)).isEqualTo("applied");
+        assertThat(app().queryForObject("select closed_by from custody.pending_change where id = ?", String.class, changeId)).isEqualTo("system");
+        assertThat(mails(c.id(), "cert-changed")).hasSize(1);
+        assertThat(app().queryForObject("select count(*) from custody.admin_log where seq > ? and action = 'CLIENT_CERT_REPLACE' and admin = 'system' and result = 'ok'",
+            Integer.class, logBase)).isEqualTo(1);
+        assertError(mvc.perform(ping(c.client())).andReturn(), 403, "CLIENT_CERT_MISMATCH");
+        assertThat(status(mvc.perform(ping(withNew)).andReturn())).isEqualTo(200);
+        pendingChanges.applyDue();
+        assertThat(mails(c.id(), "cert-changed")).as("套用過不再套用").hasSize(1);
+        in = loginFully(PASSWORD);
+        assertThat(detail(c.id()).get("pendingChanges")).isEmpty();
+    }
+
+    @Test
+    void withoutASignLockTheCustomerApprovesEarlyWithTheCurrentCertificate() throws Exception {
+        Customer c = customer(), other = customer();
+        String oldFp = c.client().fingerprint(), newFp = hex(64).toUpperCase();
+        String changeId = onlyPending(ok(replaceCert(c, newFp)), "cert-replace");
+
+        JsonNode listed = ok(listChanges(oldFp));
+        assertThat(listed.get("data")).hasSize(1);
+        JsonNode item = listed.get("data").get(0);
+        assertThat(item.get("id").asString()).isEqualTo(changeId);
+        assertThat(item.get("approval").get("signLockRequired").asBoolean()).isFalse();
+        assertThat(item.get("approval").get("message").asString()).isEqualTo(approvalMessage(c, changeId));
+        assertThat(ok(listChanges(other.client().fingerprint())).get("data")).as("別家看不到").isEmpty();
+
+        assertError(approveChange(newFp, changeId, null), 403, "CLIENT_CERT_MISMATCH");
+        assertError(approveChange(null, changeId, null), 403, "CLIENT_CERT_REQUIRED");
+        assertError(approveChange(other.client().fingerprint(), changeId, null), 404, "CHANGE_NOT_FOUND");
+        assertThat(certOf(c)).isEqualTo(oldFp);
+
+        MvcResult approved = approveChange(oldFp, changeId, null);
+        JsonNode body = ok(approved);
+        assertThat(body.get("status").asString()).isEqualTo("applied");
+        assertThat(certOf(c)).as("同意後立即生效").isEqualTo(newFp);
+        assertThat(app().queryForObject("select closed_by from custody.pending_change where id = ?", String.class, changeId)).isEqualTo("institution");
+        Map<String, Object> log = logOf(approved);
+        assertThat(log.get("endpoint")).isEqualTo("POST /v1/pending-changes/{id}/approve");
+        assertThat(log.get("institution_id")).isEqualTo(c.id());
+        assertThat(log.get("api_key_id")).isNull();
+        assertThat(app().queryForObject("select detail from custody.admin_log where seq > ? and action = 'CLIENT_CERT_REPLACE' and admin = 'system'", String.class, logBase))
+            .contains("客戶提早同意");
+
+        assertError(approveChange(newFp, changeId, null), 409, "CHANGE_NOT_PENDING");
+        advance(Duration.ofHours(25));
+        pendingChanges.applyDue();
+        assertThat(mails(c.id(), "cert-changed")).as("同意時寄過一次，不再套用").hasSize(1);
+    }
+
+    @Test
+    void withASignLockEveryLockMustSignTheChangeIncludingTheOneBeingRemoved() throws Exception {
+        Customer c = customer();
+        addLock(c, A);
+        addLock(c, B);
+        ok(adminPut("/admin/institutions/" + c.id() + "/sign-lock", "{\"password\":\"" + PASSWORD + "\",\"required\":true}"));
+        String fp = c.client().fingerprint();
+
+        // 移除 B 走冷卻期；同意要 A 與 B（要移除的那一個也算）都簽
+        String changeId = onlyPending(ok(adminPost("/admin/institutions/" + c.id() + "/sign-lock/keys/" + keyIdOf(c, B) + "/remove", pw())), "sign-lock-key-remove");
+        JsonNode approval = ok(listChanges(fp)).get("data").get(0).get("approval");
+        assertThat(approval.get("signLockRequired").asBoolean()).isTrue();
+        assertThat(strings(approval.get("lockAddresses"))).containsExactlyInAnyOrder(A.address(), B.address());
+
+        String message = approvalMessage(c, changeId);
+        assertError(approveChange(fp, changeId, null), 403, "LOCK_APPROVAL_INSUFFICIENT");
+        assertError(approveChange(fp, changeId, List.of(A.signText(message))), 403, "LOCK_APPROVAL_INSUFFICIENT");
+        String otherChange = approvalMessage(c, "chg_other");
+        assertError(approveChange(fp, changeId, List.of(A.signText(message), B.signText(otherChange))), 403, "LOCK_APPROVAL_INSUFFICIENT");
+        assertError(approveChange(fp, changeId, List.of("0x" + "00".repeat(65))), 400, "INVALID_LOCK_SIGNATURE");
+        assertThat(changeStatus(changeId)).isEqualTo("pending");
+        assertThat(detail(c.id()).get("signLock").get("keys")).hasSize(2);
+
+        assertThat(ok(approveChange(fp, changeId, List.of(B.signText(message), A.signText(message)))).get("status").asString()).isEqualTo("applied");
+        List<String> left = new ArrayList<>();
+        for (JsonNode k : detail(c.id()).get("signLock").get("keys")) left.add(k.get("lockAddress").asString());
+        assertThat(left).containsExactly(A.address());
+        assertThat(mails(c.id(), "sign-lock-changed").stream().map(m -> (String) m.get("body")).toList()).anyMatch(b -> b.contains("移除簽核鎖位址 " + B.address()));
+
+        // 關閉簽核鎖：同意要留下的 A 簽；簽核鎖私鑰遺失就只能等冷卻期
+        String disable = onlyPending(ok(adminPut("/admin/institutions/" + c.id() + "/sign-lock", "{\"password\":\"" + PASSWORD + "\",\"required\":false}")), "sign-lock-disable");
+        assertError(approveChange(fp, disable, List.of(B.signText(approvalMessage(c, disable)))), 403, "LOCK_APPROVAL_INSUFFICIENT");
+        assertThat(detail(c.id()).get("signLock").get("required").asBoolean()).isTrue();
+        in = afterCooldown();
+        assertThat(detail(c.id()).get("signLock").get("required").asBoolean()).isFalse();
+        assertThat(changeStatus(disable)).isEqualTo("applied");
+    }
+
+    @Test
+    void theAdministratorCancelsAPendingChangeWithThePassword() throws Exception {
+        Customer c = customer();
+        String oldFp = c.client().fingerprint();
+        String changeId = onlyPending(ok(replaceCert(c, hex(64).toUpperCase())), "cert-replace");
+        String path = "/admin/institutions/" + c.id() + "/pending-changes/" + changeId + "/cancel";
+
+        assertThat(status(adminPost(path, "{}"))).as("沒帶密碼").isEqualTo(400);
+        MvcResult wrong = adminPost(path, "{\"password\":\"Wrong-Pass-1234\"}");
+        assertThat(status(wrong)).isEqualTo(401);
+        assertThat(logRows("PENDING_CHANGE_CANCEL", "failed")).isEqualTo(1);
+        assertThat(status(adminPost("/admin/institutions/" + customer().id() + "/pending-changes/" + changeId + "/cancel", pw()))).as("別家的").isEqualTo(404);
+
+        JsonNode out = ok(adminPost(path, pw()));
+        assertThat(out.get("pendingChanges")).isEmpty();
+        assertThat(changeStatus(changeId)).isEqualTo("cancelled");
+        assertThat(logRows("PENDING_CHANGE_CANCEL", "ok")).isEqualTo(1);
+        MvcResult again = adminPost(path, pw());
+        assertThat(status(again)).isEqualTo(409);
+        assertThat(errorCode(again)).isEqualTo("CHANGE_NOT_PENDING");
+
+        assertError(approveChange(oldFp, changeId, null), 409, "CHANGE_NOT_PENDING");
+        advance(Duration.ofHours(25));
+        pendingChanges.applyDue();
+        assertThat(changeStatus(changeId)).isEqualTo("cancelled");
+        assertThat(certOf(c)).as("取消的不會生效").isEqualTo(oldFp);
+        assertThat(mails(c.id(), "cert-changed")).isEmpty();
+    }
+
+    @Test
+    void reissuingRevokesTheOldKeysAtOnceButTheNewCodeWaitsForTheCooldownOrTheCustomer() throws Exception {
+        Customer c = customer();
+        String fp = c.client().fingerprint(), taxId = c.client().taxId();
+        assertThat(status(mvc.perform(ping(c.client())).andReturn())).isEqualTo(200);
+
+        JsonNode out = ok(adminPost("/admin/institutions/" + c.id() + "/activation-code", pw()));
+        String code = out.get("activationCode").asString();
+        Instant usableFrom = Instant.parse(out.get("activationUsableFrom").asString());
+        assertThat(usableFrom).isEqualTo(clock.instant().plus(Duration.ofHours(24)));
+        assertThat(Instant.parse(out.get("activationExpiresAt").asString())).as("效期從能用的時間起算").isEqualTo(usableFrom.plus(Duration.ofHours(72)));
+        String changeId = onlyPending(out, "activation-reissue");
+        assertError(mvc.perform(ping(c.client())).andReturn(), 401, "KEY_REVOKED");   // 撤銷舊 Key 立即生效
+        assertThat(mails(c.id(), "key-revoked")).hasSize(1);
+        assertThat(mails(c.id(), "change-pending")).hasSize(1);
+
+        assertError(mvc.perform(activate(fp, code, taxId)).andReturn(), 409, "ACTIVATION_CODE_NOT_YET_VALID");
+        assertThat(app().queryForObject("select status from custody.activation_code where institution_id = ? and status = 'pending'", String.class, c.id())).isEqualTo("pending");
+
+        // 客戶提早同意（沒有 API Key，只用憑證）：啟用碼從現在起可用
+        advance(Duration.ofHours(1));
+        assertThat(ok(approveChange(fp, changeId, null)).get("status").asString()).isEqualTo("applied");
+        MvcResult activated = mvc.perform(activate(fp, code, taxId)).andReturn();
+        assertThat(status(activated)).as(activated.getResponse().getContentAsString()).isEqualTo(200);
+        in = loginFully(PASSWORD);
+        List<String> statuses = new ArrayList<>();
+        for (JsonNode a : detail(c.id()).get("activationCodes")) statuses.add(a.get("status").asString());
+        assertThat(statuses).as("新增客戶時那組被重發取代，重發的那組已啟用").containsExactlyInAnyOrder("superseded", "activated");
+
+        // 再重發一次、不同意：時間到了自己可以用；重發第二次時前一筆待生效的重發結案
+        JsonNode second = ok(adminPost("/admin/institutions/" + c.id() + "/activation-code", pw()));
+        String secondId = onlyPending(second, "activation-reissue");
+        JsonNode third = ok(adminPost("/admin/institutions/" + c.id() + "/activation-code", pw()));
+        assertThat(onlyPending(third, "activation-reissue")).isNotEqualTo(secondId);
+        assertThat(changeStatus(secondId)).isEqualTo("cancelled");
+        assertError(mvc.perform(activate(fp, second.get("activationCode").asString(), taxId)).andReturn(), 400, "INVALID_ACTIVATION_CODE");
+        advance(Duration.ofHours(24).plusSeconds(1));
+        pendingChanges.applyDue();
+        assertThat(changeStatus(onlyPending(third, "activation-reissue"))).isEqualTo("applied");
+        assertThat(status(mvc.perform(activate(fp, third.get("activationCode").asString(), taxId)).andReturn())).isEqualTo(200);
+    }
+
+    @Test
+    void resumingWithAReissueTakesTheSamePathAndACancelledReissueVoidsTheCode() throws Exception {
+        Customer c = customer();
+        String fp = c.client().fingerprint(), taxId = c.client().taxId();
+        ok(adminPost("/admin/institutions/" + c.id() + "/suspend", pw()));
+        JsonNode resumed = ok(adminPost("/admin/institutions/" + c.id() + "/resume", "{\"password\":\"" + PASSWORD + "\",\"reissue\":true}"));
+        String code = resumed.get("activationCode").asString();
+        String changeId = onlyPending(resumed, "activation-reissue");
+        assertError(mvc.perform(ping(c.client())).andReturn(), 401, "KEY_REVOKED");
+        assertError(mvc.perform(activate(fp, code, taxId)).andReturn(), 409, "ACTIVATION_CODE_NOT_YET_VALID");
+
+        ok(adminPost("/admin/institutions/" + c.id() + "/pending-changes/" + changeId + "/cancel", pw()));
+        assertThat(app().queryForObject("select count(*) from custody.activation_code where institution_id = ? and status = 'pending'", Integer.class, c.id()))
+            .as("取消重發會作廢那組啟用碼").isZero();
+        advance(Duration.ofHours(25));
+        assertError(mvc.perform(activate(fp, code, taxId)).andReturn(), 400, "INVALID_ACTIVATION_CODE");
+        assertError(mvc.perform(ping(c.client())).andReturn(), 401, "KEY_REVOKED");
+    }
+
+    @Test
+    void aSignLockChangeForAnAddressThatWasReplacedFailsInsteadOfApplying() throws Exception {
+        Customer c = customer();
+        addLock(c, A);
+        ok(adminPut("/admin/institutions/" + c.id() + "/sign-lock", "{\"password\":\"" + PASSWORD + "\",\"required\":true}"));
+        String changeId = onlyPending(ok(adminPut("/admin/institutions/" + c.id() + "/sign-lock", "{\"password\":\"" + PASSWORD + "\",\"required\":false}")), "sign-lock-disable");
+        JsonNode moved = ok(adminPost("/admin/institutions/" + c.id() + "/address", "{\"password\":\"" + PASSWORD + "\",\"reason\":\"輪替\",\"assetsMigrated\":true}"));
+        String next = moved.get("addressChange").get("next").get("address").asString();
+
+        in = afterCooldown();
+        assertThat(changeStatus(changeId)).isEqualTo("failed");
+        assertThat(app().queryForObject("select close_note from custody.pending_change where id = ?", String.class, changeId)).isEqualTo("簽名地址已變更");
+        assertThat(app().queryForObject("select required from custody.address_sign_lock where address = ?", Boolean.class, next)).as("新地址照樣要求").isTrue();
+        assertThat(app().queryForObject("select count(*) from custody.admin_log where seq > ? and action = 'SIGN_LOCK_DISABLE' and admin = 'system' and result = 'failed'",
+            Integer.class, logBase)).isEqualTo(1);
+    }
+
+    @Test
+    void theOldContactEmailAlsoGetsThePendingNoticeDuringTheCooldown() throws Exception {
+        // 先改聯絡 Email、再發動變更：舊信箱在冷卻期內照樣收到待生效變更通知，原本的聯絡人來得及發現
+        Customer c = customer();
+        String taxId = c.client().taxId(), fresh = "attacker@elsewhere.example";
+        MvcResult edited = mvc.perform(admin(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch("/admin/institutions/" + c.id())
+            .contentType(MediaType.APPLICATION_JSON).content("{\"password\":\"" + PASSWORD + "\",\"name\":\"冷卻期測試公司\",\"taxId\":\"" + taxId
+                + "\",\"contactName\":\"林怡安\",\"contactEmail\":\"" + fresh + "\"}"), in)).andReturn();
+        ok(edited);
+        ok(replaceCert(c, hex(64).toUpperCase()));
+        assertThat(mailTo(mails(c.id(), "change-pending").get(0).get("id"))).containsExactlyInAnyOrder(CONTACT, fresh);
+    }
+
+    String pw() {
+        return "{\"password\":\"" + PASSWORD + "\"}";
+    }
+
+    List<String> strings(JsonNode array) {
+        List<String> out = new ArrayList<>();
+        array.forEach(n -> out.add(n.asString()));
+        return out;
+    }
+}

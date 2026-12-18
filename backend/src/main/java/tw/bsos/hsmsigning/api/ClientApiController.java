@@ -31,7 +31,8 @@ import tw.bsos.hsmsigning.web.RequestIds;
 /**
  * 客戶 API（/v1）的入口。每次呼叫先認證，不論成敗都留一筆呼叫紀錄並回 X-Request-Id。
  * 路由表放在這裡；先認證再比對路徑，所以沒通過認證的人看不到哪些路徑存在。
- * 啟用（POST /v1/activate）沒有 API Key，改以客戶端憑證識別客戶，認證在 {@link ActivationService}。
+ * 啟用（POST /v1/activate）與提早同意待生效的變更（/v1/pending-changes）沒有 API Key，改以客戶端憑證識別客戶，
+ * 認證在 {@link ActivationService}、{@link ChangeApprovalService}。
  */
 @RestController
 public class ClientApiController {
@@ -42,6 +43,7 @@ public class ClientApiController {
     private static final int LOGGED_TEXT_MAX = 500;
     /** 陣列欄位（簽名的 approvals）寫進呼叫紀錄的上限：前 10 個，每個最多 132 字（65 bytes 簽章的十六進位）。 */
     private static final int LOGGED_LIST_MAX = Approvals.MAX, LOGGED_ITEM_MAX = 132;
+    private static final Pattern APPROVE_CHANGE = Pattern.compile("/v1/pending-changes/([^/]+)/approve");
 
     @FunctionalInterface
     private interface Handler {
@@ -66,6 +68,7 @@ public class ClientApiController {
     private final ClientAuthenticator authenticator;
     private final RateLimiter rateLimiter;
     private final ActivationService activation;
+    private final ChangeApprovalService changeApprovals;
     private final ApiKeyService apiKeys;
     private final SigningService signing;
     private final AccountService accounts;
@@ -77,11 +80,12 @@ public class ClientApiController {
     private final HsmService hsm;
     private final List<Route> routes;
 
-    ClientApiController(ClientAuthenticator authenticator, RateLimiter rateLimiter, ActivationService activation, ApiKeyService apiKeys, SigningService signing, AccountService accounts, GatewayTrust gateway,
+    ClientApiController(ClientAuthenticator authenticator, RateLimiter rateLimiter, ActivationService activation, ChangeApprovalService changeApprovals, ApiKeyService apiKeys, SigningService signing, AccountService accounts, GatewayTrust gateway,
                         ApiStore store, Clock clock, @Value("${custody.version}") String version, ObjectProvider<HsmService> hsm) {
         this.authenticator = authenticator;
         this.rateLimiter = rateLimiter;
         this.activation = activation;
+        this.changeApprovals = changeApprovals;
         this.apiKeys = apiKeys;
         this.signing = signing;
         this.accounts = accounts;
@@ -140,6 +144,25 @@ public class ClientApiController {
                 apiKeyId = r.apiKeyId();
                 body = r.body();
                 loggedBody = r.logged();
+                summary = r.summary();
+            } else if (path.equals("/v1/pending-changes") || APPROVE_CHANGE.matcher(path).matches()) {
+                // 不需要 API Key（重發啟用碼時已經撤銷了）：以客戶端憑證識別客戶，不計速率
+                call.hint = null;
+                Matcher m = APPROVE_CHANGE.matcher(path);
+                ChangeApprovalService.Result r;
+                if (method.equals("GET") && path.equals("/v1/pending-changes")) {
+                    call.endpoint = "GET /v1/pending-changes";
+                    r = changeApprovals.list(trust.cert(), trust.clientIp());
+                } else if (method.equals("POST") && m.matches()) {
+                    call.endpoint = "POST /v1/pending-changes/{id}/approve";
+                    JsonNode request = readBody(req);
+                    call.loggedRequestBody = pickLogged(request, List.of("approvals"));
+                    r = changeApprovals.approve(m.group(1), request, trust.cert(), trust.clientIp(), audit);
+                } else {
+                    throw new ApiException(404, "NOT_FOUND", "找不到 " + method + " " + path);
+                }
+                institutionId = r.institutionId();
+                body = r.body();
                 summary = r.summary();
             } else {
                 Authenticated auth = authenticator.authenticate(apiKeyHeader, trust.cert(), trust.clientIp(), !suspendCall);

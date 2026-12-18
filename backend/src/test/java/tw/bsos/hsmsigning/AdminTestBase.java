@@ -21,6 +21,7 @@ import tools.jackson.databind.json.JsonMapper;
 import tw.bsos.hsmsigning.admin.AdminAuthService.Principal;
 import tw.bsos.hsmsigning.admin.AdminBootstrap;
 import tw.bsos.hsmsigning.admin.AdminGate;
+import tw.bsos.hsmsigning.admin.PendingChangeService;
 import tw.bsos.hsmsigning.admin.Totp;
 import tw.bsos.hsmsigning.admin.TotpCrypto;
 import tw.bsos.hsmsigning.support.TestDb;
@@ -36,6 +37,7 @@ abstract class AdminTestBase extends ClientApiTestBase {
     @Autowired AdminGate gate;
     @Autowired AdminBootstrap bootstrap;
     @Autowired TransactionTemplate tx;
+    @Autowired PendingChangeService pendingChanges;
 
     String secret;   // 已綁定帳號的驗證器密鑰
     long logBase;    // 操作紀錄只增不減，每個測試只看自己開始之後新增的
@@ -70,6 +72,13 @@ abstract class AdminTestBase extends ClientApiTestBase {
 
     void advance(Duration d) {
         clock.set(clock.instant().plus(d));
+    }
+
+    /** 撥過冷卻期（預設 24 小時）再套用到期的變更。閒置 15 分鐘會登出，回傳重新登入的 cookie（要先 seedBound）。 */
+    Cookie afterCooldown() throws Exception {
+        advance(Duration.ofHours(24).plusSeconds(1));
+        pendingChanges.applyDue();
+        return loginFully(PASSWORD);
     }
 
     MockHttpServletRequestBuilder admin(MockHttpServletRequestBuilder b, Cookie cookie) {

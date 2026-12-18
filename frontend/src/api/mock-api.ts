@@ -24,6 +24,7 @@ export const mockApi: AdminApi = {
   regenerateActivationCode: mock.regenerateActivationCode,
   revokeApiKey: mock.revokeApiKey,
   updateIpAllowlist: mock.updateIpAllowlist,
+  cancelPendingChange: mock.cancelPendingChange,
   addSignLockKey: mock.addSignLockKey,
   removeSignLockKey: mock.removeSignLockKey,
   updateSignLock: mock.updateSignLock,
