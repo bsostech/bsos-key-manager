@@ -46,7 +46,7 @@ function resolveBrand(mode: string): string {
 }
 // index.html 的標題與客戶 API 文件的品牌檔（docs/brand.css、docs/brand-logo.svg）依品牌帶入。
 // 客戶 API 文件的名稱（側欄、頁首與分頁標題）用 brand.json 的 apiDocName，沒設就是「簽名服務」：文件放在 public/ 原樣複製，
-// 開發時由這裡改寫後送出，建置完再改寫產物裡那一份。
+// 開發時由這裡改寫後送出，建置完再改寫產物裡那一份；產物裡還留有 %BRAND_…% 佔位字就讓建置失敗。
 const API_DOC = 'docs/institution-api.html'
 function brandAssets(dir: string): Plugin {
   const { consoleTitle, apiDocName = '簽名服務' } = JSON.parse(readFileSync(path.join(dir, 'brand.json'), 'utf8')) as { consoleTitle: string; apiDocName?: string }
@@ -79,8 +79,13 @@ function brandAssets(dir: string): Plugin {
     generateBundle() {
       for (const [fileName, file] of Object.entries(files)) this.emitFile({ type: 'asset', fileName, source: readFileSync(path.join(dir, file.src)) })
     },
-    closeBundle() {
-      if (builtApiDoc && existsSync(builtApiDoc)) writeFileSync(builtApiDoc, fillApiDoc(readFileSync(builtApiDoc, 'utf8')))
+    writeBundle() {
+      if (!builtApiDoc) return
+      if (!existsSync(builtApiDoc)) throw new Error(`產物缺少客戶 API 文件 ${API_DOC}，無法帶入品牌名稱`)
+      const html = fillApiDoc(readFileSync(builtApiDoc, 'utf8'))
+      const left = html.match(/%BRAND_[A-Z_]+%/g)
+      if (left) throw new Error(`客戶 API 文件還有沒換掉的佔位字：${[...new Set(left)].join('、')}`)
+      writeFileSync(builtApiDoc, html)
     },
   }
 }
