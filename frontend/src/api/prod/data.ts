@@ -34,6 +34,7 @@ function institution(list: Json, detail: Json): Institution {
     ipAllowlistUpdatedAt: opt(detail.ipAllowlistUpdatedAt),
     clientCert: cert ? { fingerprint: str(cert.fingerprint), subject: opt(cert.subject), expiresAt: taipeiDay(str(cert.expiresAt)), registeredAt: str(cert.registeredAt) } : undefined,
     previousContactEmails: ((detail.previousContactEmails as Json[] | undefined) ?? []).map((c) => ({ email: str(c.email), changedAt: str(c.changedAt), notifyUntil: str(c.notifyUntil) })),
+    changeCooldownHours: typeof detail.changeCooldownHours === 'number' ? detail.changeCooldownHours : undefined,
     recentCalls: recentCalls(detail),
   }
 }

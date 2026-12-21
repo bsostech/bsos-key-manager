@@ -34,6 +34,8 @@ export interface Institution {
   clientCert?: ClientCert
   /** 聯絡 Email 改掉後，在冷卻期內仍會收到安全通知的舊信箱（過期的不列）。 */
   previousContactEmails?: PreviousContactEmail[]
+  /** 部署設定的冷卻期（整數小時）：prod 由後端的客戶詳情回傳；mock 沒有這個欄位（用 CHANGE_COOLDOWN_HOURS），不存進 localStorage */
+  changeCooldownHours?: number
   /** 近 7 天呼叫（含今天，台北日界；prod 由後端的客戶詳情算好；mock 沒有這個欄位，畫面由 store 的呼叫紀錄現算） */
   recentCalls?: RecentCalls
 }

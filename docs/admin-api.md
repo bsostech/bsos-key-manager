@@ -72,7 +72,7 @@
 | 端點 | 要密碼 | 說明 |
 |---|---|---|
 | `GET /admin/institutions` | | 客戶列表：`displayStatus` 是 `pending`（待啟用）、`active`（啟用中）、`self-suspended`（客戶凍結）、`suspended`（已停用）；附目前的 `activeAddress`。帶 `X-Custody-Background: 1` 時不算一次活動（見「共通約定」） |
-| `GET /admin/institutions/{id}` | | 客戶詳情：資料、`clientCert`、`ipAllowlist`、`addresses`（含歷史）、`apiKeys`（只有提示碼與狀態）、`activationCodes`（只有提示碼與狀態，沒有明文）、`recentCalls`（近 7 天的呼叫統計，欄位見表格下方） |
+| `GET /admin/institutions/{id}` | | 客戶詳情：資料、`clientCert`、`ipAllowlist`、`addresses`（含歷史）、`apiKeys`（只有提示碼與狀態）、`activationCodes`（只有提示碼與狀態，沒有明文）、`recentCalls`（近 7 天的呼叫統計，欄位見表格下方）、`changeCooldownHours`（部署設定的冷卻期，整數小時，後台的說明文字照它顯示） |
 | `GET /admin/institutions/details?ids=<id>,<id>,…` | | 一次取多家客戶的詳情：`ids` 以逗號分隔，最多 100 家，沒帶或超過回 `400 INVALID_REQUEST`。回 `{ "data": [ … ] }`，每一項與 `GET /admin/institutions/{id}` 相同；順序照 `ids`，重複的只回一次，不存在的略過（不回 404）。只讀，不寫操作紀錄。後台載入客戶列表時用它：列表一次、批次詳情每 100 家一次（100 家以內就是兩次）。帶 `X-Custody-Background: 1` 時不算一次活動（見「共通約定」） |
 | `POST /admin/institutions` | | 新增客戶：`name`、`taxId`、`contactName`、`contactEmail`、`contactPhone`、`note`、`ipAllowlist`、`clientCert`（`fingerprint`、`expiresAt`、`subject`）。向 HSM 產生簽名私鑰、登記憑證與白名單、產生一次性啟用碼。回應是新客戶的完整詳情（與 `GET /admin/institutions/{id}` 相同），另附 `signingAddress`、`activationCode`（明文只有這一次）與 `activationExpiresAt` |
 | `PATCH /admin/institutions/{id}` | 改聯絡 Email 時 | 編輯客戶資料（不含憑證與地址）：本文要帶完整的 `name`、`taxId`、`contactName`、`contactEmail`、`contactPhone`、`note`，整筆覆蓋；沒帶的選填欄位（`contactPhone`、`note`）會被清空。`contactEmail` 跟現在的不同（大小寫不同也算）時要帶 `password`；改了之後新舊信箱都收到「聯絡 Email 變更」，舊信箱在冷卻期內繼續收安全相關的通知信，詳情的 `previousContactEmails` 列出還在續收的舊信箱（`email`、`changedAt`、`notifyUntil`）。操作紀錄 `CUSTOMER_UPDATE` 的說明會寫續收到什麼時候 |

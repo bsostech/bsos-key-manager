@@ -634,6 +634,8 @@ public class InstitutionAdminService {
             e.put("notifyUntil", c.notifyUntil().toString());
             return e;
         }).toList());
+        // 部署設定的冷卻期（整數小時，跟信裡的寫法同樣捨去不足 1 小時的部分）：後台的說明文字照實際設定顯示
+        m.put("changeCooldownHours", cooldown.duration().toHours());
         m.put("ipAllowlist", store.allowlist(r.id()));
         m.put("ipAllowlistUpdatedAt", r.ipAllowlistUpdatedAt() == null ? null : r.ipAllowlistUpdatedAt().toString());
         List<AddressRow> addresses = store.addresses(r.id());

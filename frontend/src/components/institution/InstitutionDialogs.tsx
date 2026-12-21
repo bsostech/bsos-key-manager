@@ -15,7 +15,7 @@ import { ipListProblem, parseIpList } from '@/lib/ip-list'
 import { useOnOpen } from '@/lib/use-on-open'
 import { focusFirstInvalid, useReveal } from '@/lib/use-reveal'
 import {
-  ACTIVATION_HOURS, changeAddress, formatFingerprint, PasswordError, regenerateActivationCode,
+  ACTIVATION_HOURS, changeAddress, changeCooldownLabel, formatFingerprint, PasswordError, regenerateActivationCode,
   replaceClientCert, resumeInstitution, revokeApiKey, suspendInstitution, updateInstitution, updateIpAllowlist,
 } from '@/api'
 import { useStore } from '@/api'
@@ -330,7 +330,7 @@ export function EditInstitutionDialog({ open, onOpenChange, session, institution
           {emailChanged && (
             <div className="col-span-2 flex flex-col gap-4">
               <p className="rounded-md bg-[var(--surface-muted)] px-3.5 py-2.5 text-[13px] leading-relaxed text-[color:var(--text-secondary)]">
-                改聯絡 Email 會寄通知到新、舊兩個信箱；舊信箱在冷卻期（預設 24 小時）內仍會收到簽名地址、憑證、API Key、簽核鎖等安全通知。
+                改聯絡 Email 會寄通知到新、舊兩個信箱；舊信箱在冷卻期（{changeCooldownLabel(institution)}）內仍會收到簽名地址、憑證、API Key、簽核鎖等安全通知。
               </p>
               <PasswordField value={password} onChange={setPassword} error={passwordError || undefined} onEnter={() => { if (!busy) void save() }} />
             </div>

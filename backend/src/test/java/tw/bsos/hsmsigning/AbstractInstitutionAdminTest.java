@@ -258,6 +258,7 @@ abstract class AbstractInstitutionAdminTest extends AdminTestBase {
         MvcResult ok = send(body(patch("/admin/institutions/" + id), profileWithEmail(fresh, PASSWORD)));
         assertThat(status(ok)).as(ok.getResponse().getContentAsString()).isEqualTo(200);
         Instant until = clock.instant().plus(Duration.ofHours(24));
+        assertThat(body(ok).get("changeCooldownHours").asLong()).as("詳情附上部署設定的冷卻期").isEqualTo(24);
         JsonNode previous = body(ok).get("previousContactEmails");
         assertThat(previous).hasSize(1);
         assertThat(previous.get(0).get("email").asString()).isEqualTo(old);
