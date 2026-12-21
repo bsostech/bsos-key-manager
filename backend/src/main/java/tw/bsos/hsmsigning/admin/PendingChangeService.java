@@ -34,6 +34,7 @@ import tw.bsos.hsmsigning.signlock.SignLockStore.Lock;
  * 管理員在後台取消（{@link #cancel}）。客戶不能用 API 拒絕。
  * <p>
  * 套用時重新檢查一次條件（簽名地址還是同一個、新憑證沒被別家登記、移除後還留得下簽核鎖位址），不成立就結案為 failed、寫操作紀錄，不硬套。
+ * 取消（含被新的同類變更取代）與結案為 failed 時寄「變更未生效通知」，收件人跟「待生效變更通知」相同（都是安全通知）。
  * 套用、取消都在交易內先鎖客戶列，跟其他客戶操作排成一個一個做；結案的 UPDATE 只從 pending 轉出，多個實例同時跑也只套用一次。
  */
 @Service
@@ -74,13 +75,16 @@ public class PendingChangeService {
 
     /**
      * 登記一筆待生效的變更並寄通知：要在交易內、客戶列已鎖定時呼叫（跟觸發它的後台操作同一個交易，操作回滾就不會留下）。
+     * approvalDetails 是提早同意時簽核鎖要簽的文字裡、描述變更內容的那幾行（見 {@link #approvalMessage}），跟變更一起存下、之後不改。
      * 回傳登記的變更，呼叫端用它的編號與生效時間寫操作紀錄。
      */
-    Change schedule(Principal p, InstitutionRow inst, String kind, String summary, String address, String targetId, NewCert cert, Instant now) {
+    Change schedule(Principal p, InstitutionRow inst, String kind, String summary, List<String> approvalDetails, String address, String targetId, NewCert cert,
+                    Instant now) {
         Instant effective = now.plus(cooldown.duration());
-        Change c = new Change(Ids.newId("chg"), inst.id(), kind, "pending", summary, address, targetId,
+        String id = Ids.newId("chg");
+        Change c = new Change(id, inst.id(), kind, "pending", summary, address, targetId,
             cert == null ? null : cert.fingerprint(), cert == null ? null : cert.subject(), cert == null ? null : cert.expiresAt(),
-            p.username(), now, effective, null, null, null);
+            p.username(), now, effective, null, null, null, approvalMessage(inst.code(), id, approvalDetails));
         changes.insert(c);
         mail.generate(MailType.CHANGE_PENDING, inst.id(), Map.of("變更內容", summary, "變更編號", c.id(),
             "時間", MailService.taipeiTime(now), "生效時間", MailService.taipeiTime(effective)));
@@ -156,6 +160,7 @@ public class PendingChangeService {
         if (!changes.close(c.id(), status, now, by, failure == null ? why : failure)) throw new IllegalStateException("待生效的變更已結案：" + c.id());
         if (failure != null) {
             systemLog(actionOf(c), inst, "待生效的變更沒有生效（變更編號 " + c.id() + "，" + why + "）：" + c.summary() + "；原因：" + failure, "failed");
+            notApplied(c, "結案", "生效時條件已不成立（" + failure + "）", now);
         }
         return status;
     }
@@ -218,6 +223,7 @@ public class PendingChangeService {
                 if (!c.pending()) throw new AdminException(409, "CHANGE_NOT_PENDING", "這筆變更已經" + closedLabel(c) + "，不能取消。");
                 if (c.kind().equals(PendingChangeStore.ACTIVATION_REISSUE)) store.supersedeActivation(c.targetId());
                 changes.close(c.id(), "cancelled", now, p.username(), "管理員取消");
+                notApplied(c, "取消", "服務窗口取消了這筆變更" + (c.kind().equals(PendingChangeStore.ACTIVATION_REISSUE) ? "，這組啟用碼已作廢" : ""), now);
                 adminStore.insertAdminLog(p.username(), p.displayName(), AdminAction.PENDING_CHANGE_CANCEL, cur.id(), cur.name(),
                     c.summary() + "（變更編號 " + c.id() + "）" + (c.kind().equals(PendingChangeStore.ACTIVATION_REISSUE) ? "；啟用碼作廢，已撤銷的 API Key 不會恢復" : ""),
                     p.ip(), "ok");
@@ -227,13 +233,24 @@ public class PendingChangeService {
         }
     }
 
-    /** 被同種的新變更取代（例如再重發一次啟用碼）：結案為 cancelled。要在交易內、客戶列已鎖定時呼叫。 */
-    void supersede(Change c, Instant now, String by, String note) {
-        changes.close(c.id(), "cancelled", now, by, note);
+    /**
+     * 被同種的新變更取代（例如再重發一次啟用碼）：結案為 cancelled、寫一筆取消的操作紀錄、寄「變更未生效通知」。
+     * 要在交易內、客戶列已鎖定時呼叫。
+     */
+    void supersede(Principal p, InstitutionRow inst, Change c, Instant now, String note) {
+        changes.close(c.id(), "cancelled", now, p.username(), note);
+        adminStore.insertAdminLog(p.username(), p.displayName(), AdminAction.PENDING_CHANGE_CANCEL, inst.id(), inst.name(),
+            c.summary() + "（變更編號 " + c.id() + "）；" + note + "，自動取消", p.ip(), "ok");
+        notApplied(c, "取消", "服務窗口重新辦理了同一種變更，這筆" + note + "（新的一筆另有通知）", now);
+    }
+
+    private void notApplied(Change c, String result, String reason, Instant now) {
+        mail.generate(MailType.CHANGE_NOT_APPLIED, c.institutionId(), Map.of("變更內容", c.summary(), "變更編號", c.id(), "結果", result, "原因", reason,
+            "時間", MailService.taipeiTime(now)));
     }
 
     /** 客戶詳情裡的 pendingChanges：還在等生效的變更。 */
-    static List<Map<String, Object>> views(List<Change> pending, String customerCode) {
+    static List<Map<String, Object>> views(List<Change> pending) {
         return pending.stream().map(c -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", c.id());
@@ -242,17 +259,40 @@ public class PendingChangeService {
             m.put("requestedBy", c.requestedBy());
             m.put("requestedAt", c.requestedAt().toString());
             m.put("effectiveAt", c.effectiveAt().toString());
-            m.put("approvalMessage", approvalMessage(customerCode, c.id()));
+            m.put("approvalMessage", c.approvalMessage());
             return m;
         }).toList();
     }
 
     /**
-     * 客戶提早同意時，簽核鎖要簽的文字（EIP-191 personal_sign，UTF-8）：三行以 \n 分隔、沒有結尾換行。
-     * 綁了客戶編號與變更編號；變更編號不會重複，簽過的文字拿去同意別筆不會過。
+     * 客戶提早同意時，簽核鎖要簽的文字（EIP-191 personal_sign，UTF-8）：以 \n 分隔、沒有結尾換行。前三行是標頭、客戶編號與變更編號，
+     * 之後是變更內容（Action 加上新憑證指紋、簽名地址、要移除的簽核鎖位址等），讓簽的人看得出自己同意的是什麼。
+     * 登記變更時算好存進 pending_change.approval_message，驗簽就比對那一份；變更編號不會重複，簽過的文字拿去同意別筆不會過。
      */
-    public static String approvalMessage(String customerCode, String changeId) {
-        return APPROVAL_HEADER + "\nCustomer: " + customerCode + "\nChange: " + changeId;
+    static String approvalMessage(String customerCode, String changeId, List<String> details) {
+        StringBuilder m = new StringBuilder(APPROVAL_HEADER).append("\nCustomer: ").append(customerCode).append("\nChange: ").append(changeId);
+        for (String line : details) m.append('\n').append(line);
+        return m.toString();
+    }
+
+    /** 換客戶端憑證：新憑證的 SHA-256 指紋（大寫十六進位、不含冒號）。 */
+    static List<String> certDetails(String fingerprint) {
+        return List.of("Action: replace client certificate", "New certificate SHA-256: " + fingerprint);
+    }
+
+    /** 重發啟用碼：新啟用碼的末 4 碼（跟後台與信裡的提示碼一樣）。 */
+    static List<String> activationDetails(String codeLast4) {
+        return List.of("Action: reissue activation code", "New activation code ends with: " + codeLast4);
+    }
+
+    /** 關閉簽核鎖：哪一個簽名地址。 */
+    static List<String> lockDisableDetails(String address) {
+        return List.of("Action: turn off sign lock", "Signing address: " + address);
+    }
+
+    /** 移除簽核鎖位址：哪一個簽名地址、移除哪一把。 */
+    static List<String> keyRemoveDetails(String address, String lockAddress) {
+        return List.of("Action: remove sign lock address", "Signing address: " + address, "Sign lock address: " + lockAddress);
     }
 
     private void lockMail(InstitutionRow inst, String address, String changes, Instant now) {

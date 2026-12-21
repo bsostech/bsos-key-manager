@@ -523,7 +523,7 @@ export async function replaceClientCert(session: AdminSession, institutionId: st
   if (t.clientCert?.fingerprint === fingerprint) throw new PasswordError('這張憑證就是目前登記的憑證。')
   if (pendingOf(institutionId).some((c) => c.kind === 'cert-replace')) throw new PasswordError('已經有一筆待生效的憑證更換；要改內容請先取消那一筆。')
   const c = scheduleChange(session, t, 'cert-replace', `更換客戶端憑證：新憑證指紋 ${fingerprint.slice(0, 16)}…，到期 ${cert.expiresAt}`,
-    { cert: { fingerprint, expiresAt: cert.expiresAt, subject: cert.subject?.trim() || undefined } })
+    APPROVAL_DETAILS.cert(fingerprint), { cert: { fingerprint, expiresAt: cert.expiresAt, subject: cert.subject?.trim() || undefined } })
   log(session, '更換客戶端憑證', `待生效（${scheduledNote(c)}）：${t.clientCert ? formatFingerprint(t.clientCert.fingerprint).slice(0, 23) : '—'}… → ${formatFingerprint(fingerprint).slice(0, 23)}…，到期 ${cert.expiresAt}`, target)
 }
 
@@ -550,6 +550,8 @@ async function reissueActivation(session: AdminSession, institutionId: string, t
   const issued = await issueActivation(institutionId, session)
   const record: ActivationCode = { ...issued.record, usableFrom, expiresAt: new Date(Date.parse(usableFrom) + ACTIVATION_HOURS * 3_600_000).toISOString() }
   const revoked: string[] = []
+  // 還在等的上一次重發被這次取代：與後端相同，自動取消並記一筆「取消待生效的變更」
+  const superseded = pendingOf(institutionId).filter((c) => c.kind === 'activation-reissue')
   setState((s) => ({
     ...s,
     apiKeys: s.apiKeys.map((k) => {
@@ -561,8 +563,9 @@ async function reissueActivation(session: AdminSession, institutionId: string, t
     activationCodes: [record, ...s.activationCodes.map((c) => (c.institutionId === institutionId && c.status === 'pending' ? { ...c, status: 'superseded' as const } : c))],
     pendingChanges: s.pendingChanges.filter((c) => !(c.institutionId === institutionId && c.kind === 'activation-reissue')),
   }))
+  for (const old of superseded) log(session, '取消待生效的變更', `${old.summary}（變更編號 ${old.id}）；被新的啟用碼取代，自動取消`, target)
   const t = getState().institutions.find((x) => x.id === institutionId)!
-  const c = scheduleChange(session, t, 'activation-reissue', `重新產生啟用碼：新啟用碼 ${record.hint} 開始可以使用`, { targetId: record.id })
+  const c = scheduleChange(session, t, 'activation-reissue', `重新產生啟用碼：新啟用碼 ${record.hint} 開始可以使用`, APPROVAL_DETAILS.activation(issued.code.slice(-4)), { targetId: record.id })
   log(session, '產生啟用碼', `${record.hint}，${fmtDateTime(usableFrom)} 起 ${ACTIVATION_HOURS} 小時內有效（${scheduledNote(c)}）${revoked.length ? `；撤銷 ${revoked.join('、')}` : ''}`, target)
   return { activationCode: issued.code, expiresAt: record.expiresAt, usableFrom }
 }
@@ -640,7 +643,7 @@ export async function removeSignLockKey(session: AdminSession, institutionId: st
   if (removing.some((c) => c.targetId === keyId)) throw new PasswordError('這個簽核鎖位址已經在等移除。')
   if (lock.required && lock.keys.length - removing.length <= 1) throw new PasswordError('這個簽名地址要求簽核鎖，至少要留一個簽核鎖位址；要全部移除請先關閉簽核鎖。')
   const what = `${key.lockAddress}${key.note ? `（${key.note}）` : ''}`
-  const c = scheduleChange(session, t, 'sign-lock-key-remove', `移除簽核鎖位址 ${what}`, { address: addr.address, targetId: keyId })
+  const c = scheduleChange(session, t, 'sign-lock-key-remove', `移除簽核鎖位址 ${what}`, APPROVAL_DETAILS.keyRemove(addr.address, key.lockAddress), { address: addr.address, targetId: keyId })
   log(session, '移除簽核鎖位址', `待生效（${scheduledNote(c)}）：${what}，簽名地址 ${shortAddress(addr.address)}`, target)
 }
 
@@ -656,7 +659,7 @@ export async function updateSignLock(session: AdminSession, institutionId: strin
   const where = `簽名地址 ${shortAddress(addr.address)}`
   if (!input.required) {
     if (pendingOf(institutionId).some((c) => c.kind === 'sign-lock-disable')) throw new PasswordError('已經有一筆待生效的關閉簽核鎖。')
-    const c = scheduleChange(session, t, 'sign-lock-disable', `關閉簽核鎖（${where}）`, { address: addr.address })
+    const c = scheduleChange(session, t, 'sign-lock-disable', `關閉簽核鎖（${where}）`, APPROVAL_DETAILS.lockDisable(addr.address), { address: addr.address })
     log(session, '關閉簽核鎖', `待生效（${scheduledNote(c)}）：關閉，${where}`, target)
     return
   }
@@ -669,17 +672,28 @@ function pendingOf(institutionId: string): PendingChange[] {
   return getState().pendingChanges.filter((c) => c.institutionId === institutionId)
 }
 
-/** 客戶提早同意時，簽核鎖要簽的文字（與後端 PendingChangeService.approvalMessage 相同）。 */
-export function approvalMessage(customerCode: string, changeId: string): string {
-  return `Key Manager change approval\nCustomer: ${customerCode}\nChange: ${changeId}`
+/**
+ * 客戶提早同意時，簽核鎖要簽的文字（與後端 PendingChangeService.approvalMessage 相同）：標頭、客戶編號、變更編號，
+ * 接著是變更內容（details，各種變更的寫法見 APPROVAL_DETAILS）。登記時算好存在變更裡，驗簽比對那一份。
+ */
+export function approvalMessage(customerCode: string, changeId: string, details: string[]): string {
+  return [`Key Manager change approval`, `Customer: ${customerCode}`, `Change: ${changeId}`, ...details].join('\n')
 }
 
-function scheduleChange(session: AdminSession, t: Institution, kind: PendingChangeKind, summary: string, extra: Pick<PendingChange, 'address' | 'targetId' | 'cert'>): PendingChange {
+/** 同意文字裡描述變更內容的幾行，與後端相同。 */
+const APPROVAL_DETAILS = {
+  cert: (fingerprint: string) => ['Action: replace client certificate', `New certificate SHA-256: ${fingerprint}`],
+  activation: (codeLast4: string) => ['Action: reissue activation code', `New activation code ends with: ${codeLast4}`],
+  lockDisable: (address: string) => ['Action: turn off sign lock', `Signing address: ${address}`],
+  keyRemove: (address: string, lockAddress: string) => ['Action: remove sign lock address', `Signing address: ${address}`, `Sign lock address: ${lockAddress}`],
+}
+
+function scheduleChange(session: AdminSession, t: Institution, kind: PendingChangeKind, summary: string, details: string[], extra: Pick<PendingChange, 'address' | 'targetId' | 'cert'>): PendingChange {
   const ts = now()
   const id = newId('chg')
   const c: PendingChange = {
     id, institutionId: t.id, kind, summary, requestedBy: session.username, requestedAt: ts,
-    effectiveAt: new Date(Date.parse(ts) + CHANGE_COOLDOWN_HOURS * 3_600_000).toISOString(), approvalMessage: approvalMessage(t.code, id), ...extra,
+    effectiveAt: new Date(Date.parse(ts) + CHANGE_COOLDOWN_HOURS * 3_600_000).toISOString(), approvalMessage: approvalMessage(t.code, id, details), ...extra,
   }
   setState((s) => ({ ...s, pendingChanges: [...s.pendingChanges, c] }))
   return c

@@ -127,6 +127,22 @@ export function defaultMailNotifications(): MailNotification[] {
       enabled: true, security: true, toInstitutionContact: true, recipients: [],
     },
     {
+      id: 'change-not-applied', name: '變更未生效通知', trigger: '待生效的變更被取消（服務窗口取消、被新的同類變更取代），或生效時條件已不成立而沒有生效時',
+      description: '寄給收到「待生效變更通知」的同一批收件人：說明那筆變更不會生效與原因，客戶不用再等或提早同意；不是客戶預期的結果時可及早發現。',
+      placeholders: ['客戶名稱', '客戶編號', '變更內容', '變更編號', '結果', '原因', '時間'],
+      subject: '【簽名服務】變更未生效：{{變更內容}}（{{客戶名稱}}）',
+      body: `貴公司（{{客戶名稱}}，客戶編號 {{客戶編號}}）先前通知的待生效變更已於 {{時間}} {{結果}}，不會生效：
+
+{{變更內容}}
+變更編號：{{變更編號}}
+原因：{{原因}}
+
+這筆變更不需要再同意。仍有需要時，請與服務窗口聯繫重新辦理；若對這個結果有疑問，請立即與服務窗口聯繫。
+
+服務窗口`,
+      enabled: true, security: true, toInstitutionContact: true, recipients: [],
+    },
+    {
       id: 'cert-expiring', name: '客戶端憑證即將到期', trigger: `到期前 ${CERT_WARN_DAYS} 天、7 天與到期當日各提醒一次，直到更換憑證`,
       description: '提醒客戶技術聯絡人與服務窗口及早換發憑證；新憑證要等冷卻期才生效，憑證過期後該客戶所有 API 呼叫都會被拒絕。',
       placeholders: ['客戶名稱', '到期日', '剩餘天數', '憑證指紋', '冷卻期'],

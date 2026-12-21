@@ -160,7 +160,7 @@ export function ReplaceCertDialog({ open, onOpenChange, session, institution }: 
           <DialogDescription className="sr-only">登記新的 mTLS 客戶端憑證</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-4">
-          <p className="text-[13px] leading-relaxed text-[color:var(--text-secondary)]">登記後先通知客戶，冷卻期（預設 24 小時）過後才生效，客戶可以用目前的憑證提早同意；生效後 API 連線只接受新憑證，舊憑證不再被接受。請先確認客戶已拿到新憑證。目前：<code className="font-mono text-[12px]">{institution.clientCert ? `${formatFingerprint(institution.clientCert.fingerprint).slice(0, 23)}…` : '—'}</code></p>
+          <p className="text-[13px] leading-relaxed text-[color:var(--text-secondary)]">登記後先通知客戶，冷卻期（{changeCooldownLabel(institution)}）過後才生效，客戶可以用目前的憑證提早同意；生效後 API 連線只接受新憑證，舊憑證不再被接受。請先確認客戶已拿到新憑證。目前：<code className="font-mono text-[12px]">{institution.clientCert ? `${formatFingerprint(institution.clientCert.fingerprint).slice(0, 23)}…` : '—'}</code></p>
           <ClientCertFields label="新憑證" draft={cert} onChange={setCert} reveal={reveal} />
           <PasswordField value={password} onChange={setPassword} error={error || undefined} onEnter={() => { if (!busy) void run() }} />
         </div>
@@ -212,7 +212,7 @@ export function RegenerateCodeDialog({ open, onOpenChange, session, institution 
         ) : (
           <div className="flex flex-col gap-4">
             <div className="flex flex-col gap-3 text-[13px] leading-relaxed text-[color:var(--text-secondary)]">
-              <p>客戶遺失 API Key、啟用碼過期或懷疑外洩時使用。產生後，「{institution.name}」目前所有 API Key 會<span className="font-medium text-[color:var(--danger-text)]">立即失效</span>，客戶須以新啟用碼換取 API Key 才能繼續呼叫。新啟用碼先通知客戶，冷卻期（預設 24 小時）過後才能用，客戶可以用目前的憑證提早同意。</p>
+              <p>客戶遺失 API Key、啟用碼過期或懷疑外洩時使用。產生後，「{institution.name}」目前所有 API Key 會<span className="font-medium text-[color:var(--danger-text)]">立即失效</span>，客戶須以新啟用碼換取 API Key 才能繼續呼叫。新啟用碼先通知客戶，冷卻期（{changeCooldownLabel(institution)}）過後才能用，客戶可以用目前的憑證提早同意。</p>
               {live.length > 0 && (
                 <ul className="rounded-lg border px-4 py-2.5">
                   {live.map((k) => (
@@ -618,7 +618,7 @@ export function ResumeDialog({ open, onOpenChange, session, institution }: Base)
               <label className="flex cursor-pointer items-start gap-2 text-foreground">
                 <input type="checkbox" className="mt-0.5 size-4 accent-[var(--brand-accent)]" checked={reissue} onChange={(e) => setReissue(e.target.checked)} />
                 <span>
-                  同時撤銷全部 API Key 並重發啟用碼（客戶須以新啟用碼重新啟用；新啟用碼冷卻期（預設 24 小時）過後才能用，客戶可以提早同意）
+                  同時撤銷全部 API Key 並重發啟用碼（客戶須以新啟用碼重新啟用；新啟用碼冷卻期（{changeCooldownLabel(institution)}）過後才能用，客戶可以提早同意）
                   {selfFrozen && <span className="block text-xs text-[color:var(--text-secondary)]">客戶因懷疑外洩而凍結時，原有 API Key 不應再使用；取消勾選表示你已確認 API Key 未外洩。</span>}
                 </span>
               </label>

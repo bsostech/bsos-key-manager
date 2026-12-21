@@ -26,6 +26,8 @@ create table pending_change (
   closed_at        timestamptz,
   closed_by        varchar(64),
   close_note       varchar(300),
+  -- 客戶提早同意時簽核鎖要簽的文字（含變更內容），登記時算好、之後不改
+  approval_message varchar(1000)  not null,
   constraint ck_pending_change_kind check (kind in ('cert-replace', 'activation-reissue', 'sign-lock-disable', 'sign-lock-key-remove')),
   constraint ck_pending_change_status check (status in ('pending', 'applied', 'cancelled', 'failed')),
   constraint ck_pending_change_closed check (

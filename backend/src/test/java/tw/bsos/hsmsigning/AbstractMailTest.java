@@ -522,7 +522,7 @@ abstract class AbstractMailTest extends AdminTestBase {
     void theAdminApiListsEveryTypeAndRefusesBadEdits() throws Exception {
         Cookie in = signIn();
         JsonNode list = body(mvc.perform(admin(get("/admin/mail-notifications"), in)).andReturn()).get("data");
-        assertThat(list).hasSize(MailType.values().length).hasSize(13);
+        assertThat(list).hasSize(MailType.values().length).hasSize(14);
         JsonNode first = list.get(0);
         assertThat(first.get("id").asString()).isEqualTo("institution-created");
         assertThat(first.get("placeholders")).isNotEmpty();
@@ -599,7 +599,7 @@ abstract class AbstractMailTest extends AdminTestBase {
             assertThat(t.get("security").asBoolean()).as(type.id()).isEqualTo(type.security());
         }
         assertThat(MailType.values()).filteredOn(MailType::security).extracting(MailType::id).containsExactlyInAnyOrder(
-            "activation-done", "address-changed", "cert-changed", "sign-lock-changed", "key-revoked", "institution-status", "contact-email-changed", "change-pending");
+            "activation-done", "address-changed", "cert-changed", "sign-lock-changed", "key-revoked", "institution-status", "contact-email-changed", "change-pending", "change-not-applied");
 
         for (String edit : List.of("{\"enabled\":false}", "{\"toInstitutionContact\":false}", "{\"enabled\":false,\"subject\":\"x {{客戶名稱}}\"}")) {
             MvcResult r = patchTemplate(in, "cert-changed", edit);

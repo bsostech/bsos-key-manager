@@ -19,7 +19,7 @@ import { useStore } from '@/api'
 import type { AdminSession, MailNotification } from '@/mock/types'
 
 /** 會牽涉到某家客戶的信件才提供「寄給客戶技術聯絡人」選項；HSM 異常是內部事務。 */
-const INSTITUTION_RELATED = new Set(['institution-created', 'activation-done', 'address-changed', 'cert-changed', 'sign-lock-changed', 'cert-expiring', 'key-revoked', 'institution-status', 'contact-email-changed', 'change-pending', 'call-anomaly'])
+const INSTITUTION_RELATED = new Set(['institution-created', 'activation-done', 'address-changed', 'cert-changed', 'sign-lock-changed', 'cert-expiring', 'key-revoked', 'institution-status', 'contact-email-changed', 'change-pending', 'change-not-applied', 'call-anomaly'])
 
 /** 與後端相同：安全相關的信不能停用，也不能拿掉客戶技術聯絡人。 */
 const SECURITY_NOTE = '安全相關的通知信，不能停用，也一定寄給客戶技術聯絡人。'

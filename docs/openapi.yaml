@@ -380,7 +380,9 @@ paths:
       summary: 提早同意一筆待生效的變更，同意後立即生效（不需 X-API-Key；以目前登記的客戶端憑證識別）
       description: |
         簽名地址開啟簽核鎖時，`approvals` 要有登記的每一個簽核鎖（要移除的那一個也算）對 `approval.message` 的 EIP-191（personal_sign）簽名，缺任一個回 403 `LOCK_APPROVAL_INSUFFICIENT`；沒開啟時不用附。
-        `approval.message` 是三行文字（以 `\n` 分隔、沒有結尾換行）：`Key Manager change approval`、`Customer: <customerCode>`、`Change: <變更編號>`。
+        `approval.message` 是多行文字（以 `\n` 分隔、沒有結尾換行）：前三行是 `Key Manager change approval`、`Customer: <customerCode>`、`Change: <變更編號>`，之後是變更內容：
+        `Action: <變更種類>`，再依種類加上 `New certificate SHA-256: <新憑證指紋，64 碼大寫十六進位>`（更換客戶端憑證）、`New activation code ends with: <新啟用碼末 4 碼>`（重新產生啟用碼）、
+        `Signing address: <簽名地址>`（關閉簽核鎖、移除簽核鎖位址）、`Sign lock address: <要移除的簽核鎖位址>`（移除簽核鎖位址）。請先核對這些內容再簽；文字以 `GET /v1/pending-changes` 回的為準，原樣簽署。
         生效時條件已不成立（例如簽名地址已變更、簽核鎖位址已移除）時回 200，`status` 是 `failed`，變更沒有生效。
       security: []
       parameters:
@@ -454,7 +456,10 @@ components:
         approval:
           type: object
           properties:
-            message: { type: string, description: 提早同意時簽核鎖要簽的文字 }
+            message:
+              type: string
+              description: 提早同意時簽核鎖要簽的文字，含客戶編號、變更編號與變更內容（格式見提早同意的端點）
+              example: "Key Manager change approval\nCustomer: IN-0001\nChange: chg_7k3m9x2p4q8w\nAction: remove sign lock address\nSigning address: 0x347b08e8b2a1c5d9e7f6a3b2c1d0e9f8a7b6c5d4\nSign lock address: 0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc"
             signLockRequired: { type: boolean, description: 目前的簽名地址是否開啟簽核鎖（開啟時同意要附簽核鎖簽名） }
             lockAddresses: { type: array, items: { type: string }, description: 要簽的簽核鎖位址（每一個都要）；沒開啟時是空陣列 }
     Error:

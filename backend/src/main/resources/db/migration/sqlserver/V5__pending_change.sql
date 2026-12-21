@@ -17,6 +17,7 @@ CREATE TABLE custody.pending_change (
   closed_at        datetimeoffset(6) NULL,
   closed_by        varchar(64)       NULL,
   close_note       varchar(900)      NULL,
+  approval_message varchar(1000)     NOT NULL,
   CONSTRAINT ck_pending_change_kind CHECK (kind IN ('cert-replace', 'activation-reissue', 'sign-lock-disable', 'sign-lock-key-remove')),
   CONSTRAINT ck_pending_change_status CHECK (status IN ('pending', 'applied', 'cancelled', 'failed')),
   CONSTRAINT ck_pending_change_closed CHECK (

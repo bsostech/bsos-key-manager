@@ -24,7 +24,7 @@ public class PendingChangeStore {
 
     public record Change(String id, String institutionId, String kind, String status, String summary, String address, String targetId,
                          String certFingerprint, String certSubject, Instant certExpiresAt, String requestedBy, Instant requestedAt, Instant effectiveAt,
-                         Instant closedAt, String closedBy, String closeNote) {
+                         Instant closedAt, String closedBy, String closeNote, String approvalMessage) {
         public boolean pending() {
             return status.equals("pending");
         }
@@ -32,7 +32,7 @@ public class PendingChangeStore {
 
     private static final String COLUMNS = """
         select id, institution_id, kind, status, summary, address, target_id, cert_fingerprint, cert_subject, cert_expires_at,
-               requested_by, requested_at, effective_at, closed_at, closed_by, close_note from custody.pending_change""";
+               requested_by, requested_at, effective_at, closed_at, closed_by, close_note, approval_message from custody.pending_change""";
     private static final RowMapper<Change> ROW = PendingChangeStore::change;
 
     private final JdbcClient jdbc;
@@ -44,12 +44,12 @@ public class PendingChangeStore {
     public void insert(Change c) {
         jdbc.sql("""
             insert into custody.pending_change (id, institution_id, kind, status, summary, address, target_id, cert_fingerprint, cert_subject,
-              cert_expires_at, requested_by, requested_at, effective_at)
-            values (:id, :inst, :kind, 'pending', :summary, :address, :target, :fp, :subject, :expires, :by, :at, :effective)""")
+              cert_expires_at, requested_by, requested_at, effective_at, approval_message)
+            values (:id, :inst, :kind, 'pending', :summary, :address, :target, :fp, :subject, :expires, :by, :at, :effective, :message)""")
             .param("id", c.id()).param("inst", c.institutionId()).param("kind", c.kind()).param("summary", c.summary())
             .param("address", c.address()).param("target", c.targetId()).param("fp", c.certFingerprint()).param("subject", c.certSubject())
             .param("expires", utc(c.certExpiresAt())).param("by", c.requestedBy()).param("at", utc(c.requestedAt())).param("effective", utc(c.effectiveAt()))
-            .update();
+            .param("message", c.approvalMessage()).update();
     }
 
     public Change find(String id) {
@@ -85,7 +85,7 @@ public class PendingChangeStore {
         return new Change(rs.getString("id"), rs.getString("institution_id"), rs.getString("kind"), rs.getString("status"), rs.getString("summary"),
             rs.getString("address"), rs.getString("target_id"), rs.getString("cert_fingerprint"), rs.getString("cert_subject"), instant(rs, "cert_expires_at"),
             rs.getString("requested_by"), instant(rs, "requested_at"), instant(rs, "effective_at"), instant(rs, "closed_at"), rs.getString("closed_by"),
-            rs.getString("close_note"));
+            rs.getString("close_note"), rs.getString("approval_message"));
     }
 
     private static Instant instant(ResultSet rs, String column) throws SQLException {

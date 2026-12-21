@@ -26,7 +26,7 @@ import tw.bsos.hsmsigning.signlock.SignLockStore.Lock;
  * 重發啟用碼時 API Key 已經撤銷，客戶手上沒有。要拿出的是平常簽名時要拿的東西：
  * <ul>
  *   <li>目前登記的客戶端憑證（跟啟用一樣以憑證找出客戶，客戶狀態、憑證效期、來源 IP 一樣要過，見 {@link ClientAuthenticator#identifyByCertificate}）；</li>
- *   <li>目前的簽名地址要求簽核鎖時，登記的每一個簽核鎖對這筆變更的簽名（EIP-191，簽 {@link PendingChangeService#approvalMessage} 的文字）。</li>
+ *   <li>目前的簽名地址要求簽核鎖時，登記的每一個簽核鎖對這筆變更的簽名（EIP-191，簽登記變更時存下的文字，見 PendingChangeService.approvalMessage）。</li>
  * </ul>
  * 拿不出來（舊憑證過期、簽核鎖私鑰遺失）就只能等冷卻期結束。沒有拒絕的端點：不是客戶提出的變更，由服務窗口在後台取消。
  */
@@ -58,7 +58,7 @@ public class ChangeApprovalService {
         Identified caller = authenticator.identifyByCertificate(cert, clientIp);
         String address = changes.activeAddress(caller.institutionId());
         Lock signLock = address == null ? null : signLocks.lock(address);
-        List<Map<String, Object>> data = changes.pending(caller.institutionId()).stream().map(c -> view(c, caller, signLock)).toList();
+        List<Map<String, Object>> data = changes.pending(caller.institutionId()).stream().map(c -> view(c, signLock)).toList();
         return new Result(Map.of("data", data), "查詢待生效的變更（" + data.size() + " 筆）", caller.institutionId());
     }
 
@@ -75,7 +75,7 @@ public class ChangeApprovalService {
                 String address = changes.activeAddress(caller.institutionId());
                 Lock signLock = address == null ? null : signLocks.lock(address);
                 if (signLock != null && signLock.policy().required()) {
-                    byte[] message = PendingChangeService.approvalMessage(caller.institutionCode(), c.id()).getBytes(StandardCharsets.UTF_8);
+                    byte[] message = c.approvalMessage().getBytes(StandardCharsets.UTF_8);
                     Set<String> signers = new HashSet<>(Approvals.recoverPersonal(approvals, message));
                     List<String> missing = signLock.lockAddresses().stream().filter(a -> !signers.contains(a)).toList();
                     if (!missing.isEmpty() || signLock.keys().isEmpty()) {
@@ -101,7 +101,7 @@ public class ChangeApprovalService {
         }
     }
 
-    private static Map<String, Object> view(Change c, Identified caller, Lock signLock) {
+    private static Map<String, Object> view(Change c, Lock signLock) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", c.id());
         m.put("kind", c.kind());
@@ -110,7 +110,7 @@ public class ChangeApprovalService {
         m.put("effectiveAt", c.effectiveAt().toString());
         boolean required = signLock != null && signLock.policy().required();
         Map<String, Object> approval = new LinkedHashMap<>();
-        approval.put("message", PendingChangeService.approvalMessage(caller.institutionCode(), c.id()));
+        approval.put("message", c.approvalMessage());
         approval.put("signLockRequired", required);
         approval.put("lockAddresses", required ? signLock.lockAddresses() : List.of());
         m.put("approval", approval);

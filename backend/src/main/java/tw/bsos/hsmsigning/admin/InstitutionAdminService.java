@@ -265,7 +265,7 @@ public class InstitutionAdminService {
             if (cur.certFingerprint().equals(cert.fingerprint())) throw new AdminException(409, "INVALID_STATE", "這張憑證就是目前登記的憑證。");
             if (pendingChanges.hasPending(id, PendingChangeStore.CERT_REPLACE, null)) throw changePending("憑證更換");
             String summary = "更換客戶端憑證：新憑證指紋 " + shortFingerprint(cert.fingerprint()) + "…，到期 " + cert.expiresAt();
-            Change c = pendingChanges.schedule(p, cur, PendingChangeStore.CERT_REPLACE, summary, null, null,
+            Change c = pendingChanges.schedule(p, cur, PendingChangeStore.CERT_REPLACE, summary, PendingChangeService.certDetails(cert.fingerprint()), null, null,
                 new PendingChangeService.NewCert(cert.fingerprint(), blank(cert.subject()), expiresAt(cert.expiresAt())), now);
             log(p, AdminAction.CLIENT_CERT_REPLACE, "待生效（" + pendingChanges.scheduledNote(c) + "）：" + shortFingerprint(cur.certFingerprint()) + "… → "
                 + shortFingerprint(cert.fingerprint()) + "…，到期 " + cert.expiresAt(), cur);
@@ -456,12 +456,13 @@ public class InstitutionAdminService {
         List<String> revoked = store.revokeAllKeys(inst.id(), now);
         store.supersedePendingActivations(inst.id());
         for (Change old : pendingChanges.pending(inst.id())) {
-            if (old.kind().equals(PendingChangeStore.ACTIVATION_REISSUE)) pendingChanges.supersede(old, now, p.username(), "被新的啟用碼取代");
+            if (old.kind().equals(PendingChangeStore.ACTIVATION_REISSUE)) pendingChanges.supersede(p, inst, old, now, "被新的啟用碼取代");
         }
         String actId = Ids.newId("act");
         Instant usableFrom = now.plus(cooldown.duration());
         store.insertActivation(actId, inst.id(), hash, ActivationCodes.hint(code), p.username(), now, usableFrom);
-        Change c = pendingChanges.schedule(p, inst, PendingChangeStore.ACTIVATION_REISSUE, why + "：新啟用碼 " + ActivationCodes.hint(code) + " 開始可以使用", null, actId, null, now);
+        Change c = pendingChanges.schedule(p, inst, PendingChangeStore.ACTIVATION_REISSUE, why + "：新啟用碼 " + ActivationCodes.hint(code) + " 開始可以使用",
+            PendingChangeService.activationDetails(code.substring(code.length() - 4)), null, actId, null, now);
         log(p, AdminAction.ACTIVATION_CODE_ISSUE, ActivationCodes.hint(code) + "，" + MailService.taipeiTime(usableFrom) + " 起 " + ActivationCodes.TTL.toHours() + " 小時內有效（"
             + pendingChanges.scheduledNote(c) + "）" + (revoked.isEmpty() ? "" : "；撤銷 " + String.join("、", revoked)), inst);
         mail.generate(MailType.KEY_REVOKED, inst.id(), Map.of("操作", "重新產生啟用碼", "API Key", revoked.isEmpty() ? "（無）" : String.join("、", revoked), "時間", MailService.taipeiTime(now)));
@@ -680,7 +681,7 @@ public class InstitutionAdminService {
         m.put("signLock", signLockBody(active == null ? new SignLockStore.Lock(SignLockStore.Policy.NONE, List.of()) : signLocks.lock(active.address())));
         m.put("apiKeys", store.keys(r.id()).stream().map(k -> keyBody(k, now)).toList());
         m.put("activationCodes", store.activationCodes(r.id()).stream().map(a -> activationBody(a, now)).toList());
-        m.put("pendingChanges", PendingChangeService.views(pendingChanges.pending(r.id()), r.code()));
+        m.put("pendingChanges", PendingChangeService.views(pendingChanges.pending(r.id())));
         // 近 7 天含今天（台北日界）：6 天前的 00:00 到今天結束，與呼叫紀錄用 from／to 日期篩選的區間完全相同。
         // 起訖日一併回傳，後台顯示與「查看 API 呼叫紀錄」的預帶篩選都用這兩個值、不自己算。
         // 上界不能省：呼叫紀錄的時間由資料庫填，資料庫的時鐘比這裡快幾秒時，剛過午夜的那筆屬於明天、不在篩選裡。

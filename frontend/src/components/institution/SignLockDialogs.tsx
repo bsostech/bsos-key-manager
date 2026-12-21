@@ -9,7 +9,7 @@ import { CopyButton, Mono } from '@/components/shared/CopyButton'
 import { PasswordField } from '@/components/shared/PasswordField'
 import { fmtDateTime } from '@/lib/format'
 import { bindingChallenge, bindingNonce, LOCK_ADDRESS_RE, LOCK_NOTE_MAX, LOCK_SIGNATURE_RE, MAX_LOCK_KEYS, NO_SIGN_LOCK, shortAddress } from '@/lib/sign-lock'
-import { addSignLockKey, PasswordError, removeSignLockKey, updateSignLock, useStore } from '@/api'
+import { addSignLockKey, changeCooldownLabel, PasswordError, removeSignLockKey, updateSignLock, useStore } from '@/api'
 import type { AdminSession, Institution, SignLockKey } from '@/mock/types'
 
 const SignLockDemo = import.meta.env.MODE === 'prod' ? null : lazy(() => import('@/components/demo/SignLockDemo'))
@@ -79,7 +79,7 @@ export function SignLockSettingsDialog({ open, onOpenChange, session, institutio
                 {required
                   ? <>每筆簽名須有下列 <span className="font-semibold tabular-nums">{count}</span> 個簽核鎖的簽名，缺任一個即拒簽。</>
                   : lock.required
-                    ? `關閉先通知客戶，冷卻期（預設 24 小時）過後才生效，客戶可以用目前的憑證加上每一個簽核鎖的簽名提早同意。生效後簽名請求不再檢查簽核鎖簽名；下列 ${count} 個簽核鎖位址予以保留，重新開啟即恢復檢查。`
+                    ? `關閉先通知客戶，冷卻期（${changeCooldownLabel(institution)}）過後才生效，客戶可以用目前的憑證加上每一個簽核鎖的簽名提早同意。生效後簽名請求不再檢查簽核鎖簽名；下列 ${count} 個簽核鎖位址予以保留，重新開啟即恢復檢查。`
                     : `已登記下列 ${count} 個簽核鎖位址；開啟後，每筆簽名須有每一個簽核鎖的簽名。`}
               </p>
               <ul className="divide-y rounded-md border">
@@ -240,7 +240,7 @@ export function RemoveSignLockKeyDialog({ open, onOpenChange, session, instituti
             {blocked ? (
               <p className="text-[13px] leading-relaxed text-[color:var(--danger-text)]">此簽名地址要求簽核鎖，須至少保留一個簽核鎖位址；如需全部移除，請先關閉簽核鎖。</p>
             ) : (
-              <p className="text-[13px] leading-relaxed text-[color:var(--text-secondary)]">移除先通知客戶，冷卻期（預設 24 小時）過後才生效，客戶可以提早同意。{lock.required ? '生效後，簽名請求不再需要此簽核鎖的簽名；已完成的簽名紀錄不受影響。' : '生效後，此簽核鎖位址不再登記於這個簽名地址；已完成的簽名紀錄不受影響。'}</p>
+              <p className="text-[13px] leading-relaxed text-[color:var(--text-secondary)]">移除先通知客戶，冷卻期（{changeCooldownLabel(institution)}）過後才生效，客戶可以提早同意。{lock.required ? '生效後，簽名請求不再需要此簽核鎖的簽名；已完成的簽名紀錄不受影響。' : '生效後，此簽核鎖位址不再登記於這個簽名地址；已完成的簽名紀錄不受影響。'}</p>
             )}
             {!blocked && <PasswordField value={password} onChange={setPassword} error={error || undefined} onEnter={() => { if (!busy) void run() }} />}
           </div>

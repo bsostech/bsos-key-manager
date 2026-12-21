@@ -553,6 +553,7 @@ X-Request-Id: req_a5d0d78beqysj0
         <p>服務窗口替貴公司更換客戶端憑證、重新產生啟用碼、關閉簽核鎖或移除簽核鎖位址時，變更不會立即生效：本服務先寄「待生效變更通知」給貴公司的技術聯絡人，信裡寫明變更內容、變更編號與生效時間，冷卻期（通常 24 小時）過後才生效。重新產生啟用碼時，原有的金鑰當下就撤銷，冷卻期只管新啟用碼什麼時候能用。</p>
         <p>貴公司提出的變更，可以等到生效時間，或用下面的端點提早同意，同意後立即生效。這兩個端點不需 X-API-Key（重新產生啟用碼時金鑰已撤銷），以目前登記的客戶端憑證識別貴公司，來源 IP 一樣要在白名單內，也不計入速率限制。簽名地址開啟簽核鎖時，同意要另附每一個簽核鎖的簽名，跟平常簽名要拿出的東西相同。拿不出來（例如舊憑證已過期、簽核鎖私鑰遺失）時，請等到生效時間。</p>
         <div class="callout">不是貴公司提出的變更，請立即聯繫服務窗口，在生效前取消。這裡沒有拒絕變更的端點。</div>
+        <p>變更被服務窗口取消、被之後重新產生的啟用碼取代，或生效時條件已不成立（例如簽名地址已變更）而沒有生效時，本服務寄「變更未生效通知」給收到「待生效變更通知」的同一批信箱，寫明變更編號與原因。</p>
         <div class="endpoint">
           <header><span class="method get">GET</span><h3>/v1/pending-changes</h3><span class="desc">列出還沒生效的變更，依生效時間排序；沒有時 data 是空陣列。</span></header>
           <div class="body">
@@ -564,7 +565,7 @@ X-Request-Id: req_a5d0d78beqysj0
     "requestedAt": "2026-10-24T08:10:00.000Z",
     "effectiveAt": "2026-10-25T08:10:00.000Z",
     "approval": {
-      "message": "Key Manager change approval\nCustomer: IN-0001\nChange: chg_7k3m9x2p4q8w",
+      "message": "Key Manager change approval\nCustomer: IN-0001\nChange: chg_7k3m9x2p4q8w\nAction: remove sign lock address\nSigning address: 0x347b08e8b2a1c5d9e7f6a3b2c1d0e9f8a7b6c5d4\nSign lock address: 0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc",
       "signLockRequired": true,
       "lockAddresses": ["0x7099…79c8", "0x3c44…93bc"]
     }
@@ -589,7 +590,8 @@ X-Request-Id: req_a5d0d78beqysj0
 { "id": "chg_7k3m9x2p4q8w", "kind": "sign-lock-key-remove", "summary": "移除簽核鎖位址 0x3c44…93bc（覆核）",
   "status": "applied", "closedAt": "2026-10-24T09:00:00.000Z" }</code></pre>
             <ul>
-              <li>簽核鎖簽的是 <code>approval.message</code> 這段文字（三行，以 <code>\n</code> 分隔、沒有結尾換行），以文字簽署即可，例如 viem 的 <code>signMessage({ message })</code>。文字綁定貴公司的客戶編號與這筆變更編號，無法挪用於其他變更。</li>
+              <li>簽核鎖簽的是 <code>approval.message</code> 這段文字（以 <code>\n</code> 分隔、沒有結尾換行），原樣以文字簽署即可，例如 viem 的 <code>signMessage({ message })</code>。文字綁定貴公司的客戶編號與這筆變更編號，無法挪用於其他變更。</li>
+              <li>文字的第四行起是變更內容，簽署前請核對：<code>Action</code> 是變更種類；更換客戶端憑證附 <code>New certificate SHA-256</code>（新憑證指紋，64 碼大寫十六進位），重新產生啟用碼附 <code>New activation code ends with</code>（新啟用碼末 4 碼），關閉簽核鎖附 <code>Signing address</code>（簽名地址），移除簽核鎖位址附 <code>Signing address</code> 與 <code>Sign lock address</code>（要移除的簽核鎖位址）。內容與貴公司提出的不符時，請不要簽署，並聯繫服務窗口。</li>
               <li>缺任一個簽核鎖的簽名回 <code>403 LOCK_APPROVAL_INSUFFICIENT</code>；簽名格式不對回 <code>400 INVALID_LOCK_SIGNATURE</code>。</li>
               <li>已生效或已由服務窗口取消的變更回 <code>409 CHANGE_NOT_PENDING</code>；不是貴公司的變更編號回 <code>404 CHANGE_NOT_FOUND</code>。</li>
               <li>生效時條件已不成立（例如簽名地址已變更、該簽核鎖位址已移除）時，回應的 <code>status</code> 是 <code>failed</code>，變更沒有生效，請洽服務窗口。</li>
@@ -716,7 +718,7 @@ Content-Type: application/json
           <li><b>異常通報</b>：啟用時收到 <code>ACTIVATION_CODE_USED</code>、或懷疑金鑰、憑證外洩時，先 <code>POST /v1/suspend</code> 凍結整戶（或至少 <code>rotate</code>，graceHours 0），再通知服務窗口核身恢復；恢復時預設撤銷原有金鑰，以新啟用碼重新啟用。</li>
           <li><b>簽核鎖</b>：簽名地址可要求簽核鎖，由簽核人員以自行保管的私鑰批准每一筆摘要；交易系統或 API Key 遭他人取得時，仍無法取得簽章。需要時請洽服務窗口設定。</li>
           <li><b>憑證保管</b>：客戶端憑證私鑰與 API Key 分開保管、分別輪替；兩者同時外洩才會失守。客戶端憑證也是提早同意待生效變更的憑據，沒開啟簽核鎖時是唯一的憑據，請比照 API Key 保管。</li>
-          <li><b>待生效變更通知</b>：收到不是貴公司提出的變更，請立即聯繫服務窗口在生效前取消。技術聯絡人的信箱變更時，舊信箱在冷卻期內也會收到這類通知。</li>
+          <li><b>待生效變更通知</b>：收到不是貴公司提出的變更，請立即聯繫服務窗口在生效前取消。技術聯絡人的信箱變更時，舊信箱在冷卻期內也會收到這類通知與「變更未生效通知」。</li>
         </ul>
       </section>
 

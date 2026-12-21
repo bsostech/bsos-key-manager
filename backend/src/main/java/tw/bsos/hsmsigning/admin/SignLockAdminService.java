@@ -129,7 +129,8 @@ public class SignLockAdminService {
                 throw keyCountInvalid("這個簽名地址要求簽核鎖，至少要留一個簽核鎖位址；要全部移除請先關閉簽核鎖。");
             }
             String what = key.lockAddress() + (key.note() == null ? "" : "（" + key.note() + "）");
-            Change c = pendingChanges.schedule(p, cur, PendingChangeStore.SIGN_LOCK_KEY_REMOVE, "移除簽核鎖位址 " + what, address, keyId, null, now);
+            Change c = pendingChanges.schedule(p, cur, PendingChangeStore.SIGN_LOCK_KEY_REMOVE, "移除簽核鎖位址 " + what,
+                PendingChangeService.keyRemoveDetails(address, key.lockAddress()), address, keyId, null, now);
             log(p, AdminAction.SIGN_LOCK_KEY_REMOVE, "待生效（" + pendingChanges.scheduledNote(c) + "）：" + what + "，簽名地址 " + shortAddress(address), cur);
         }));
         return institutions.detail(id);
@@ -157,7 +158,8 @@ public class SignLockAdminService {
             if (!required) {
                 // 關閉會放寬簽名的把關：走冷卻期，過了才關
                 if (pendingChanges.hasPending(id, PendingChangeStore.SIGN_LOCK_DISABLE, null)) throw new AdminException(409, "CHANGE_PENDING", "已經有一筆待生效的關閉簽核鎖。");
-                Change c = pendingChanges.schedule(p, cur, PendingChangeStore.SIGN_LOCK_DISABLE, "關閉簽核鎖（簽名地址 " + shortAddress(address) + "）", address, null, null, now);
+                Change c = pendingChanges.schedule(p, cur, PendingChangeStore.SIGN_LOCK_DISABLE, "關閉簽核鎖（簽名地址 " + shortAddress(address) + "）",
+                    PendingChangeService.lockDisableDetails(address), address, null, null, now);
                 log(p, action, "待生效（" + pendingChanges.scheduledNote(c) + "）：關閉，簽名地址 " + shortAddress(address), cur);
                 return;
             }

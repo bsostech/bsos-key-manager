@@ -119,8 +119,13 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         return app().queryForObject("select status from custody.pending_change where id = ?", String.class, changeId);
     }
 
-    static String approvalMessage(Customer c, String changeId) {
-        return "Key Manager change approval\nCustomer: " + c.code() + "\nChange: " + changeId;
+    /** 提早同意要簽的文字：標頭、客戶編號、變更編號，接著是變更內容（details）。 */
+    static String approvalMessage(Customer c, String changeId, String... details) {
+        return "Key Manager change approval\nCustomer: " + c.code() + "\nChange: " + changeId + (details.length == 0 ? "" : "\n" + String.join("\n", details));
+    }
+
+    static String[] certDetails(String fingerprint) {
+        return new String[] {"Action: replace client certificate", "New certificate SHA-256: " + fingerprint};
     }
 
     String onlyPending(JsonNode detail, String kind) {
@@ -138,7 +143,7 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         String changeId = onlyPending(out, "cert-replace");
         JsonNode pending = out.get("pendingChanges").get(0);
         assertThat(Instant.parse(pending.get("effectiveAt").asString())).isEqualTo(clock.instant().plus(Duration.ofHours(24)));
-        assertThat(pending.get("approvalMessage").asString()).isEqualTo(approvalMessage(c, changeId));
+        assertThat(pending.get("approvalMessage").asString()).as("同意文字帶新憑證的完整指紋").isEqualTo(approvalMessage(c, changeId, certDetails(newFp)));
         assertThat(out.get("clientCert").get("fingerprint").asString()).as("冷卻期內還是舊的").isEqualTo(oldFp);
         assertThat(certOf(c)).isEqualTo(oldFp);
 
@@ -190,7 +195,7 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         JsonNode item = listed.get("data").get(0);
         assertThat(item.get("id").asString()).isEqualTo(changeId);
         assertThat(item.get("approval").get("signLockRequired").asBoolean()).isFalse();
-        assertThat(item.get("approval").get("message").asString()).isEqualTo(approvalMessage(c, changeId));
+        assertThat(item.get("approval").get("message").asString()).isEqualTo(approvalMessage(c, changeId, certDetails(newFp)));
         assertThat(ok(listChanges(other.client().fingerprint())).get("data")).as("別家看不到").isEmpty();
 
         assertError(approveChange(newFp, changeId, null), 403, "CLIENT_CERT_MISMATCH");
@@ -230,8 +235,12 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         assertThat(approval.get("signLockRequired").asBoolean()).isTrue();
         assertThat(strings(approval.get("lockAddresses"))).containsExactlyInAnyOrder(A.address(), B.address());
 
-        String message = approvalMessage(c, changeId);
+        String message = approvalMessage(c, changeId, "Action: remove sign lock address", "Signing address: " + c.address(), "Sign lock address: " + B.address());
+        assertThat(ok(listChanges(fp)).get("data").get(0).get("approval").get("message").asString()).as("同意文字寫明要移除哪一把").isEqualTo(message);
         assertError(approveChange(fp, changeId, null), 403, "LOCK_APPROVAL_INSUFFICIENT");
+        // 只簽客戶編號與變更編號、沒有變更內容的文字不算
+        String withoutContent = approvalMessage(c, changeId);
+        assertError(approveChange(fp, changeId, List.of(A.signText(withoutContent), B.signText(withoutContent))), 403, "LOCK_APPROVAL_INSUFFICIENT");
         assertError(approveChange(fp, changeId, List.of(A.signText(message))), 403, "LOCK_APPROVAL_INSUFFICIENT");
         String otherChange = approvalMessage(c, "chg_other");
         assertError(approveChange(fp, changeId, List.of(A.signText(message), B.signText(otherChange))), 403, "LOCK_APPROVAL_INSUFFICIENT");
@@ -247,7 +256,9 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
 
         // 關閉簽核鎖：同意要留下的 A 簽；簽核鎖私鑰遺失就只能等冷卻期
         String disable = onlyPending(ok(adminPut("/admin/institutions/" + c.id() + "/sign-lock", "{\"password\":\"" + PASSWORD + "\",\"required\":false}")), "sign-lock-disable");
-        assertError(approveChange(fp, disable, List.of(B.signText(approvalMessage(c, disable)))), 403, "LOCK_APPROVAL_INSUFFICIENT");
+        String disableMessage = approvalMessage(c, disable, "Action: turn off sign lock", "Signing address: " + c.address());
+        assertThat(ok(listChanges(fp)).get("data").get(0).get("approval").get("message").asString()).isEqualTo(disableMessage);
+        assertError(approveChange(fp, disable, List.of(B.signText(disableMessage))), 403, "LOCK_APPROVAL_INSUFFICIENT");
         assertThat(detail(c.id()).get("signLock").get("required").asBoolean()).isTrue();
         in = afterCooldown();
         assertThat(detail(c.id()).get("signLock").get("required").asBoolean()).isFalse();
@@ -271,6 +282,10 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         assertThat(out.get("pendingChanges")).isEmpty();
         assertThat(changeStatus(changeId)).isEqualTo("cancelled");
         assertThat(logRows("PENDING_CHANGE_CANCEL", "ok")).isEqualTo(1);
+        List<Map<String, Object>> notApplied = mails(c.id(), "change-not-applied");
+        assertThat(notApplied).as("取消要通知客戶").hasSize(1);
+        assertThat(mailTo(notApplied.get(0).get("id"))).containsExactly(CONTACT);
+        assertThat((String) notApplied.get(0).get("body")).contains(changeId, "取消", "服務窗口取消了這筆變更").doesNotContain("{{");
         MvcResult again = adminPost(path, pw());
         assertThat(status(again)).isEqualTo(409);
         assertThat(errorCode(again)).isEqualTo("CHANGE_NOT_PENDING");
@@ -281,6 +296,7 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         assertThat(changeStatus(changeId)).isEqualTo("cancelled");
         assertThat(certOf(c)).as("取消的不會生效").isEqualTo(oldFp);
         assertThat(mails(c.id(), "cert-changed")).isEmpty();
+        assertThat(mails(c.id(), "change-not-applied")).hasSize(1);
     }
 
     @Test
@@ -295,6 +311,8 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         assertThat(usableFrom).isEqualTo(clock.instant().plus(Duration.ofHours(24)));
         assertThat(Instant.parse(out.get("activationExpiresAt").asString())).as("效期從能用的時間起算").isEqualTo(usableFrom.plus(Duration.ofHours(72)));
         String changeId = onlyPending(out, "activation-reissue");
+        assertThat(out.get("pendingChanges").get(0).get("approvalMessage").asString())
+            .isEqualTo(approvalMessage(c, changeId, "Action: reissue activation code", "New activation code ends with: " + code.substring(code.length() - 4)));
         assertError(mvc.perform(ping(c.client())).andReturn(), 401, "KEY_REVOKED");   // 撤銷舊 Key 立即生效
         assertThat(mails(c.id(), "key-revoked")).hasSize(1);
         assertThat(mails(c.id(), "change-pending")).hasSize(1);
@@ -318,6 +336,11 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         JsonNode third = ok(adminPost("/admin/institutions/" + c.id() + "/activation-code", pw()));
         assertThat(onlyPending(third, "activation-reissue")).isNotEqualTo(secondId);
         assertThat(changeStatus(secondId)).isEqualTo("cancelled");
+        assertThat(app().queryForList("select detail from custody.admin_log where seq > ? and action = 'PENDING_CHANGE_CANCEL' and result = 'ok'", String.class, logBase))
+            .as("被取代的那筆自動取消，也要留操作紀錄").singleElement().asString().contains(secondId, "被新的啟用碼取代");
+        List<Map<String, Object>> superseded = mails(c.id(), "change-not-applied");
+        assertThat(superseded).hasSize(1);
+        assertThat((String) superseded.get(0).get("body")).contains(secondId, "被新的啟用碼取代");
         assertError(mvc.perform(activate(fp, second.get("activationCode").asString(), taxId)).andReturn(), 400, "INVALID_ACTIVATION_CODE");
         advance(Duration.ofHours(24).plusSeconds(1));
         pendingChanges.applyDue();
@@ -339,6 +362,7 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         ok(adminPost("/admin/institutions/" + c.id() + "/pending-changes/" + changeId + "/cancel", pw()));
         assertThat(app().queryForObject("select count(*) from custody.activation_code where institution_id = ? and status = 'pending'", Integer.class, c.id()))
             .as("取消重發會作廢那組啟用碼").isZero();
+        assertThat((String) mails(c.id(), "change-not-applied").get(0).get("body")).contains(changeId, "這組啟用碼已作廢");
         advance(Duration.ofHours(25));
         assertError(mvc.perform(activate(fp, code, taxId)).andReturn(), 400, "INVALID_ACTIVATION_CODE");
         assertError(mvc.perform(ping(c.client())).andReturn(), 401, "KEY_REVOKED");
@@ -348,8 +372,12 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
     void aSignLockChangeForAnAddressThatWasReplacedFailsInsteadOfApplying() throws Exception {
         Customer c = customer();
         addLock(c, A);
+        addLock(c, B);
         ok(adminPut("/admin/institutions/" + c.id() + "/sign-lock", "{\"password\":\"" + PASSWORD + "\",\"required\":true}"));
-        String changeId = onlyPending(ok(adminPut("/admin/institutions/" + c.id() + "/sign-lock", "{\"password\":\"" + PASSWORD + "\",\"required\":false}")), "sign-lock-disable");
+        String removeB = onlyPending(ok(adminPost("/admin/institutions/" + c.id() + "/sign-lock/keys/" + keyIdOf(c, B) + "/remove", pw())), "sign-lock-key-remove");
+        JsonNode disabled = ok(adminPut("/admin/institutions/" + c.id() + "/sign-lock", "{\"password\":\"" + PASSWORD + "\",\"required\":false}"));
+        String changeId = disabled.get("pendingChanges").valueStream().filter(p -> p.get("kind").asString().equals("sign-lock-disable")).findFirst().orElseThrow()
+            .get("id").asString();
         JsonNode moved = ok(adminPost("/admin/institutions/" + c.id() + "/address", "{\"password\":\"" + PASSWORD + "\",\"reason\":\"輪替\",\"assetsMigrated\":true}"));
         String next = moved.get("addressChange").get("next").get("address").asString();
 
@@ -359,6 +387,17 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         assertThat(app().queryForObject("select required from custody.address_sign_lock where address = ?", Boolean.class, next)).as("新地址照樣要求").isTrue();
         assertThat(app().queryForObject("select count(*) from custody.admin_log where seq > ? and action = 'SIGN_LOCK_DISABLE' and admin = 'system' and result = 'failed'",
             Integer.class, logBase)).isEqualTo(1);
+        assertThat(changeStatus(removeB)).isEqualTo("failed");
+        assertThat(app().queryForObject("select count(*) from custody.sign_lock_key where address = ? and removed_at is null", Integer.class, c.address()))
+            .as("舊地址的簽核鎖位址沒被移除").isEqualTo(2);
+
+        // 兩筆都沒生效：各寄一封「變更未生效通知」，寫明原因
+        List<Map<String, Object>> notApplied = mails(c.id(), "change-not-applied");
+        assertThat(notApplied).hasSize(2);
+        assertThat(notApplied.stream().map(m -> (String) m.get("body")).toList())
+            .allMatch(b -> b.contains("結案") && b.contains("簽名地址已變更"))
+            .anyMatch(b -> b.contains(changeId)).anyMatch(b -> b.contains(removeB));
+        assertThat(mailTo(notApplied.get(0).get("id"))).containsExactly(CONTACT);
     }
 
     @Test
@@ -370,8 +409,10 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
             .contentType(MediaType.APPLICATION_JSON).content("{\"password\":\"" + PASSWORD + "\",\"name\":\"冷卻期測試公司\",\"taxId\":\"" + taxId
                 + "\",\"contactName\":\"林怡安\",\"contactEmail\":\"" + fresh + "\"}"), in)).andReturn();
         ok(edited);
-        ok(replaceCert(c, hex(64).toUpperCase()));
+        String changeId = onlyPending(ok(replaceCert(c, hex(64).toUpperCase())), "cert-replace");
         assertThat(mailTo(mails(c.id(), "change-pending").get(0).get("id"))).containsExactlyInAnyOrder(CONTACT, fresh);
+        ok(adminPost("/admin/institutions/" + c.id() + "/pending-changes/" + changeId + "/cancel", pw()));
+        assertThat(mailTo(mails(c.id(), "change-not-applied").get(0).get("id"))).as("取消的通知也寄給舊信箱").containsExactlyInAnyOrder(CONTACT, fresh);
     }
 
     String pw() {
