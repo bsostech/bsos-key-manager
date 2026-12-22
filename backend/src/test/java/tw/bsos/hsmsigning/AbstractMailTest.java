@@ -94,8 +94,19 @@ abstract class AbstractMailTest extends AdminTestBase {
         return loginFully(PASSWORD);
     }
 
+    /** 修改通知信要再驗密碼：本文自動帶上正確的密碼。 */
     MvcResult patchTemplate(Cookie in, String id, String json) throws Exception {
+        String withPassword = "{\"password\":\"" + PASSWORD + "\"" + (json.strip().equals("{}") ? "}" : "," + json.strip().substring(1));
+        return patchTemplateRaw(in, id, withPassword);
+    }
+
+    MvcResult patchTemplateRaw(Cookie in, String id, String json) throws Exception {
         return mvc.perform(admin(patch("/admin/mail-notifications/" + id).contentType(MediaType.APPLICATION_JSON).content(json), in)).andReturn();
+    }
+
+    MvcResult restoreDefault(Cookie in, String id, String password) throws Exception {
+        String json = password == null ? "{}" : "{\"password\":\"" + password + "\"}";
+        return mvc.perform(admin(post("/admin/mail-notifications/" + id + "/restore-default").contentType(MediaType.APPLICATION_JSON).content(json), in)).andReturn();
     }
 
     void setRecipients(String type, String... emails) {
@@ -482,7 +493,7 @@ abstract class AbstractMailTest extends AdminTestBase {
         assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "ok")).isEqualTo(1);
         assertThat(app().queryForObject("select detail from custody.admin_log where seq > ? and action = 'MAIL_NOTIFICATION_UPDATE'", String.class, logBase)).contains("主旨：改過的主旨", "修改內文");
 
-        MvcResult restored = mvc.perform(admin(post("/admin/mail-notifications/hsm-health/restore-default"), in)).andReturn();
+        MvcResult restored = restoreDefault(in, "hsm-health", PASSWORD);
         assertThat(restored.getResponse().getStatus()).isEqualTo(200);
         JsonNode view = body(restored);
         assertThat(view.get("subject").asString()).isEqualTo(MailType.HSM_HEALTH.subject());
@@ -512,9 +523,9 @@ abstract class AbstractMailTest extends AdminTestBase {
         assertThat(recased.get("recipients").toString()).as("只改大小寫也是變更，要存").contains("ops@bank.example").doesNotContain("Ops@bank.example");
         assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "ok")).isEqualTo(2);
 
-        mvc.perform(admin(post("/admin/mail-notifications/hsm-health/restore-default"), in)).andReturn();
+        restoreDefault(in, "hsm-health", PASSWORD);
         assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "ok")).isEqualTo(3);
-        MvcResult restoredAgain = mvc.perform(admin(post("/admin/mail-notifications/hsm-health/restore-default"), in)).andReturn();
+        MvcResult restoredAgain = restoreDefault(in, "hsm-health", PASSWORD);
         assertThat(restoredAgain.getResponse().getStatus()).isEqualTo(200);
         assertThat(body(restoredAgain).get("subject").asString()).isEqualTo(MailType.HSM_HEALTH.subject());
         assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "ok")).as("已經是預設內容，再還原一次不寫操作紀錄").isEqualTo(3);
@@ -546,6 +557,54 @@ abstract class AbstractMailTest extends AdminTestBase {
 
         assertThat(status(mvc.perform(get("/admin/mail-notifications")).andReturn())).as("沒登入").isEqualTo(401);
         assertThat(status(mvc.perform(patch("/admin/mail-notifications/hsm-health").contentType(MediaType.APPLICATION_JSON).content("{}").cookie(in)).andReturn())).as("沒帶標頭").isEqualTo(403);
+    }
+
+    @Test
+    void everyChangeToANotificationNeedsThePasswordAndAWrongOneCountsTowardsTheLock() throws Exception {
+        Cookie in = signIn();
+        String subject = app().queryForObject("select subject from custody.mail_notification where id = 'hsm-health'", String.class);
+        List<String> edits = List.of("{\"enabled\":false}", "{\"recipients\":[\"intruder@bank.example\"]}", "{\"toInstitutionContact\":true}",
+            "{\"subject\":\"改過的主旨\",\"body\":\"新內文\"}");
+
+        for (String edit : edits) {
+            MvcResult r = patchTemplateRaw(in, "hsm-health", edit);
+            assertThat(status(r)).as("沒帶密碼：" + edit).isEqualTo(400);
+            assertThat(errorCode(r)).isEqualTo("INVALID_REQUEST");
+        }
+        assertThat(status(restoreDefault(in, "hsm-health", null))).as("還原預設沒帶密碼").isEqualTo(400);
+        assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "failed")).as("漏填密碼不算猜測").isZero();
+        assertThat(failureCount()).isZero();
+
+        String wrong = "Wrong-Pass-1234";
+        MvcResult bad = patchTemplateRaw(in, "hsm-health", "{\"password\":\"" + wrong + "\",\"enabled\":false}");
+        assertThat(status(bad)).isEqualTo(401);
+        assertThat(errorCode(bad)).isEqualTo("PASSWORD_INVALID");
+        MvcResult badRestore = restoreDefault(in, "hsm-health", wrong);
+        assertThat(status(badRestore)).isEqualTo(401);
+        assertThat(errorCode(badRestore)).isEqualTo("PASSWORD_INVALID");
+        assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "failed")).as("密碼錯一次留一筆失敗紀錄").isEqualTo(2);
+        assertThat(app().queryForList("select target_id from custody.admin_log where seq > ? and action = 'MAIL_NOTIFICATION_UPDATE' and result = 'failed'", String.class, logBase))
+            .containsOnly("hsm-health");
+        assertThat(failureCount()).as("計入登入後再驗證的鎖定額度").isEqualTo(2);
+        assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "ok")).isZero();
+        assertThat(app().queryForObject("select enabled from custody.mail_notification where id = 'hsm-health'", Boolean.class)).as("沒有改").isTrue();
+        assertThat(app().queryForObject("select subject from custody.mail_notification where id = 'hsm-health'", String.class)).isEqualTo(subject);
+
+        for (String edit : edits) assertThat(status(patchTemplate(in, "hsm-health", edit))).as("密碼對：" + edit).isEqualTo(200);
+        assertThat(app().queryForObject("select enabled from custody.mail_notification where id = 'hsm-health'", Boolean.class)).isFalse();
+        assertThat(app().queryForList("select email from custody.mail_notification_recipient where notification_id = 'hsm-health'", String.class)).containsExactly("intruder@bank.example");
+        assertThat(status(restoreDefault(in, "hsm-health", PASSWORD))).isEqualTo(200);
+        assertThat(logRows("MAIL_NOTIFICATION_UPDATE", "ok")).isEqualTo(edits.size() + 1);
+
+        for (int i = 0; i < 2; i++) assertThat(status(patchTemplateRaw(in, "hsm-health", "{\"password\":\"" + wrong + "\",\"enabled\":true}"))).isEqualTo(401);
+        MvcResult locked = patchTemplateRaw(in, "hsm-health", "{\"password\":\"" + wrong + "\",\"enabled\":true}");
+        assertThat(status(locked)).as("跟其他高風險操作合計 5 次就鎖定").isEqualTo(423);
+        assertThat(errorCode(locked)).isEqualTo("ACCOUNT_LOCKED");
+        assertThat(app().queryForObject("select enabled from custody.mail_notification where id = 'hsm-health'", Boolean.class)).isFalse();
+    }
+
+    int failureCount() {
+        return app().queryForObject("select failure_count from custody.admin_account where username = 'admin'", Integer.class);
     }
 
     @Test

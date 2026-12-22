@@ -8,6 +8,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/shared/Badge'
 import { Field, FieldGrid, FormField, Section } from '@/components/shared/Detail'
 import { PageHeader } from '@/components/shared/PageHeader'
+import { PasswordField } from '@/components/shared/PasswordField'
 import { MailSettingsDialog } from '@/components/mail/MailSettingsDialog'
 import { MAIL_SENDING_OFF, type DeliveriesPreset } from '@/lib/mail'
 import { fmtDateTime, isValidEmail } from '@/lib/format'
@@ -52,7 +53,7 @@ function useFailedLast7Days(): (m: MailNotification) => number {
 function MailTemplateTable({ session, sendingEnabled, onViewDeliveries }: { session: AdminSession; sendingEnabled: boolean; onViewDeliveries: (preset?: DeliveriesPreset) => void }) {
   const { mailNotifications, institutions } = useStore()
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [editing, setEditing] = useState<'recipients' | 'content' | null>(null)
+  const [editing, setEditing] = useState<'recipients' | 'content' | 'toggle' | null>(null)
   const selected = mailNotifications.find((m) => m.id === selectedId) ?? null
   const activeInstitutions = useMemo(() => institutions.filter((i) => i.status === 'active').length, [institutions])
   const failed = useFailedLast7Days()
@@ -151,24 +152,14 @@ function MailTemplateTable({ session, sendingEnabled, onViewDeliveries }: { sess
                 </Section>
               </div>
               <DialogFooter className="mx-0 mb-0 items-center px-6 py-4 sm:justify-between">
-                <Button
-                  size="lg"
-                  variant={selected.enabled ? 'danger' : 'outline'}
-                  onClick={async () => {
-                    try {
-                      await updateMailNotification(session, selected.id, { enabled: !selected.enabled })
-                      toast.success(selected.enabled ? '已停用這封通知' : '已啟用這封通知')
-                    } catch (e) {
-                      toast.error(e instanceof PasswordError ? e.message : '更新失敗，請稍後再試')
-                    }
-                  }}
-                >
+                <Button size="lg" variant={selected.enabled ? 'danger' : 'outline'} onClick={() => setEditing('toggle')}>
                   {selected.enabled ? '停用通知' : '啟用通知'}
                 </Button>
                 <Button size="lg" variant="outline" onClick={() => setSelectedId(null)}>關閉</Button>
               </DialogFooter>
               <EditRecipientsDialog open={editing === 'recipients'} onOpenChange={(o) => !o && setEditing(null)} session={session} mail={selected} />
               <EditContentDialog open={editing === 'content'} onOpenChange={(o) => !o && setEditing(null)} session={session} mail={selected} />
+              <ToggleDialog open={editing === 'toggle'} onOpenChange={(o) => !o && setEditing(null)} session={session} mail={selected} />
             </>
           )}
         </DialogContent>
@@ -181,7 +172,10 @@ function EditRecipientsDialog({ open, onOpenChange, session, mail }: { open: boo
   const [toContact, setToContact] = useState(true)
   const [text, setText] = useState('')
   const [error, setError] = useState('')
-  useOnOpen(open, () => { setToContact(mail.toInstitutionContact); setText(mail.recipients.join('\n')); setError('') })
+  const [password, setPassword] = useState('')
+  const [passwordError, setPasswordError] = useState('')
+  const [busy, setBusy] = useState(false)
+  useOnOpen(open, () => { setToContact(mail.toInstitutionContact); setText(mail.recipients.join('\n')); setError(''); setPassword(''); setPasswordError(''); setBusy(false) })
   const toInstitutionContact = INSTITUTION_RELATED.has(mail.id) && toContact
   const recipients = Array.from(new Set(text.split(/[\n,，、;]+/).map((s) => s.trim()).filter(Boolean)))
   // 和後端的比對一樣：收件人不看順序
@@ -189,19 +183,24 @@ function EditRecipientsDialog({ open, onOpenChange, session, mail }: { open: boo
 
   async function save() {
     const invalid = recipients.filter((s) => !isValidEmail(s))
+    setError('')
     if (invalid.length) { setError(`格式不正確：${invalid.join('、')}`); return }
+    setBusy(true)
+    setPasswordError('')
     try {
-      await updateMailNotification(session, mail.id, { toInstitutionContact, recipients })
+      await updateMailNotification(session, mail.id, { toInstitutionContact, recipients }, password)
+      toast.success('已更新收件人')
+      onOpenChange(false)
     } catch (e) {
-      setError(e instanceof PasswordError ? e.message : '更新失敗，請稍後再試')
-      return
+      setPasswordError(e instanceof PasswordError ? e.message : '更新失敗，請稍後再試。')
+    } finally {
+      setBusy(false)
+      setPassword('')
     }
-    toast.success('已更新收件人')
-    onOpenChange(false)
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!busy) onOpenChange(o) }}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>設定收件人</DialogTitle>
@@ -220,10 +219,11 @@ function EditRecipientsDialog({ open, onOpenChange, session, mail }: { open: boo
           <FormField label="其他收件人" hint="可輸入多筆 Email，一行一筆 Email。" error={error || undefined}>
             <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} className="font-mono" placeholder={'audit@bank.example\nops-custody@bank.example'} />
           </FormField>
+          <PasswordField value={password} onChange={setPassword} error={passwordError || undefined} onEnter={() => { if (!busy && !unchanged) void save() }} />
         </div>
         <DialogFooter>
-          <Button size="lg" variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
-          <Button size="lg" onClick={save} disabled={unchanged}>儲存</Button>
+          <Button size="lg" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>取消</Button>
+          <Button size="lg" onClick={save} disabled={busy || unchanged || !password}>{busy ? '處理中…' : '儲存'}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -235,11 +235,14 @@ function EditContentDialog({ open, onOpenChange, session, mail }: { open: boolea
   const [body, setBody] = useState('')
   const [preview, setPreview] = useState(false)
   const [error, setError] = useState('')
+  const [password, setPassword] = useState('')
+  const [passwordError, setPasswordError] = useState('')
+  const [busy, setBusy] = useState(false)
   const subjectRef = useRef<HTMLInputElement>(null)
   const bodyRef = useRef<HTMLTextAreaElement>(null)
   // 代入欄位插在最後點過的那一欄；兩欄都還沒點過（剛開啟、剛從預覽回來）就接在內文最後
   const target = useRef<'subject' | 'body' | null>(null)
-  useOnOpen(open, () => { setSubject(mail.subject); setBody(mail.body); setPreview(false); setError(''); target.current = null })
+  useOnOpen(open, () => { setSubject(mail.subject); setBody(mail.body); setPreview(false); setError(''); setPassword(''); setPasswordError(''); setBusy(false); target.current = null })
   const unchanged = subject.trim() === mail.subject && body === mail.body
 
   function insert(key: string) {
@@ -253,36 +256,40 @@ function EditContentDialog({ open, onOpenChange, session, mail }: { open: boolea
     requestAnimationFrame(() => { el.focus(); el.setSelectionRange(start + token.length, start + token.length) })
   }
 
-  // 直接還原並儲存（預設內容在後端），完成就關閉，和「儲存」一樣
-  async function restore() {
+  // 送出並驗密碼；成功就關閉。密碼錯、鎖定等訊息顯示在密碼欄
+  async function submit(action: () => Promise<void>, done: string, fallback: string) {
+    setBusy(true)
+    setPasswordError('')
     try {
-      await restoreMailDefault(session, mail.id)
+      await action()
+      toast.success(done)
+      onOpenChange(false)
     } catch (e) {
-      setError(e instanceof PasswordError ? e.message : '還原失敗，請稍後再試')
-      return
+      setPasswordError(e instanceof PasswordError ? e.message : fallback)
+    } finally {
+      setBusy(false)
+      setPassword('')
     }
-    toast.success('已還原預設內容')
-    onOpenChange(false)
   }
 
-  async function save() {
+  // 直接還原並儲存（預設內容在後端），完成就關閉，和「儲存」一樣
+  function restore() {
+    setError('')
+    void submit(() => restoreMailDefault(session, mail.id, password), '已還原預設內容', '還原失敗，請稍後再試。')
+  }
+
+  function save() {
+    setError('')
     if (!subject.trim()) { setError('主旨不可空白'); return }
     if (!body.trim()) { setError('內文不可空白'); return }
     const used = Array.from(`${subject}\n${body}`.matchAll(/\{\{\s*([^}]+?)\s*\}\}/g), (m) => m[1])
     const unknown = used.filter((k) => !mail.placeholders.includes(k))
     if (unknown.length) { setError(`含不支援的欄位：${Array.from(new Set(unknown)).map((k) => `{{${k}}}`).join('、')}`); return }
-    try {
-      await updateMailNotification(session, mail.id, { subject: subject.trim(), body })
-    } catch (e) {
-      setError(e instanceof PasswordError ? e.message : '更新失敗，請稍後再試')
-      return
-    }
-    toast.success('已更新信件內容')
-    onOpenChange(false)
+    void submit(() => updateMailNotification(session, mail.id, { subject: subject.trim(), body }, password), '已更新信件內容', '更新失敗，請稍後再試。')
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => { if (!busy) onOpenChange(o) }}>
       <DialogContent className="max-h-[calc(100dvh-3rem)] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>編輯信件內容</DialogTitle>
@@ -311,16 +318,65 @@ function EditContentDialog({ open, onOpenChange, session, mail }: { open: boolea
               </FormField>
             </>
           )}
+          <PasswordField value={password} onChange={setPassword} error={passwordError || undefined} onEnter={() => { if (!busy && !unchanged) save() }} />
         </div>
         <DialogFooter className="sm:justify-between">
           <div className="flex gap-2">
-            <Button size="lg" variant="outline" onClick={restore}>還原預設並儲存</Button>
-            <Button size="lg" variant="outline" onClick={() => { setPreview((p) => !p); target.current = null }}>{preview ? '回到編輯' : '預覽'}</Button>
+            <Button size="lg" variant="outline" onClick={restore} disabled={busy || !password}>還原預設並儲存</Button>
+            <Button size="lg" variant="outline" onClick={() => { setPreview((p) => !p); target.current = null }} disabled={busy}>{preview ? '回到編輯' : '預覽'}</Button>
           </div>
           <div className="flex gap-2">
-            <Button size="lg" variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
-            <Button size="lg" onClick={save} disabled={unchanged}>儲存</Button>
+            <Button size="lg" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>取消</Button>
+            <Button size="lg" onClick={save} disabled={busy || unchanged || !password}>{busy ? '處理中…' : '儲存'}</Button>
           </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/** 停用或啟用一種通知信：停用後這種事件不再產生信，要再驗一次密碼。 */
+function ToggleDialog({ open, onOpenChange, session, mail }: { open: boolean; onOpenChange: (o: boolean) => void; session: AdminSession; mail: MailNotification }) {
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  useOnOpen(open, () => { setPassword(''); setError(''); setBusy(false) })
+  const disabling = mail.enabled
+
+  async function run() {
+    setBusy(true)
+    setError('')
+    try {
+      await updateMailNotification(session, mail.id, { enabled: !disabling }, password)
+      toast.success(disabling ? '已停用這封通知' : '已啟用這封通知')
+      onOpenChange(false)
+    } catch (e) {
+      setError(e instanceof PasswordError ? e.message : '更新失敗，請稍後再試。')
+    } finally {
+      setBusy(false)
+      setPassword('')
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => { if (!busy) onOpenChange(o) }}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{disabling ? '停用通知' : '啟用通知'}</DialogTitle>
+          <DialogDescription className="sr-only">{disabling ? '停用這封通知信' : '啟用這封通知信'}</DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-4">
+          <p className="text-[13px] text-[color:var(--text-secondary)]">{mail.name}・{mail.trigger}</p>
+          <p className="text-[13px] leading-relaxed">
+            {disabling
+              ? '停用後，發生這類事件時不會產生這封信，收件人也不會收到通知；已產生的信不受影響。'
+              : '啟用後，之後發生這類事件時會產生這封信，寄給設定的收件人。'}
+          </p>
+          <PasswordField value={password} onChange={setPassword} error={error || undefined} autoFocus onEnter={() => { if (!busy) void run() }} />
+        </div>
+        <DialogFooter>
+          <Button size="lg" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>取消</Button>
+          <Button size="lg" variant={disabling ? 'danger' : 'default'} onClick={run} disabled={busy || !password}>{busy ? '處理中…' : disabling ? '停用' : '啟用'}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
