@@ -494,7 +494,7 @@ done
 
 | 位置 | 記錄什麼 | 稽核規則的標籤 |
 |---|---|---|
-| `/opt/hsm/config`（設定與憑證） | 寫入、改屬性 | `hsm-config` |
+| `/opt/hsm/config`（設定與憑證，含閘道的信任清單 `tls/client-ca.pem`：加入客戶自帶的 CA 要有人核准，見 `pki/README.md`「客戶自帶憑證」） | 寫入、改屬性 | `hsm-config` |
 | 祕密資料夾 | 讀取、寫入、改屬性 | `hsm-secrets` |
 | `/opt/hsm/deploy`（compose 檔、腳本與 `.env`；是符號連結時監看它指到的實際資料夾） | 寫入、改屬性 | `hsm-deploy` |
 | `/etc/systemd/system`（服務設定） | 寫入、改屬性 | `hsm-systemd` |
@@ -505,6 +505,7 @@ done
 - **`auid` 是 `unset`**：不是登入的人改的，是系統服務或容器，例如網域憑證由 certbot 容器換上時。
 - **`hsm-secrets` 的讀取**：容器啟動時會讀它用到的祕密檔。Docker 上 `auid` 是 `unset`；Podman 上是執行 compose 的那個帳號（開機後自動重啟的是 `unset`）。時間跟容器啟動或部署對得上就是正常的，其他時間的讀取要查是誰、為什麼讀。列出資料夾、`ls -l` 看權限也會留紀錄，備份軟體掃到祕密資料夾也會留一批。
 - **升級時的 `success=no`**：`hsm-deploy`（覆蓋舊的部署檔）與 `hsm-secrets`（換掉祕密檔）可能有一批，是遇到已存在的檔案或資料夾時的正常重試。`hsm-config` 在升級時不會有，出現了要查是誰、做了什麼。
+- **`pki.sh push` 改到 `tls/client-ca.pem`**：每次 push 都會重寫信任清單（本服務的 client-ca 加上客戶自帶的 CA），時間跟 push 對得上就是正常的。要確認的是檔案內容：列出裡面每一張 CA 的指紋並核對張數（指令見 `pki/README.md`「客戶自帶憑證」），除了本服務自己的 client-ca，每一張都要對得上一筆核准紀錄。
 
 稽核規則在跑 `host/install.sh` 時載入。載入失敗（例如主機稽核設定已鎖定 `-e 2`，要重開機才生效）腳本不中止，輸出與 journald（`-t hsm-deploy`）會有警告；之後用 `sudo auditctl -l` 確認四條規則都在（每日系統檢查在容器裡，看不到主機的稽核規則）。
 
