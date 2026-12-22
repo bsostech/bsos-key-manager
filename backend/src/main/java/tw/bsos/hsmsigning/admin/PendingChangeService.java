@@ -2,6 +2,7 @@ package tw.bsos.hsmsigning.admin;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,7 +22,8 @@ import tw.bsos.hsmsigning.change.PendingChangeStore.Change;
 import tw.bsos.hsmsigning.db.InstitutionLock;
 import tw.bsos.hsmsigning.db.RowLockTimeoutException;
 import tw.bsos.hsmsigning.mail.MailService;
-import tw.bsos.hsmsigning.mail.MailType;
+import tw.bsos.hsmsigning.mail.MailService.Fact;
+import tw.bsos.hsmsigning.mail.SecurityEvent;
 import tw.bsos.hsmsigning.security.ChangeCooldown;
 import tw.bsos.hsmsigning.signlock.SignLockStore;
 import tw.bsos.hsmsigning.signlock.SignLockStore.Key;
@@ -86,9 +88,47 @@ public class PendingChangeService {
             cert == null ? null : cert.fingerprint(), cert == null ? null : cert.subject(), cert == null ? null : cert.expiresAt(),
             p.username(), now, effective, null, null, null, approvalMessage(inst.code(), id, approvalDetails));
         changes.insert(c);
-        mail.generate(MailType.CHANGE_PENDING, inst.id(), Map.of("變更內容", summary, "變更編號", c.id(),
-            "時間", MailService.taipeiTime(now), "生效時間", MailService.taipeiTime(effective)));
+        mail.generate(SecurityEvent.CHANGE_PENDING, inst.id(), now, Map.of("變更內容", summary, "變更編號", c.id(),
+            "時間", MailService.taipeiTime(now), "生效時間", MailService.taipeiTime(effective)), pendingFacts(c, inst));
         return c;
+    }
+
+    /** 待生效變更通知的事件摘要：變更內容、編號、生效時間，加上這種變更牽涉的憑證指紋或地址。 */
+    private List<Fact> pendingFacts(Change c, InstitutionRow inst) {
+        List<Fact> facts = new ArrayList<>(List.of(new Fact("變更內容", c.summary()), new Fact("變更編號", c.id()),
+            new Fact("生效時間", MailService.taipeiTime(c.effectiveAt()))));
+        addChangeFacts(facts, c, inst);
+        return facts;
+    }
+
+    /** 變更未生效通知的事件摘要：變更內容、編號、原定的生效時間、原因，加上跟待生效變更通知相同的憑證指紋或地址。 */
+    private List<Fact> notAppliedFacts(Change c, InstitutionRow inst, String reason) {
+        List<Fact> facts = new ArrayList<>(List.of(new Fact("變更內容", c.summary()), new Fact("變更編號", c.id()),
+            new Fact("原定生效時間", MailService.taipeiTime(c.effectiveAt())), new Fact("原因", reason)));
+        addChangeFacts(facts, c, inst);
+        return facts;
+    }
+
+    /** 這種變更牽涉的憑證指紋或地址（待生效變更通知與變更未生效通知共用）。 */
+    private void addChangeFacts(List<Fact> facts, Change c, InstitutionRow inst) {
+        switch (c.kind()) {
+            case PendingChangeStore.CERT_REPLACE -> {
+                facts.add(new Fact("目前的憑證指紋（SHA-256）", MailService.formatFingerprint(inst.certFingerprint())));
+                facts.add(new Fact("新憑證指紋（SHA-256）", MailService.formatFingerprint(c.certFingerprint())));
+                facts.add(new Fact("新憑證到期日", taipeiDay(c.certExpiresAt())));
+            }
+            case PendingChangeStore.SIGN_LOCK_DISABLE -> facts.add(new Fact("簽名地址", c.address()));
+            case PendingChangeStore.SIGN_LOCK_KEY_REMOVE -> {
+                facts.add(new Fact("簽名地址", c.address()));
+                signLocks.lock(c.address()).keys().stream().filter(k -> k.id().equals(c.targetId())).findFirst()
+                    .ifPresent(k -> facts.add(new Fact("要移除的簽核鎖位址", k.lockAddress())));
+            }
+            default -> { }
+        }
+    }
+
+    private static String taipeiDay(Instant t) {
+        return t.atZone(java.time.ZoneId.of("Asia/Taipei")).toLocalDate().toString();
     }
 
     /** 這家客戶有沒有同一種、同一個對象的變更還在等生效（要在客戶列已鎖定時呼叫）。 */
@@ -168,7 +208,7 @@ public class PendingChangeService {
     private void fail(Change c, InstitutionRow inst, String why, String failure, String reason, Instant now, String by) {
         if (!changes.close(c.id(), "failed", now, by, failure)) throw new IllegalStateException("待生效的變更已結案：" + c.id());
         systemLog(actionOf(c), inst, "待生效的變更沒有生效（變更編號 " + c.id() + "，" + why + "）：" + c.summary() + "；原因：" + failure, "failed");
-        notApplied(c, "結案", reason, now);
+        notApplied(SecurityEvent.CHANGE_FAILED, c, inst, "結案", reason, now);
     }
 
     /**
@@ -202,9 +242,14 @@ public class PendingChangeService {
     private String applyCert(Change c, InstitutionRow inst, Instant now, String why) {
         if (store.certFingerprintInUse(c.certFingerprint(), inst.id())) return "新憑證的指紋已登記在另一家客戶";
         store.updateCert(inst.id(), c.certFingerprint(), c.certSubject(), c.certExpiresAt(), now);
-        String day = c.certExpiresAt().atZone(java.time.ZoneId.of("Asia/Taipei")).toLocalDate().toString();
+        String day = taipeiDay(c.certExpiresAt());
         systemLog(AdminAction.CLIENT_CERT_REPLACE, inst, "待生效的變更生效（變更編號 " + c.id() + "，" + why + "）：" + c.summary(), "ok");
-        mail.generate(MailType.CERT_CHANGED, inst.id(), Map.of("憑證指紋", MailService.formatFingerprint(c.certFingerprint()), "到期日", day, "時間", MailService.taipeiTime(now)));
+        String newFp = MailService.formatFingerprint(c.certFingerprint());
+        // inst 是換之前讀的：舊憑證指紋
+        mail.generate(SecurityEvent.CERT_CHANGED, inst.id(), now, Map.of("憑證指紋", newFp, "到期日", day, "時間", MailService.taipeiTime(now)),
+            List.of(new Fact("新憑證指紋（SHA-256）", newFp), new Fact("新憑證到期日", day),
+                new Fact("舊憑證指紋（SHA-256，已不接受）", MailService.formatFingerprint(inst.certFingerprint())),
+                new Fact("生效方式", why + "（變更編號 " + c.id() + "）")));
         return null;
     }
 
@@ -221,7 +266,7 @@ public class PendingChangeService {
         Lock current = signLocks.lock(c.address());
         if (current.policy().required()) signLocks.savePolicy(c.address(), false, now, SYSTEM);
         systemLog(AdminAction.SIGN_LOCK_DISABLE, inst, "待生效的變更生效（變更編號 " + c.id() + "，" + why + "）：" + c.summary(), "ok");
-        lockMail(inst, c.address(), "關閉簽核鎖", now);
+        lockMail(inst, c.address(), "關閉簽核鎖", SignLockAdminService.lockAddresses(current), now);
         return null;
     }
 
@@ -234,7 +279,7 @@ public class PendingChangeService {
         signLocks.removeKey(c.address(), key.id(), now);
         signLocks.savePolicy(c.address(), current.policy().required(), now, SYSTEM);
         systemLog(AdminAction.SIGN_LOCK_KEY_REMOVE, inst, "待生效的變更生效（變更編號 " + c.id() + "，" + why + "）：" + c.summary(), "ok");
-        lockMail(inst, c.address(), c.summary(), now);
+        lockMail(inst, c.address(), c.summary(), new Fact("移除的簽核鎖位址", key.lockAddress()), now);
         return null;
     }
 
@@ -257,7 +302,7 @@ public class PendingChangeService {
                 if (!c.pending()) throw new AdminException(409, "CHANGE_NOT_PENDING", "這筆變更已經" + closedLabel(c) + "，不能取消。");
                 if (c.kind().equals(PendingChangeStore.ACTIVATION_REISSUE)) store.supersedeActivation(c.targetId());
                 changes.close(c.id(), "cancelled", now, p.username(), "管理員取消");
-                notApplied(c, "取消", "服務窗口取消了這筆變更" + (c.kind().equals(PendingChangeStore.ACTIVATION_REISSUE) ? "，這組啟用碼已作廢" : ""), now);
+                notApplied(SecurityEvent.CHANGE_CANCELLED, c, cur, "取消", "服務窗口取消了這筆變更" + (c.kind().equals(PendingChangeStore.ACTIVATION_REISSUE) ? "，這組啟用碼已作廢" : ""), now);
                 adminStore.insertAdminLog(p.username(), p.displayName(), AdminAction.PENDING_CHANGE_CANCEL, cur.id(), cur.name(),
                     c.summary() + "（變更編號 " + c.id() + "）" + (c.kind().equals(PendingChangeStore.ACTIVATION_REISSUE) ? "；啟用碼作廢，已撤銷的 API Key 不會恢復" : ""),
                     p.ip(), "ok");
@@ -275,12 +320,13 @@ public class PendingChangeService {
         changes.close(c.id(), "cancelled", now, p.username(), note);
         adminStore.insertAdminLog(p.username(), p.displayName(), AdminAction.PENDING_CHANGE_CANCEL, inst.id(), inst.name(),
             c.summary() + "（變更編號 " + c.id() + "）；" + note + "，自動取消", p.ip(), "ok");
-        notApplied(c, "取消", "服務窗口重新辦理了同一種變更，這筆" + note + "（新的一筆另有通知）", now);
+        notApplied(SecurityEvent.CHANGE_CANCELLED, c, inst, "取消", "服務窗口重新辦理了同一種變更，這筆" + note + "（新的一筆另有通知）", now);
     }
 
-    private void notApplied(Change c, String result, String reason, Instant now) {
-        mail.generate(MailType.CHANGE_NOT_APPLIED, c.institutionId(), Map.of("變更內容", c.summary(), "變更編號", c.id(), "結果", result, "原因", reason,
-            "時間", MailService.taipeiTime(now)));
+    /** 變更未生效通知：event 是取消（管理員取消、被新的同類變更取代）或沒有生效（生效時條件已不成立）。 */
+    private void notApplied(SecurityEvent event, Change c, InstitutionRow inst, String result, String reason, Instant now) {
+        mail.generate(event, c.institutionId(), now, Map.of("變更內容", c.summary(), "變更編號", c.id(), "結果", result, "原因", reason,
+            "時間", MailService.taipeiTime(now)), notAppliedFacts(c, inst, reason));
     }
 
     /**
@@ -334,8 +380,9 @@ public class PendingChangeService {
         return List.of("Action: remove sign lock address", "Signing address: " + address, "Sign lock address: " + lockAddress);
     }
 
-    private void lockMail(InstitutionRow inst, String address, String changes, Instant now) {
-        mail.generate(MailType.SIGN_LOCK_CHANGED, inst.id(), Map.of("簽名地址", address, "變更內容", changes, "時間", MailService.taipeiTime(now)));
+    private void lockMail(InstitutionRow inst, String address, String changes, Fact lockFact, Instant now) {
+        mail.generate(SecurityEvent.SIGN_LOCK_CHANGED, inst.id(), now, Map.of("簽名地址", address, "變更內容", changes, "時間", MailService.taipeiTime(now)),
+            SignLockAdminService.lockFacts(address, changes, lockFact));
     }
 
     private void systemLog(AdminAction action, InstitutionRow inst, String detail, String result) {

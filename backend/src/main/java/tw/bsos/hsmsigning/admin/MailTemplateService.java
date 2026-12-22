@@ -22,11 +22,12 @@ import tw.bsos.hsmsigning.mail.MailType;
 import tw.bsos.hsmsigning.mail.SmtpSettings;
 
 /**
- * 後台「郵件通知管理」：每一種信的範本（主旨、內文）、啟用與否、收件人。改了寫一筆操作紀錄，內容沒變就不存也不記；之後產生的信用新的設定，
+ * 後台「郵件通知管理」：每一種信的範本（主旨、內文）、啟用與否、收件人。改了寫一筆操作紀錄（主旨、內文、收件人記改前與改後，見 {@link #detail}），
+ * 內容沒變就不存也不記；之後產生的信用新的設定，
  * 已產生的不受影響。還原預設只還原主旨與內文。修改（含還原預設）都要再驗一次密碼（{@link AdminGate}）：停用信件或改收件人、內容，
  * 可以讓安全通知不再送到該收到的人手上。密碼在內容檢查通過之後、改資料之前驗；內容沒變也要驗。
  * 安全相關的信（{@link MailType#security()}）不能停用、不能移除客戶技術聯絡人，回 409 SECURITY_MAIL_REQUIRED（不驗密碼、不記操作紀錄）；
- * 主旨、內文與指定信箱照樣可以改。
+ * 主旨、內文與指定信箱照樣可以改；寄出時系統另外在主旨前加事件標籤、內文前加事件摘要（{@link MailService}），範本拿不掉。
  */
 @Service
 public class MailTemplateService {
@@ -101,11 +102,21 @@ public class MailTemplateService {
             List<String> newRecipients = recipients == null ? beforeRecipients : recipients;
 
             List<String> changes = new ArrayList<>();
+            List<String> diffs = new ArrayList<>();
             if (newEnabled != before.enabled()) changes.add(newEnabled ? "啟用" : "停用");
             if (newContact != before.toInstitutionContact()) changes.add(newContact ? "加入客戶技術聯絡人" : "移除客戶技術聯絡人");
-            if (!sorted(newRecipients).equals(sorted(beforeRecipients))) changes.add("收件人：" + (newRecipients.isEmpty() ? "（無）" : String.join("、", newRecipients)));
-            if (!newSubject.equals(before.subject())) changes.add("主旨：" + newSubject);
-            if (!newBody.equals(before.body())) changes.add("修改內文");
+            if (!sorted(newRecipients).equals(sorted(beforeRecipients))) {
+                changes.add("修改收件人");
+                diffs.add(inlineDiff("收件人", recipientsText(beforeRecipients), recipientsText(newRecipients)));
+            }
+            if (!newSubject.equals(before.subject())) {
+                changes.add("修改主旨");
+                diffs.add(inlineDiff("主旨", before.subject(), newSubject));
+            }
+            if (!newBody.equals(before.body())) {
+                changes.add("修改內文");
+                diffs.add(blockDiff("內文", before.body(), newBody));
+            }
             // 內容和現有的一樣：不存、不記（操作紀錄不能刪，沒有變更就不該多一筆），照樣回成功
             if (changes.isEmpty()) return;
             if (note != null) changes.addFirst(note);
@@ -113,9 +124,34 @@ public class MailTemplateService {
             store.updateTemplate(type.id(), newSubject, newBody, newEnabled, newContact, now);
             if (recipients != null) store.replaceRecipients(type.id(), newRecipients);
             adminStore.insertAdminLog(p.username(), p.displayName(), AdminAction.MAIL_NOTIFICATION_UPDATE, type.id(), type.label(),
-                String.join("；", changes), p.ip(), "ok");
+                detail(changes, diffs), p.ip(), "ok");
         });
         return view(type, store.find(type.id()), failedByType());
+    }
+
+    /**
+     * 操作紀錄的說明：第一行是改了什麼（「修改主旨；修改內文」），之後每一項空一行、列出改前與改後。
+     * 內文每一行前面縮排兩個空白，內文裡寫的「改後：」不會跟紀錄本身的標記混在一起。
+     */
+    static String detail(List<String> changes, List<String> diffs) {
+        if (diffs.isEmpty()) return String.join("；", changes);
+        return String.join("；", changes) + "\n\n" + String.join("\n\n", diffs);
+    }
+
+    private static String inlineDiff(String label, String before, String after) {
+        return "【" + label + "】\n改前：" + before + "\n改後：" + after;
+    }
+
+    private static String blockDiff(String label, String before, String after) {
+        return "【" + label + "】\n改前：\n" + indent(before) + "\n改後：\n" + indent(after);
+    }
+
+    private static String indent(String text) {
+        return text.lines().map(l -> "  " + l).collect(Collectors.joining("\n"));
+    }
+
+    private static String recipientsText(List<String> recipients) {
+        return recipients.isEmpty() ? "（無）" : String.join("、", recipients);
     }
 
     /** 寄信功能關閉時是 null（畫面不顯示失敗數）。 */

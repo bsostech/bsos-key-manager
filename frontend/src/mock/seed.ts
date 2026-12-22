@@ -355,7 +355,8 @@ function seedMailDeliveries(nowMs: number, institutions: Institution[]): MailDel
   const certSubject = `【簽名服務】客戶端憑證將於 ${tpe(at(30 - 30 * 24)).slice(0, 10)} 到期（${contact.name}）`
   const hour = tpe(at(75)).slice(0, 13).replace('T', ' ')
   const anomalySubject = `【簽名服務】呼叫異常：${second.name}（${hour}:00～${String((Number(hour.slice(-2)) + 1) % 24).padStart(2, '0')}:00）`
-  const addressSubject = `【簽名服務】簽名地址已變更（${second.name}）`
+  // 安全通知的主旨前面有系統加的事件標籤（後端 MailService）
+  const addressSubject = `[簽名地址變更] 【簽名服務】簽名地址已變更（${second.name}）`
 
   const certMsg = newId('mail')
   sent(certMsg, 'cert-expiring', '客戶端憑證即將到期', certSubject, contact.contactEmail, 30, contact.id)

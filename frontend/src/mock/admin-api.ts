@@ -815,16 +815,33 @@ export async function updateMailNotification(session: AdminSession, id: string, 
 function saveMailNotification(session: AdminSession, before: MailNotification, patch: Partial<Pick<MailNotification, 'enabled' | 'toInstitutionContact' | 'recipients' | 'subject' | 'body'>>, note?: string) {
   const id = before.id
   const changes: string[] = []
+  const diffs: string[] = []
   if (patch.enabled !== undefined && before.enabled !== patch.enabled) changes.push(patch.enabled ? '啟用' : '停用')
   if (patch.toInstitutionContact !== undefined && before.toInstitutionContact !== patch.toInstitutionContact) changes.push(patch.toInstitutionContact ? '加入客戶技術聯絡人' : '移除客戶技術聯絡人')
-  if (patch.recipients && [...before.recipients].sort().join(',') !== [...patch.recipients].sort().join(',')) changes.push(`收件人：${patch.recipients.length ? patch.recipients.join('、') : '（無）'}`)
-  if (patch.subject !== undefined && before.subject !== patch.subject) changes.push(`主旨：${patch.subject}`)
-  if (patch.body !== undefined && before.body !== patch.body) changes.push('修改內文')
+  if (patch.recipients && [...before.recipients].sort().join(',') !== [...patch.recipients].sort().join(',')) {
+    changes.push('修改收件人')
+    diffs.push(inlineDiff('收件人', recipientsText(before.recipients), recipientsText(patch.recipients)))
+  }
+  if (patch.subject !== undefined && before.subject !== patch.subject) {
+    changes.push('修改主旨')
+    diffs.push(inlineDiff('主旨', before.subject, patch.subject))
+  }
+  if (patch.body !== undefined && before.body !== patch.body) {
+    changes.push('修改內文')
+    diffs.push(`【內文】\n改前：\n${indent(before.body)}\n改後：\n${indent(patch.body)}`)
+  }
   // 與後端相同：內容和現有的一樣就不存、不記
   if (!changes.length) return
   setState((s) => ({ ...s, mailNotifications: s.mailNotifications.map((m) => (m.id === id ? { ...m, ...patch, updatedAt: now() } : m)) }))
-  log(session, '更新郵件通知', (note ? [note, ...changes] : changes).join('；'), { id, name: before.name })
+  const summary = (note ? [note, ...changes] : changes).join('；')
+  log(session, '更新郵件通知', diffs.length ? `${summary}\n\n${diffs.join('\n\n')}` : summary, { id, name: before.name })
 }
+
+// 與後端 MailTemplateService.detail 相同：第一行是改了什麼，之後每一項空一行列出改前與改後；內文每一行縮排兩個空白
+const inlineDiff = (label: string, before: string, after: string) => `【${label}】\n改前：${before}\n改後：${after}`
+const recipientsText = (r: string[]) => (r.length ? r.join('、') : '（無）')
+// 同 Java 的 String.lines()：以 \n、\r\n、\r 分行，最後的換行不多算一行
+const indent = (text: string) => text.split(/\r\n|\r|\n/).filter((l, i, all) => i < all.length - 1 || l !== '').map((l) => `  ${l}`).join('\n')
 
 /** 與後端相同：只還原主旨與內文，操作紀錄記「還原預設範本」；本來就是預設內容時不存、不記。 */
 export async function restoreMailDefault(session: AdminSession, id: string, password: string) {

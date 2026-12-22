@@ -451,7 +451,7 @@ abstract class AbstractSignLockTest extends AdminTestBase {
         List<Map<String, Object>> made = mails(c.id(), "sign-lock-changed");
         assertThat(made).hasSize(1);
         assertThat(mailTo(made.get(0).get("id"))).containsExactly(CONTACT);
-        assertThat((String) made.get(0).get("subject")).isEqualTo("【簽名服務】簽核鎖設定變更（簽核鎖測試公司）");
+        assertThat((String) made.get(0).get("subject")).isEqualTo("[簽核鎖變更] 【簽名服務】簽核鎖設定變更（簽核鎖測試公司）");
         assertThat((String) made.get(0).get("body")).contains("新增簽核鎖位址 " + A.address() + "（經辦）", c.address(), "若貴公司未曾提出此需求，請立即與服務窗口聯繫。")
             .doesNotContain("{{");
 
