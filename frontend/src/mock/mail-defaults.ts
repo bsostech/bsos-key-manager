@@ -185,7 +185,7 @@ export function defaultMailNotifications(): MailNotification[] {
       enabled: true, security: true, toInstitutionContact: true, recipients: ['audit@bank.example'], lastSentAt: '2026-10-15T08:20:30.000Z',
     },
     {
-      id: 'call-anomaly', name: '呼叫異常警示', trigger: '每小時統計一次；該小時至少 15 次呼叫且伺服器錯誤（5xx）比例超過 10%，或來源 IP 被白名單擋下超過 20 次',
+      id: 'call-anomaly', name: '呼叫異常警示', trigger: '每小時統計一次；該小時至少 15 次呼叫且伺服器錯誤（5xx）比例超過 10%，或被拒絕（401、403，例如金鑰已撤銷、憑證不符、IP 不在白名單）超過 10 次（預設，可由部署設定調整）；停用中的客戶不統計',
       description: '給維運人員的警示，附客戶名稱、期間與錯誤碼統計。',
       placeholders: ['客戶名稱', '期間', '失敗率', '錯誤統計'],
       subject: '【簽名服務】呼叫異常：{{客戶名稱}}（{{期間}}）',

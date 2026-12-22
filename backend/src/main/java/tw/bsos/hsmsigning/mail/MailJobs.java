@@ -32,7 +32,6 @@ public class MailJobs {
     private static final ZoneId TAIPEI = ZoneId.of("Asia/Taipei");
     static final int MIN_CALLS = 15;
     static final int FAILURE_PERCENT = 10;
-    static final int IP_REJECTED_LIMIT = 20;
     static final int HSM_FAILURES = 3;
     static final int LOOKBACK_HOURS = 3;
 
@@ -43,6 +42,7 @@ public class MailJobs {
     private final Clock clock;
     private final ChangeCooldown cooldown;
     private final int[] certReminderDays;
+    private final int deniedLimit;
 
     // HSM 連續失敗的狀態只放記憶體：重啟後重新數，最多多一封
     // 多個服務實例各數各的，各自產生一封；要合併時改成放資料庫
@@ -51,7 +51,8 @@ public class MailJobs {
     private boolean hsmAlerted;
 
     MailJobs(MailStore store, MailService mail, ObjectProvider<HsmService> hsm, SystemHealth health, Clock clock, ChangeCooldown cooldown,
-             @Value("${custody.mail.cert-reminder-days:30,7,0}") int[] certReminderDays) {
+             @Value("${custody.mail.cert-reminder-days:30,7,0}") int[] certReminderDays,
+             @Value("${custody.mail.call-anomaly.denied-limit:10}") int deniedLimit) {
         this.store = store;
         this.mail = mail;
         this.hsm = hsm.getIfAvailable();
@@ -59,12 +60,18 @@ public class MailJobs {
         this.clock = clock;
         this.cooldown = cooldown;
         this.certReminderDays = normalizeDays(certReminderDays);
+        this.deniedLimit = checkDeniedLimit(deniedLimit);
     }
 
     public static int[] normalizeDays(int[] days) {
         if (days == null || days.length == 0) throw new IllegalArgumentException("custody.mail.cert-reminder-days 至少要有一個天數");
         for (int d : days) if (d < 0) throw new IllegalArgumentException("custody.mail.cert-reminder-days 不可為負數：" + d);
         return java.util.Arrays.stream(days).distinct().sorted().toArray();
+    }
+
+    public static int checkDeniedLimit(int limit) {
+        if (limit < 1) throw new IllegalArgumentException("custody.mail.call-anomaly.denied-limit 至少要 1：" + limit);
+        return limit;
     }
 
     public int checkCertExpiry() {
@@ -94,6 +101,7 @@ public class MailJobs {
         return generated;
     }
 
+    /** 呼叫異常：系統端失敗的比例或被拒絕的次數超過門檻，每家客戶每個台北整點窗口最多一封。規則與理由見 docs/design.md「呼叫異常怎麼判斷」。 */
     public int checkCallAnomaly() {
         Instant end = clock.instant().truncatedTo(ChronoUnit.HOURS);
         int generated = 0;
@@ -101,8 +109,8 @@ public class MailJobs {
             Instant from = end.minus(k, ChronoUnit.HOURS);
             for (CallStats s : store.callStats(from, from.plus(1, ChronoUnit.HOURS))) {
                 boolean rateHigh = s.total() >= MIN_CALLS && s.serverErrors() * 100 > s.total() * FAILURE_PERCENT;
-                boolean ipRejectedHigh = s.ipRejected() > IP_REJECTED_LIMIT;
-                if (!rateHigh && !ipRejectedHigh) continue;
+                boolean deniedHigh = s.denied() > deniedLimit;
+                if (!rateHigh && !deniedHigh) continue;
                 Map<String, String> values = new LinkedHashMap<>();
                 values.put("期間", period(from));
                 values.put("失敗率", failureRate(s));

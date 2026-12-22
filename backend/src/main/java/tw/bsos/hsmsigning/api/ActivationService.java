@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.JsonNode;
+import tw.bsos.hsmsigning.admin.PendingChangeService;
 import tw.bsos.hsmsigning.api.ApiStore.ActivationRow;
 import tw.bsos.hsmsigning.api.ClientAuthenticator.Identified;
 import tw.bsos.hsmsigning.db.InstitutionLock;
@@ -40,18 +41,21 @@ public class ActivationService {
     private final InstitutionLock lock;
     private final ApiKeyService keys;
     private final MailService mail;
+    private final PendingChangeService pendingChanges;
     private final Clock clock;
     private final TransactionTemplate tx;
     private final Semaphore permits;
 
     ActivationService(ClientAuthenticator authenticator, ApiStore store, Argon2idHasher hasher, InstitutionLock lock, ApiKeyService keys,
-                      MailService mail, Clock clock, TransactionTemplate tx, @Value("${custody.activation.max-concurrent:4}") int maxConcurrent) {
+                      MailService mail, PendingChangeService pendingChanges, Clock clock, TransactionTemplate tx,
+                      @Value("${custody.activation.max-concurrent:4}") int maxConcurrent) {
         this.authenticator = authenticator;
         this.store = store;
         this.hasher = hasher;
         this.lock = lock;
         this.keys = keys;
         this.mail = mail;
+        this.pendingChanges = pendingChanges;
         this.clock = clock;
         this.tx = tx;
         this.permits = new Semaphore(maxConcurrent);
@@ -97,6 +101,8 @@ public class ActivationService {
 
                 ApiKeyService.Issued issued = keys.issue(caller.institutionId(), "activation");
                 store.markActivated(current.id(), now, clientIp, issued.id());
+                // 冷卻期剛過、排程還沒輪到時，指向這組啟用碼的待生效重發在這裡結案（不然排程會把它當成失敗）
+                pendingChanges.activationUsed(caller.institutionId(), current.id(), now);
 
                 Map<String, Object> out = new LinkedHashMap<>();
                 out.put("customerCode", caller.institutionCode());

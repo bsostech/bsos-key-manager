@@ -72,6 +72,7 @@ function pendingChange(institutionId: string, c: Json): PendingChange {
   return {
     id: str(c.id), institutionId, kind: c.kind as PendingChangeKind, summary: str(c.summary), requestedBy: str(c.requestedBy),
     requestedAt: str(c.requestedAt), effectiveAt: str(c.effectiveAt), approvalMessage: str(c.approvalMessage),
+    address: typeof c.address === 'string' ? c.address : undefined, targetId: typeof c.targetId === 'string' ? c.targetId : undefined,
   }
 }
 

@@ -1,14 +1,16 @@
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
-export function Section({ title, actions, children, className }: { title: string; actions?: ReactNode; children: ReactNode; className?: string }) {
+/** children 為 null 時只有標題列（例如收合中的區塊）。 */
+export function Section({ title, actions, children, className, bodyClassName }: { title: string; actions?: ReactNode; children: ReactNode; className?: string; bodyClassName?: string }) {
+  const hasBody = children !== null && children !== undefined && children !== false
   return (
     <section className={cn('rounded-lg border bg-card', className)}>
-      <div className="flex items-center justify-between gap-3 border-b px-4 py-2.5">
+      <div className={cn('flex items-center justify-between gap-3 px-4 py-2.5', hasBody && 'border-b')}>
         <h3 className="text-[13px] font-semibold">{title}</h3>
         {actions && <div className="flex items-center gap-2">{actions}</div>}
       </div>
-      <div className="px-4 py-3">{children}</div>
+      {hasBody && <div className={cn('px-4 py-3', bodyClassName)}>{children}</div>}
     </section>
   )
 }
