@@ -5,6 +5,16 @@ import type { ActivationCode, AdminSession, ApiKey, Institution, InstitutionDisp
 
 export const ACTIVATION_HOURS = 72
 export const IDLE_TIMEOUT_MINUTES = 15
+/** 冷卻期的預設值（小時）。prod 由後端的部署設定決定（custody.security.change-cooldown），畫面不要拿它算時間；mock 用它。 */
+export const CHANGE_COOLDOWN_HOURS = 24
+/**
+ * 畫面上冷卻期的寫法，跟後端信裡的相同：48 小時以上的整天數寫「N 天」，其他寫「N 小時」。
+ * prod 用客戶詳情的 changeCooldownHours（部署時實際的設定）；mock 沒有這個欄位，用預設值。
+ */
+export function changeCooldownLabel(institution?: { changeCooldownHours?: number }): string {
+  const hours = institution?.changeCooldownHours ?? CHANGE_COOLDOWN_HOURS
+  return hours >= 48 && hours % 24 === 0 ? `${hours / 24} 天` : `${hours} 小時`
+}
 /** 登入鎖定：從第一次失敗起 15 分鐘內失敗 5 次，鎖 15 分鐘，時間到自動解鎖。 */
 export const LOCK_POLICY = { maxFailures: 5, windowMinutes: 15, lockMinutes: 15 }
 /** 救援信封：備援碼信封裡備援碼（代替驗證器）的組數；密碼重設碼信封固定 1 組密碼重設碼。 */

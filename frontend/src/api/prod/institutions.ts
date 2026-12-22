@@ -36,8 +36,8 @@ export const institutions: Institutions = {
     return { institution, address: address(institution.id, r.signingAddress as Json), activationCode: String(r.activationCode), expiresAt: String(r.activationExpiresAt) }
   }),
 
-  updateInstitution: (_session, id, patch) => run(async () => {
-    applyInstitution(await request<Json>('PATCH', path(id), patch))
+  updateInstitution: (_session, id, patch, password) => run(async () => {
+    applyInstitution(await request<Json>('PATCH', path(id), { ...patch, password }))
   }),
 
   suspendInstitution: (_session, id, reason, password) => run(async () => {

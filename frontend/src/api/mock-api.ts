@@ -16,7 +16,7 @@ export const mockApi: AdminApi = {
   startMfaReset: mock.startMfaReset,
   finishMfaReset: mock.finishMfaReset,
   createInstitution: mock.createInstitution,
-  updateInstitution: async (session, id, patch) => mock.updateInstitution(session, id, patch),
+  updateInstitution: mock.updateInstitution,
   suspendInstitution: mock.suspendInstitution,
   resumeInstitution: mock.resumeInstitution,
   changeAddress: mock.changeAddress,

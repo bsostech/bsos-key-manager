@@ -33,7 +33,7 @@ export function defaultMailNotifications(): MailNotification[] {
 若此次啟用並非貴公司所為，請立即聯繫服務窗口，我們會撤銷該 API Key 並重新產生啟用碼。
 
 服務窗口`,
-      enabled: true, toInstitutionContact: true, recipients: ['ops-custody@bank.example'], lastSentAt: '2026-10-20T02:31:12.000Z',
+      enabled: true, security: true, toInstitutionContact: true, recipients: ['ops-custody@bank.example'], lastSentAt: '2026-10-20T02:31:12.000Z',
     },
     {
       id: 'address-changed', name: '簽名地址變更', trigger: '變更客戶簽名地址時',
@@ -49,7 +49,7 @@ export function defaultMailNotifications(): MailNotification[] {
 若貴公司未曾提出此需求，請立即與服務窗口聯繫。
 
 服務窗口`,
-      enabled: true, toInstitutionContact: true, recipients: ['audit@bank.example'],
+      enabled: true, security: true, toInstitutionContact: true, recipients: ['audit@bank.example'],
     },
     {
       id: 'cert-changed', name: '客戶端憑證更換', trigger: '更換客戶的客戶端憑證時',
@@ -65,7 +65,7 @@ export function defaultMailNotifications(): MailNotification[] {
 若貴公司未曾提出此需求，請立即與服務窗口聯繫。
 
 服務窗口`,
-      enabled: true, toInstitutionContact: true, recipients: [],
+      enabled: true, security: true, toInstitutionContact: true, recipients: [],
     },
     {
       id: 'sign-lock-changed', name: '簽核鎖設定變更', trigger: '新增或移除簽核鎖位址、開啟或關閉簽核鎖時',
@@ -80,7 +80,23 @@ export function defaultMailNotifications(): MailNotification[] {
 若貴公司未曾提出此需求，請立即與服務窗口聯繫。
 
 服務窗口`,
-      enabled: true, toInstitutionContact: true, recipients: [],
+      enabled: true, security: true, toInstitutionContact: true, recipients: [],
+    },
+    {
+      id: 'contact-email-changed', name: '聯絡 Email 變更', trigger: '變更客戶的聯絡 Email 時',
+      description: '同時寄給新、舊兩個信箱：聯絡 Email 被改掉時，原本的聯絡人仍會知道。舊信箱在冷卻期內繼續收到所有安全通知。',
+      placeholders: ['客戶名稱', '舊Email', '新Email', '時間', '續收期限'],
+      subject: '【簽名服務】聯絡 Email 已變更（{{客戶名稱}}）',
+      body: `貴公司（{{客戶名稱}}）登記在本服務的聯絡 Email 已於 {{時間}} 變更：
+
+舊 Email：{{舊Email}}
+新 Email：{{新Email}}
+
+之後的通知信寄到新 Email；舊 Email 在 {{續收期限}} 前仍會收到簽名地址、憑證、API Key、簽核鎖等安全相關的通知信。
+若貴公司未曾提出此需求，請立即與服務窗口聯繫。
+
+服務窗口`,
+      enabled: true, security: true, toInstitutionContact: true, recipients: [],
     },
     {
       id: 'cert-expiring', name: '客戶端憑證即將到期', trigger: `到期前 ${CERT_WARN_DAYS} 天、7 天與到期當日各提醒一次，直到更換憑證`,
@@ -106,7 +122,7 @@ export function defaultMailNotifications(): MailNotification[] {
 若貴公司未曾提出此需求，請立即與服務窗口聯繫。
 
 服務窗口`,
-      enabled: true, toInstitutionContact: true, recipients: [], lastSentAt: '2026-09-28T02:00:30.000Z',
+      enabled: true, security: true, toInstitutionContact: true, recipients: [], lastSentAt: '2026-09-28T02:00:30.000Z',
     },
     {
       id: 'institution-status', name: '客戶停用與恢復', trigger: '停用或恢復客戶時（含客戶透過 API 自助凍結）',
@@ -120,7 +136,7 @@ export function defaultMailNotifications(): MailNotification[] {
 如有疑問，請與服務窗口聯繫。
 
 服務窗口`,
-      enabled: true, toInstitutionContact: true, recipients: ['audit@bank.example'], lastSentAt: '2026-10-15T08:20:30.000Z',
+      enabled: true, security: true, toInstitutionContact: true, recipients: ['audit@bank.example'], lastSentAt: '2026-10-15T08:20:30.000Z',
     },
     {
       id: 'call-anomaly', name: '呼叫異常警示', trigger: '每小時統計一次；該小時至少 15 次呼叫且伺服器錯誤（5xx）比例超過 10%，或被拒絕（401、403，例如金鑰已撤銷、憑證不符、IP 不在白名單）超過 10 次（預設，可由部署設定調整）；停用中的客戶不統計',

@@ -24,6 +24,9 @@ const SAMPLE_VALUES: Record<string, string> = {
   說明: '用量 83%',
   簽名地址: '0x347b08e8b2a1c5d9e7f6a3b2c1d0e9f8a7b6c5d4',
   變更內容: '新增簽核鎖位址 0x70997970c51812dc3a010c7d01b50e0d17dc79c8（覆核）',
+  舊Email: 'it-ops@client.example',
+  新Email: 'tech-ops@client.example',
+  續收期限: '2026-10-25 10:31:12',
 }
 
 export function renderTemplate(template: string): string {

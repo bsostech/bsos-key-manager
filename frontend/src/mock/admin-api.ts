@@ -10,9 +10,9 @@ import { getState, resetStore, setState } from './store'
 import { generateSecret, otpauthUri, verifyTotp } from './totp'
 import { recoverBindingSigner } from './sign-lock'
 import { bindingProblem, LOCK_ADDRESS_RE, LOCK_NOTE_MAX, MAX_LOCK_KEYS, NO_SIGN_LOCK, shortAddress } from '@/lib/sign-lock'
-import { ACTIVATION_HOURS, IDLE_TIMEOUT_MINUTES, LOCK_POLICY, expireGraceKey, PasswordError, RESCUE_BACKUP_COUNT, formatFingerprint, nextInstitutionCode, normalizeFingerprint, passwordProblems } from '@/api/shared'
+import { ACTIVATION_HOURS, CHANGE_COOLDOWN_HOURS, IDLE_TIMEOUT_MINUTES, LOCK_POLICY, expireGraceKey, PasswordError, RESCUE_BACKUP_COUNT, formatFingerprint, nextInstitutionCode, normalizeFingerprint, passwordProblems } from '@/api/shared'
 import type { CompleteLoginResult, LoginFailure, LoginResult, NewInstitutionInput, RescueKit, RescueStatus, SecondFactor, SystemHealth } from '@/api/shared'
-import { isValidEmail, todayTpe } from '@/lib/format'
+import { fmtDateTime, isValidEmail, todayTpe } from '@/lib/format'
 import { cleanProfile, profileProblems, type Profile } from '@/lib/institution-profile'
 import type { ActivationCode, AdminAction, AdminLog, AdminSession, ClientCert, Hex, Institution, MailNotification, SignLock, SigningAddress } from './types'
 import brand from '@brand/brand.json'
@@ -431,16 +431,35 @@ export async function createInstitution(session: AdminSession, input: NewInstitu
   return { institution, address, activationCode, expiresAt: record.expiresAt }
 }
 
-export function updateInstitution(session: AdminSession, id: string, input: Pick<Institution, 'name' | 'taxId' | 'contactName' | 'contactEmail' | 'contactPhone' | 'note'>) {
+/**
+ * 與後端相同：改聯絡 Email 要再驗密碼；改了之後舊信箱在冷卻期（CHANGE_COOLDOWN_HOURS）內繼續收安全通知，
+ * 新舊信箱都會收到「聯絡 Email 變更」（示範模式不產生信）。其他欄位不驗密碼。
+ */
+export async function updateInstitution(session: AdminSession, id: string, input: Pick<Institution, 'name' | 'taxId' | 'contactName' | 'contactEmail' | 'contactPhone' | 'note'>, password?: string) {
   const patch = validProfile(input, id)
   const before = getState().institutions.find((t) => t.id === id)
   if (!before) return
+  const emailChanged = before.contactEmail !== patch.contactEmail
+  if (emailChanged) {
+    if (!password) throw new PasswordError('改聯絡 Email 要再輸入一次管理員密碼。')
+    await requirePassword(session, password, '編輯客戶資料', { id, name: before.name })
+  }
   const changed: string[] = []
   const labels: Record<keyof typeof patch, string> = { name: '公司名稱', taxId: '統一編號', contactName: '聯絡人', contactEmail: '聯絡 Email', contactPhone: '聯絡電話', note: '備註' }
   for (const k of Object.keys(patch) as (keyof typeof patch)[]) {
     if ((before[k] ?? '') !== (patch[k] ?? '')) changed.push(`${labels[k]}：${before[k] || '—'} → ${patch[k] || '—'}`)
   }
-  setState((s) => ({ ...s, institutions: s.institutions.map((t) => (t.id === id ? { ...t, ...patch, contactPhone: patch.contactPhone || undefined, note: patch.note || undefined, updatedAt: now() } : t)) }))
+  const at = now()
+  const until = new Date(Date.parse(at) + CHANGE_COOLDOWN_HOURS * 3_600_000).toISOString()
+  const previous = (before.previousContactEmails ?? []).filter((c) => c.notifyUntil > at)
+  if (emailChanged) changed.push(`舊 Email 在 ${fmtDateTime(until)} 前續收安全通知`)
+  setState((s) => ({
+    ...s,
+    institutions: s.institutions.map((t) => (t.id === id ? {
+      ...t, ...patch, contactPhone: patch.contactPhone || undefined, note: patch.note || undefined, updatedAt: at,
+      previousContactEmails: emailChanged ? [...previous, { email: before.contactEmail, changedAt: at, notifyUntil: until }] : previous,
+    } : t)),
+  }))
   log(session, '編輯客戶資料', changed.length ? changed.join('；') : '未變更欄位', { id, name: patch.name })
 }
 
@@ -645,6 +664,10 @@ export function systemHealth(): SystemHealth {
 export async function updateMailNotification(session: AdminSession, id: string, patch: Partial<Pick<MailNotification, 'enabled' | 'toInstitutionContact' | 'recipients' | 'subject' | 'body'>>, password: string) {
   const before = getState().mailNotifications.find((m) => m.id === id)
   if (!before) throw new Error('找不到這種通知信')
+  // 與後端相同：先擋下，不驗密碼
+  if (before.security && (patch.enabled === false || patch.toInstitutionContact === false)) {
+    throw new PasswordError(`「${before.name}」是安全相關的通知信，不能停用，也不能移除客戶技術聯絡人。`)
+  }
   await requirePassword(session, password, '更新郵件通知', { id, name: before.name })
   saveMailNotification(session, before, patch)
 }

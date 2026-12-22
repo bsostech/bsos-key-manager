@@ -39,6 +39,7 @@ import tw.bsos.hsmsigning.mail.MailService;
 import tw.bsos.hsmsigning.mail.MailType;
 import tw.bsos.hsmsigning.security.ActivationCodes;
 import tw.bsos.hsmsigning.security.Argon2idHasher;
+import tw.bsos.hsmsigning.security.ChangeCooldown;
 import tw.bsos.hsmsigning.signlock.SignLockStore;
 
 /**
@@ -73,6 +74,7 @@ public class InstitutionAdminService {
     private final HsmService hsm;
     private final Argon2idHasher hasher;
     private final MailService mail;
+    private final ChangeCooldown cooldown;
     private final InstitutionLock lock;
     private final Clock clock;
     private final TransactionTemplate tx;
@@ -81,7 +83,7 @@ public class InstitutionAdminService {
     private final ReentrantLock keyAllocation = new ReentrantLock();
 
     InstitutionAdminService(InstitutionAdminStore store, SignLockStore signLocks, AdminStore adminStore, AdminGate gate, ObjectProvider<HsmService> hsm,
-                            Argon2idHasher hasher, MailService mail, InstitutionLock lock, Clock clock, TransactionTemplate tx, HsmKeyLabels labels) {
+                            Argon2idHasher hasher, MailService mail, ChangeCooldown cooldown, InstitutionLock lock, Clock clock, TransactionTemplate tx, HsmKeyLabels labels) {
         this.store = store;
         this.labels = labels;
         this.signLocks = signLocks;
@@ -90,6 +92,7 @@ public class InstitutionAdminService {
         this.hsm = hsm.getIfAvailable();
         this.hasher = hasher;
         this.mail = mail;
+        this.cooldown = cooldown;
         this.lock = lock;
         this.clock = clock;
         this.tx = tx;
@@ -197,13 +200,24 @@ public class InstitutionAdminService {
         if (store.certFingerprintInUse(cert.fingerprint(), null)) throw certInUse();
     }
 
-    public Map<String, Object> update(Principal p, String id, Profile in) {
+    /**
+     * 編輯客戶資料。改聯絡 Email 要再驗密碼：聯絡 Email 是安全通知的收件人，先改掉它、再動客戶的簽名能力，客戶就不會知道。
+     * 改了聯絡 Email 時，新舊信箱都收到「聯絡 Email 變更」，舊信箱在冷卻期內繼續收所有安全相關的通知信（{@link MailService}）。
+     * 其他欄位不驗密碼。
+     */
+    public Map<String, Object> update(Principal p, String id, String password, Profile in) {
         Profile profile = validProfile(in);
+        InstitutionRow first = require(id);
+        boolean emailChanging = !first.contactEmail().equals(profile.contactEmail());
+        if (emailChanging) gate.requirePassword(p, password, AdminAction.CUSTOMER_UPDATE, id, first.name());
         Instant now = clock.instant();
         try {
             locked(() -> tx.executeWithoutResult(s -> {
                 lock.lock(id);
                 InstitutionRow before = require(id);
+                boolean emailChanged = !before.contactEmail().equals(profile.contactEmail());
+                // 驗密碼之後、拿到鎖之前，聯絡 Email 被另一個操作改了：這次沒驗密碼，不能順手把它改回去
+                if (emailChanged && !emailChanging) throw concurrent("聯絡 Email 剛好被另一個操作變更，請重新整理後再試。");
                 if (store.taxIdInUse(profile.taxId(), id)) throw taxIdInUse();
                 List<String> changed = new ArrayList<>();
                 diff(changed, "公司名稱", before.name(), profile.name());
@@ -213,6 +227,14 @@ public class InstitutionAdminService {
                 diff(changed, "聯絡電話", before.contactPhone(), blank(profile.contactPhone()));
                 diff(changed, "備註", before.note(), blank(profile.note()));
                 store.updateProfile(id, profile.name(), profile.taxId(), profile.contactName(), profile.contactEmail(), blank(profile.contactPhone()), blank(profile.note()), now);
+                if (emailChanged) {
+                    Instant until = now.plus(cooldown.duration());
+                    store.insertPreviousContact(id, before.contactEmail(), now, until, p.username());
+                    changed.add("舊 Email 在 " + MailService.taipeiTime(until) + " 前續收安全通知");
+                    // 舊信箱已記進續收名單，這封信會寄給新、舊兩個信箱
+                    mail.generate(MailType.CONTACT_EMAIL_CHANGED, id, Map.of("舊Email", before.contactEmail(), "新Email", profile.contactEmail(),
+                        "時間", MailService.taipeiTime(now), "續收期限", MailService.taipeiTime(until)));
+                }
                 log(p, AdminAction.CUSTOMER_UPDATE, changed.isEmpty() ? "未變更欄位" : String.join("；", changed), before);
             }));
         } catch (DuplicateKeyException e) {
@@ -605,6 +627,15 @@ public class InstitutionAdminService {
         cert.put("expiresAt", r.certExpiresAt().toString());
         cert.put("registeredAt", r.certRegisteredAt().toString());
         m.put("clientCert", cert);
+        m.put("previousContactEmails", store.previousContacts(r.id(), now).stream().map(c -> {
+            Map<String, Object> e = new LinkedHashMap<>();
+            e.put("email", c.email());
+            e.put("changedAt", c.changedAt().toString());
+            e.put("notifyUntil", c.notifyUntil().toString());
+            return e;
+        }).toList());
+        // 部署設定的冷卻期（整數小時，跟信裡的寫法同樣捨去不足 1 小時的部分）：後台的說明文字照實際設定顯示
+        m.put("changeCooldownHours", cooldown.duration().toHours());
         m.put("ipAllowlist", store.allowlist(r.id()));
         m.put("ipAllowlistUpdatedAt", r.ipAllowlistUpdatedAt() == null ? null : r.ipAllowlistUpdatedAt().toString());
         List<AddressRow> addresses = store.addresses(r.id());

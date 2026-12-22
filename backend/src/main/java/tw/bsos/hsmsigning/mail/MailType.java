@@ -74,6 +74,21 @@ public enum MailType {
 
         服務窗口"""),
 
+    CONTACT_EMAIL_CHANGED("contact-email-changed", "聯絡 Email 變更", "變更客戶的聯絡 Email 時",
+        "同時寄給新、舊兩個信箱：聯絡 Email 被改掉時，原本的聯絡人仍會知道。舊信箱在冷卻期內繼續收到所有安全通知。",
+        List.of("客戶名稱", "舊Email", "新Email", "時間", "續收期限"), true,
+        "【簽名服務】聯絡 Email 已變更（{{客戶名稱}}）",
+        """
+        貴公司（{{客戶名稱}}）登記在本服務的聯絡 Email 已於 {{時間}} 變更：
+
+        舊 Email：{{舊Email}}
+        新 Email：{{新Email}}
+
+        之後的通知信寄到新 Email；舊 Email 在 {{續收期限}} 前仍會收到簽名地址、憑證、API Key、簽核鎖等安全相關的通知信。
+        若貴公司未曾提出此需求，請立即與服務窗口聯繫。
+
+        服務窗口"""),
+
     CERT_EXPIRING("cert-expiring", "客戶端憑證即將到期", "到期前 30 天、7 天與到期當日各提醒一次，直到更換憑證",
         "提醒客戶技術聯絡人與服務窗口及早換發憑證；憑證過期後該客戶所有 API 呼叫都會被拒絕。",
         List.of("客戶名稱", "到期日", "剩餘天數", "憑證指紋"), true,
@@ -194,6 +209,17 @@ public enum MailType {
 
     public String body() {
         return body;
+    }
+
+    /**
+     * 安全相關的通知信：客戶的憑證、API Key、簽名地址、簽核鎖、服務狀態或聯絡 Email 變了。不能停用、一定寄給客戶技術聯絡人，
+     * 改掉聯絡 Email 後舊信箱在冷卻期內也收得到；讓管理員沒辦法先關掉通知、再動客戶的簽名能力。
+     */
+    public boolean security() {
+        return switch (this) {
+            case ACTIVATION_DONE, ADDRESS_CHANGED, CERT_CHANGED, SIGN_LOCK_CHANGED, KEY_REVOKED, INSTITUTION_STATUS, CONTACT_EMAIL_CHANGED -> true;
+            default -> false;
+        };
     }
 
     public static MailType ofId(String id) {
