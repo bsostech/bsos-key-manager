@@ -303,9 +303,11 @@ export interface PendingChange {
   effectiveAt: string
   /** 客戶提早同意時，簽核鎖要簽的文字（EIP-191） */
   approvalMessage: string
-  /** mock 套用時要的內容；prod 由後端保存，畫面不需要 */
+  /** 簽核鎖變更的簽名地址（其他種類沒有）。畫面用它和 targetId 標出哪一把簽核鎖位址在等移除 */
   address?: string
+  /** 移除簽核鎖位址：那一把的編號；重發啟用碼：啟用碼的編號 */
   targetId?: string
+  /** mock 套用時要的內容；prod 由後端保存，畫面不需要 */
   cert?: { fingerprint: string; expiresAt: string; subject?: string }
 }
 

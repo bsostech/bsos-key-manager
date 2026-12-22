@@ -504,6 +504,14 @@ export async function changeAddress(session: AdminSession, institutionId: string
   const next: SigningAddress = { id: newId('adr'), institutionId, keyId: info.keyId, address: info.address, publicKey: info.publicKey, status: 'active', createdAt: ts, signLock: previous.signLock }
   setState((s) => ({ ...s, addresses: [...s.addresses.map((a) => (a.id === previous.id ? { ...a, status: 'retired' as const, retiredAt: ts } : a)), next] }))
   log(session, '變更簽名地址', `${previous.address} → ${next.address}（HSM 金鑰代號 ${next.keyId}）；原因：${reason.trim() || '未填寫'}${previous.signLock?.keys.length || previous.signLock?.required ? `；簽核鎖設定（${previous.signLock.required ? '要求' : '不要求'}、${previous.signLock.keys.length} 個位址）複製到新地址` : ''}`, target)
+  // 與後端相同：舊地址上還在等的簽核鎖變更不會生效，也不轉到新地址，當下結案（不留到冷卻期結束）
+  for (const c of pendingOf(institutionId).filter((x) => (x.kind === 'sign-lock-disable' || x.kind === 'sign-lock-key-remove') && x.address === previous.address)) {
+    setState((s) => ({ ...s, pendingChanges: s.pendingChanges.filter((x) => x.id !== c.id) }))
+    appendAdminLog({
+      admin: 'system', adminName: '系統', action: PENDING_ACTION[c.kind], ip: '-', result: 'failed', targetId: t.id, targetName: t.name,
+      detail: `待生效的變更沒有生效（變更編號 ${c.id}，簽名地址變更）：${c.summary}；原因：簽名地址已變更`,
+    })
+  }
   return { previous, next }
 }
 

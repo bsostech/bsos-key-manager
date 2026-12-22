@@ -127,7 +127,7 @@
 
 更換憑證、重新產生啟用碼（含恢復時重發）、關閉簽核鎖、移除簽核鎖位址不當下生效：操作成功時登記一筆待生效的變更、產生「待生效變更通知」（`change-pending`，安全通知），冷卻期（部署設定 `CUSTODY_SECURITY_CHANGECOOLDOWN`，預設 24 小時）過了由後端排程（每 30 秒）套用。重新產生啟用碼時撤銷舊 API Key 當下生效，冷卻期只管新啟用碼什麼時候能用。新增簽核鎖位址、開啟簽核鎖、變更地址、撤銷 API Key、停用照舊當下生效。
 
-客戶詳情的 `pendingChanges` 是還在等的變更，依生效時間排序，每筆有 `id`（變更編號，`chg_…`）、`kind`（`cert-replace`、`activation-reissue`、`sign-lock-disable`、`sign-lock-key-remove`）、`summary`、`requestedBy`、`requestedAt`、`effectiveAt`、`approvalMessage`（客戶提早同意時簽核鎖要簽的文字：標頭、客戶編號、變更編號，接著是變更內容，例如新憑證的完整指紋、要移除的簽核鎖位址；登記時算好存在 `pending_change`，驗簽比對同一份，格式見 `docs/openapi.yaml`）。
+客戶詳情的 `pendingChanges` 是還在等的變更，依生效時間排序，每筆有 `id`（變更編號，`chg_…`）、`kind`（`cert-replace`、`activation-reissue`、`sign-lock-disable`、`sign-lock-key-remove`）、`summary`、`address`（簽核鎖變更的簽名地址，其他種類是 `null`）、`targetId`（移除簽核鎖位址是那一把的編號、重發啟用碼是啟用碼的編號，其他是 `null`；後台用它和 `address` 標出哪一把在等移除）、`requestedBy`、`requestedAt`、`effectiveAt`、`approvalMessage`（客戶提早同意時簽核鎖要簽的文字：標頭、客戶編號、變更編號，接著是變更內容，例如新憑證的完整指紋、要移除的簽核鎖位址；登記時算好存在 `pending_change`，驗簽比對同一份，格式見 `docs/openapi.yaml`）。
 
 結束的方式有三種：
 
@@ -137,7 +137,7 @@
 
 取消（含被取代）與下面的結案為失敗，都產生「變更未生效通知」（`change-not-applied`，安全通知），收件人跟「待生效變更通知」相同：客戶技術聯絡人、冷卻期內的舊聯絡 Email，加上這種信設定的指定信箱。
 
-套用時再檢查一次條件：簽名地址已變更（簽核鎖的變更）、新憑證的指紋已登記在別家、簽核鎖位址已移除、要求簽核鎖時會一個都不剩、啟用碼已作廢，都不套用，結案為失敗，記一筆結果 `failed` 的操作紀錄。待生效的變更存在 `pending_change`，應用程式帳號只能新增與結案（UPDATE 只開放狀態與結案欄位），不能刪。
+套用時再檢查一次條件：簽名地址已變更（簽核鎖的變更）、新憑證的指紋已登記在別家、簽核鎖位址已移除、要求簽核鎖時會一個都不剩、啟用碼已作廢，都不套用，結案為失敗，記一筆結果 `failed` 的操作紀錄。變更簽名地址時，舊地址上還在等的簽核鎖變更（關閉簽核鎖、移除簽核鎖位址）在同一個交易裡就結案為失敗並寄「變更未生效通知」，不等到冷卻期結束，也不轉到新地址。客戶用重發的啟用碼完成啟用時，冷卻期已過、排程還沒輪到的那筆重發在同一個交易裡結案為生效，跟排程套用的結果相同。待生效的變更存在 `pending_change`，應用程式帳號只能新增與結案（UPDATE 只開放狀態與結案欄位），不能刪。
 
 ## 簽核鎖（sign-lock）
 
