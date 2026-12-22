@@ -43,6 +43,7 @@ export function InstitutionsPage({ session, onViewCalls }: { session: AdminSessi
           activeCount: keys.filter((k) => k.status === 'active').length,
           activation: activation ? activationStatus(activation) : null,
           certNotice: t.clientCert ? certExpiryNotice(t.clientCert.expiresAt, '憑證') : null,
+          pending: state.pendingChanges.filter((c) => c.institutionId === t.id),
         }
       })
   }, [state, keyword, status])
@@ -68,7 +69,7 @@ export function InstitutionsPage({ session, onViewCalls }: { session: AdminSessi
               </tr>
             </thead>
             <tbody>
-              {rows.map(({ institution: t, displayStatus, address, lockLabel, activeCount, activation, certNotice }) => (
+              {rows.map(({ institution: t, displayStatus, address, lockLabel, activeCount, activation, certNotice, pending }) => (
                 <tr key={t.id} className="group" data-clickable="true" data-selected={selected === t.id} onClick={() => setSelected(t.id)}>
                   <td className="whitespace-nowrap text-[color:var(--text-secondary)]">{t.code}</td>
                   <td className="font-medium whitespace-nowrap">{t.name}</td>
@@ -97,6 +98,11 @@ export function InstitutionsPage({ session, onViewCalls }: { session: AdminSessi
                     <span className="inline-flex items-center gap-2 whitespace-nowrap">
                       <InstitutionStatusBadge status={displayStatus} />
                       {certNotice && <Badge tone={certNotice.tone} title={`客戶端憑證到期日 ${t.clientCert?.expiresAt}`}>{certNotice.label}</Badge>}
+                      {pending.length > 0 && (
+                        <Badge tone="warning" className="cursor-help" title={pending.map((c) => `${c.summary}（${fmtDateTime(c.effectiveAt)} 生效）`).join('\n')}>
+                          {pending.length} 筆待生效
+                        </Badge>
+                      )}
                     </span>
                   </td>
                   <td className="whitespace-nowrap text-[color:var(--text-secondary)]">{fmtDateTime(t.createdAt)}</td>

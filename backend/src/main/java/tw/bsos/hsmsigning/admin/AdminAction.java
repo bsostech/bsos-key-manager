@@ -38,7 +38,9 @@ public enum AdminAction {
     SIGN_LOCK_KEY_ADD("新增簽核鎖位址"),
     SIGN_LOCK_KEY_REMOVE("移除簽核鎖位址"),
     SIGN_LOCK_ENABLE("開啟簽核鎖"),
-    SIGN_LOCK_DISABLE("關閉簽核鎖");
+    SIGN_LOCK_DISABLE("關閉簽核鎖"),
+    /** 取消冷卻期內、還沒生效的變更（換憑證、重發啟用碼、關閉簽核鎖、移除簽核鎖位址）。 */
+    PENDING_CHANGE_CANCEL("取消待生效的變更");
 
     private final String label;
 

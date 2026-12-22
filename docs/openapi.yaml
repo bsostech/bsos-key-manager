@@ -13,7 +13,7 @@ info:
 
     超過任何一種上限都回 429 RATE_LIMITED 並附 Retry-After，依 Retry-After 重送即可。
 
-    - 每家機構每分鐘 600 次，不分用哪把 API Key，兩把輪流呼叫算同一個計數。通過認證之後的每個回應都帶 X-RateLimit-Limit、X-RateLimit-Remaining；啟用（POST /activate）一律不計入；自助凍結（POST /suspend）只有被拒絕的請求（400）計入一次，額度用完時改回 429。這兩個端點的回應都不帶這兩個標頭（只有剛說的 429 帶），認證未通過的回應也不帶。
+    - 每家機構每分鐘 600 次，不分用哪把 API Key，兩把輪流呼叫算同一個計數。通過認證之後的每個回應都帶 X-RateLimit-Limit、X-RateLimit-Remaining；啟用（POST /activate）與待生效的變更（/pending-changes）一律不計入；自助凍結（POST /suspend）只有被拒絕的請求（400）計入一次，額度用完時改回 429。這幾個端點的回應都不帶這兩個標頭（只有剛說的 429 帶），認證未通過的回應也不帶。
     - 每張客戶端憑證每秒 20 次（瞬間最多 40 次）。這種 429 不帶 X-RateLimit 標頭。
     - 自助凍結（POST /suspend）不算在每張憑證的上限內，另依來源 IP 每秒 5 次（瞬間最多 10 次）計算。憑證外洩、他人以該憑證大量呼叫時，貴公司仍可從自己的 IP 凍結。
     - 同一來源 IP 同時最多 20 個進行中的請求。
@@ -42,12 +42,20 @@ tags:
   - name: 簽名
   - name: API Key
   - name: 緊急
+  - name: 待生效的變更
+    description: |
+      更換客戶端憑證、重新產生啟用碼、關閉簽核鎖、移除簽核鎖位址，本服務登記後不會立即生效：先寄「待生效變更通知」給貴公司的技術聯絡人，冷卻期（通常 24 小時，以通知信寫的生效時間為準）過後才生效。重新產生啟用碼時，原有的 API Key 當下就撤銷，冷卻期只管新啟用碼什麼時候能用。
+
+      貴公司提出的變更，可以用這裡的端點提早同意，同意後立即生效。不需要 API Key（重新產生啟用碼時已經撤銷），要拿出的是平常簽名時要拿的東西：目前登記的客戶端憑證；簽名地址開啟簽核鎖時，另附登記的每一個簽核鎖對這筆變更的簽名。拿不出來（例如舊憑證已過期、簽核鎖私鑰遺失）就等到生效時間。
+
+      不是貴公司提出的變更，請立即聯繫服務窗口在生效前取消；這裡沒有拒絕的端點。
 
 paths:
   /activate:
     post:
       tags: [啟用]
       summary: 以一次性啟用碼換取第一把 API Key（不需 X-API-Key；來源 IP 須在白名單內）
+      description: 重新產生的啟用碼在通知信寫的生效時間之前不能用，回 409 `ACTIVATION_CODE_NOT_YET_VALID`；72 小時的效期從生效時間起算。貴公司提出的重發可以先以 `POST /pending-changes/{id}/approve` 提早同意。
       security: []
       requestBody:
         required: true
@@ -348,6 +356,65 @@ paths:
         '500': { $ref: '#/components/responses/InternalError' }
         '503': { $ref: '#/components/responses/ConcurrentOperation' }
 
+  /pending-changes:
+    get:
+      tags: [待生效的變更]
+      summary: 列出還沒生效的變更（不需 X-API-Key；以客戶端憑證識別，來源 IP 須在白名單內）
+      security: []
+      responses:
+        '200':
+          description: OK（依生效時間排序；沒有時是空陣列）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/PendingChange' } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/TooManyActivations' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /pending-changes/{id}/approve:
+    post:
+      tags: [待生效的變更]
+      summary: 提早同意一筆待生效的變更，同意後立即生效（不需 X-API-Key；以目前登記的客戶端憑證識別）
+      description: |
+        簽名地址開啟簽核鎖時，`approvals` 要有登記的每一個簽核鎖（要移除的那一個也算）對 `approval.message` 的 EIP-191（personal_sign）簽名，缺任一個回 403 `LOCK_APPROVAL_INSUFFICIENT`；沒開啟時不用附。
+        `approval.message` 是多行文字（以 `\n` 分隔、沒有結尾換行）：前三行是 `Key Manager change approval`、`Customer: <customerCode>`、`Change: <變更編號>`，之後是變更內容：
+        `Action: <變更種類>`，再依種類加上 `New certificate SHA-256: <新憑證指紋，64 碼大寫十六進位>`（更換客戶端憑證）、`New activation code ends with: <新啟用碼末 4 碼>`（重新產生啟用碼）、
+        `Signing address: <簽名地址>`（關閉簽核鎖、移除簽核鎖位址）、`Sign lock address: <要移除的簽核鎖位址>`（移除簽核鎖位址）。請先核對這些內容再簽；文字以 `GET /v1/pending-changes` 回的為準，原樣簽署。
+        生效時條件已不成立（例如簽名地址已變更、簽核鎖位址已移除）時回 200，`status` 是 `failed`，變更沒有生效。
+      security: []
+      parameters:
+        - { name: id, in: path, required: true, description: 變更編號（通知信裡的「變更編號」）, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                approvals: { type: array, maxItems: 10, items: { type: string, pattern: '^0x[0-9a-fA-F]{130}$' }, description: 簽核鎖對 approval.message 的簽名；沒開啟簽核鎖時不用附 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string, example: chg_7k3m9x2p4q8w }
+                  kind: { $ref: '#/components/schemas/PendingChangeKind' }
+                  summary: { type: string }
+                  status: { type: string, enum: [applied, failed], description: applied＝已生效；failed＝條件已不成立，沒有生效 }
+                  closedAt: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyActivations' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/ConcurrentOperation' }
+
 components:
   securitySchemes:
     ApiKey:
@@ -365,8 +432,8 @@ components:
     BadRequest: { description: INVALID_JSON／INVALID_REQUEST／INVALID_ACTIVATION_CODE／INVALID_LOCK_SIGNATURE, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     Unauthorized: { description: UNAUTHORIZED／KEY_REVOKED／KEY_EXPIRED, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     Forbidden: { description: INSTITUTION_SUSPENDED／FORBIDDEN_IP／CLIENT_CERT_REQUIRED／CLIENT_CERT_MISMATCH／CLIENT_CERT_EXPIRED／LOCK_APPROVAL_INSUFFICIENT, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-    NotFound: { description: NOT_FOUND／ADDRESS_NOT_FOUND／SIGN_REQUEST_NOT_FOUND／KEY_NOT_FOUND, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-    Conflict: { description: ACTIVATION_CODE_USED／ACTIVATION_CODE_EXPIRED／IDEMPOTENCY_CONFLICT／KEY_NOT_ACTIVE／LAST_KEY_CANNOT_REVOKE／KEY_ALREADY_REVOKED, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    NotFound: { description: NOT_FOUND／ADDRESS_NOT_FOUND／SIGN_REQUEST_NOT_FOUND／KEY_NOT_FOUND／CHANGE_NOT_FOUND, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Conflict: { description: ACTIVATION_CODE_USED／ACTIVATION_CODE_EXPIRED／ACTIVATION_CODE_NOT_YET_VALID／CHANGE_NOT_PENDING／IDEMPOTENCY_CONFLICT／KEY_NOT_ACTIVE／LAST_KEY_CANNOT_REVOKE／KEY_ALREADY_REVOKED, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     AddressRetired: { description: ADDRESS_RETIRED（地址已變更，改用 active 地址）, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     RateLimited: { description: RATE_LIMITED（每家機構每分鐘 600 次、每張客戶端憑證每秒 20 次，或同一來源 IP 同時超過 20 個進行中的請求；超過後等 Retry-After 秒。後兩種由閘道回應，只帶 Retry-After，不帶 X-RateLimit 標頭）, headers: { Retry-After: { $ref: '#/components/headers/RetryAfter' }, X-RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }, X-RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' } }, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     SuspendRateLimited: { description: RATE_LIMITED（同一來源 IP 每秒 5 次、瞬間最多 10 次，或同一來源 IP 同時超過 20 個進行中的請求，這兩種由閘道回應，只帶 Retry-After；不合法的請求把每家機構每分鐘 600 次的額度用完時也回 429，才帶 X-RateLimit 標頭。這個端點不算在每張客戶端憑證每秒 20 次的上限內）, headers: { Retry-After: { $ref: '#/components/headers/RetryAfter' }, X-RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }, X-RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' } }, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
@@ -374,6 +441,27 @@ components:
     InternalError: { description: INTERNAL_ERROR（系統內部錯誤；附 X-Request-Id 聯繫服務窗口）, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     ConcurrentOperation: { description: CONCURRENT_OPERATION, headers: { Retry-After: { $ref: '#/components/headers/RetryAfter' } }, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
   schemas:
+    PendingChangeKind:
+      type: string
+      enum: [cert-replace, activation-reissue, sign-lock-disable, sign-lock-key-remove]
+      description: cert-replace＝更換客戶端憑證；activation-reissue＝重新產生啟用碼（新啟用碼開始可以使用）；sign-lock-disable＝關閉簽核鎖；sign-lock-key-remove＝移除簽核鎖位址
+    PendingChange:
+      type: object
+      properties:
+        id: { type: string, example: chg_7k3m9x2p4q8w }
+        kind: { $ref: '#/components/schemas/PendingChangeKind' }
+        summary: { type: string, example: '更換客戶端憑證：新憑證指紋 3FA1C62E9B0D7A4F…，到期 2027-10-24' }
+        requestedAt: { type: string, format: date-time }
+        effectiveAt: { type: string, format: date-time, description: 冷卻期結束、自動生效的時間 }
+        approval:
+          type: object
+          properties:
+            message:
+              type: string
+              description: 提早同意時簽核鎖要簽的文字，含客戶編號、變更編號與變更內容（格式見提早同意的端點）
+              example: "Key Manager change approval\nCustomer: IN-0001\nChange: chg_7k3m9x2p4q8w\nAction: remove sign lock address\nSigning address: 0x347b08e8b2a1c5d9e7f6a3b2c1d0e9f8a7b6c5d4\nSign lock address: 0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc"
+            signLockRequired: { type: boolean, description: 目前的簽名地址是否開啟簽核鎖（開啟時同意要附簽核鎖簽名） }
+            lockAddresses: { type: array, items: { type: string }, description: 要簽的簽核鎖位址（每一個都要）；沒開啟時是空陣列 }
     Error:
       type: object
       properties:

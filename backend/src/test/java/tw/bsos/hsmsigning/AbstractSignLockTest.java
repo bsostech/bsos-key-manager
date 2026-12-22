@@ -146,6 +146,11 @@ abstract class AbstractSignLockTest extends AdminTestBase {
         assertThat(status(putLock(c, true))).isEqualTo(200);
     }
 
+    /** 移除位址與關閉簽核鎖走冷卻期：撥過冷卻期、套用到期的變更（閒置會登出，重新登入）。 */
+    void elapseCooldown() throws Exception {
+        in = afterCooldown();
+    }
+
     String errorMessage(MvcResult r) throws Exception {
         return body(r).get("error").get("message").asString();
     }
@@ -338,8 +343,9 @@ abstract class AbstractSignLockTest extends AdminTestBase {
         assertError(send(sign(moved, hash, null, null)), 403, "LOCK_APPROVAL_INSUFFICIENT");
         assertThat(hsm.signCalls.get()).as("沒送 HSM").isZero();
 
-        // 後台關閉後照現行流程簽名
+        // 後台關閉（冷卻期過後生效）後照現行流程簽名
         okDetail(moved, putLock(moved, false));
+        elapseCooldown();
         assertThat(okSign(sign(moved, hash, null, null)).get("approvedBy")).isEmpty();
     }
 
@@ -473,6 +479,7 @@ abstract class AbstractSignLockTest extends AdminTestBase {
         // 同一個位址不重複；用過的綁定文字作廢（移除後也不能拿舊的那段再登記）
         assertAdminError(addLock(c, A, null), 409, "LOCK_KEY_ALREADY_REGISTERED");
         okDetail(c, removeLock(c, key.get("id").asString(), PASSWORD));
+        elapseCooldown();
         MvcResult reused = addLock(c, addJson(PASSWORD, A.address(), null, challenge, A.signText(challenge)));
         assertAdminError(reused, 400, "LOCK_PROOF_INVALID");
         assertThat(body(reused).get("error").get("message").asString()).contains("使用過");
@@ -539,18 +546,29 @@ abstract class AbstractSignLockTest extends AdminTestBase {
         assertAdminError(same, 409, "INVALID_STATE");
         assertThat(errorMessage(same)).isEqualTo("簽核鎖設定沒有變更。");
 
-        // 要求時可以移除，只要至少留一個；留下的就夠
-        assertThat(lockAddressesOf(okDetail(c, removeLock(c, keyIdOf(c, A), PASSWORD)))).containsExactlyInAnyOrder(B.address(), C.address());
+        // 要求時可以移除，只要至少留一個；留下的就夠。移除走冷卻期：申請當下還要 A 簽，過了才拿掉
+        JsonNode requested = okDetail(c, removeLock(c, keyIdOf(c, A), PASSWORD));
+        assertThat(lockAddressesOf(requested)).as("還沒生效").containsExactlyInAnyOrder(A.address(), B.address(), C.address());
+        assertThat(requested.get("pendingChanges")).hasSize(1);
+        assertThat(requested.get("pendingChanges").get(0).get("kind").asString()).isEqualTo("sign-lock-key-remove");
+        assertThat(mails(c.id(), "sign-lock-changed")).as("生效時才寄簽核鎖設定變更").hasSize(mailsBefore + 1);
+        assertThat(mails(c.id(), "change-pending")).hasSize(1);
+        String early = digest("before remove takes effect");
+        assertError(send(sign(c, early, null, approvals(c, early, B, C))), 403, "LOCK_APPROVAL_INSUFFICIENT");
+        elapseCooldown();
+        assertThat(lockAddressesOf(detail(c.id()))).containsExactlyInAnyOrder(B.address(), C.address());
         String hash = digest("after remove");
         assertThat(strings(okSign(sign(c, hash, null, approvals(c, hash, B, C))).get("approvedBy"))).containsExactlyElementsOf(sorted(B.address(), C.address()));
         assertAdminError(removeLock(c, "slk_nope", PASSWORD), 404, "LOCK_KEY_NOT_FOUND");
         assertAdminError(removeLock(c, keyIdOf(c, B), WRONG), 401, "PASSWORD_INVALID");
         assertThat(logRows("SIGN_LOCK_KEY_REMOVE", "failed")).isEqualTo(1);
         okDetail(c, removeLock(c, keyIdOf(c, B), PASSWORD));
+        assertAdminError(removeLock(c, keyIdOf(c, B), PASSWORD), 409, "CHANGE_PENDING");
         MvcResult last = removeLock(c, keyIdOf(c, C), PASSWORD);
-        assertAdminError(last, 409, "LOCK_KEY_COUNT_INVALID");   // 要求時不能移除最後一個
+        assertAdminError(last, 409, "LOCK_KEY_COUNT_INVALID");   // 要求時不能移除最後一個（在等移除的 B 也算拿掉了）
         assertThat(errorMessage(last)).isEqualTo("這個簽名地址要求簽核鎖，至少要留一個簽核鎖位址；要全部移除請先關閉簽核鎖。");
-        assertThat(logRows("SIGN_LOCK_KEY_REMOVE", "ok")).isEqualTo(2);
+        elapseCooldown();
+        assertThat(logRows("SIGN_LOCK_KEY_REMOVE", "ok")).as("兩次申請、兩次生效").isEqualTo(4);
 
         // 要求時新增的位址立即生效：原本的簽名不再足夠
         assertThat(status(addLock(c, A, "經辦"))).isEqualTo(200);
@@ -561,11 +579,16 @@ abstract class AbstractSignLockTest extends AdminTestBase {
         assertThat(strings(okSign(sign(c, hash2, null, approvals(c, hash2, C, A))).get("approvedBy"))).containsExactlyElementsOf(sorted(A.address(), C.address()));
 
         JsonNode off = okDetail(c, putLock(c, false)).get("signLock");
-        assertThat(off.get("required").asBoolean()).isFalse();
-        assertThat(logRows("SIGN_LOCK_DISABLE", "ok")).isEqualTo(1);
-        assertThat(app().queryForObject("select detail from custody.admin_log where seq > ? and action = 'SIGN_LOCK_DISABLE'", String.class, logBase)).startsWith("關閉，簽名地址 ");
+        assertThat(off.get("required").asBoolean()).as("關閉也走冷卻期").isTrue();
+        assertAdminError(putLock(c, false), 409, "CHANGE_PENDING");
+        elapseCooldown();
+        assertThat(detail(c.id()).get("signLock").get("required").asBoolean()).isFalse();
+        assertThat(logRows("SIGN_LOCK_DISABLE", "ok")).as("申請一筆、生效一筆").isEqualTo(2);
+        assertThat(app().queryForObject("select detail from custody.admin_log where seq > ? and action = 'SIGN_LOCK_DISABLE' and admin = 'admin'", String.class, logBase))
+            .startsWith("待生效（冷卻期 24 小時，").contains("關閉，簽名地址 ");
         okDetail(c, removeLock(c, keyIdOf(c, C), PASSWORD));   // 不要求時可以移除到 0 個
         okDetail(c, removeLock(c, keyIdOf(c, A), PASSWORD));
+        elapseCooldown();
         assertThat(detail(c.id()).get("signLock").get("keys")).isEmpty();
 
         List<String> bodies = mails(c.id(), "sign-lock-changed").stream().map(m -> (String) m.get("body")).toList();
@@ -622,6 +645,7 @@ abstract class AbstractSignLockTest extends AdminTestBase {
 
         // 之後的操作只動新地址：舊地址的設定不變
         assertThat(status(putLock(moved, false))).isEqualTo(200);
+        elapseCooldown();
         assertThat(app().queryForObject("select required from custody.address_sign_lock where address = ?", Boolean.class, c.address())).isTrue();
         assertThat(app().queryForObject("select required from custody.address_sign_lock where address = ?", Boolean.class, next)).isFalse();
     }

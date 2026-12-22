@@ -50,7 +50,12 @@ final class Approvals {
 
     /** 逐一還原簽名者（小寫地址，順序同請求）。v 不合法、r 或 s 超出範圍、還原不出公鑰：400 INVALID_LOCK_SIGNATURE。 */
     static List<String> recover(List<String> signatures, String address, String digest) {
-        byte[] hash = Secp256k1.personalMessageHash(message(address, digest));
+        return recoverPersonal(signatures, message(address, digest));
+    }
+
+    /** 對任意訊息的 EIP-191 簽名逐一還原簽名者（提早同意待生效的變更也用它）。錯誤同 {@link #recover}。 */
+    static List<String> recoverPersonal(List<String> signatures, byte[] message) {
+        byte[] hash = Secp256k1.personalMessageHash(message);
         List<String> signers = new ArrayList<>();
         for (int i = 0; i < signatures.size(); i++) {
             try {

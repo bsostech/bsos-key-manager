@@ -12,9 +12,10 @@ import { recoverBindingSigner } from './sign-lock'
 import { bindingProblem, LOCK_ADDRESS_RE, LOCK_NOTE_MAX, MAX_LOCK_KEYS, NO_SIGN_LOCK, shortAddress } from '@/lib/sign-lock'
 import { ACTIVATION_HOURS, CHANGE_COOLDOWN_HOURS, IDLE_TIMEOUT_MINUTES, LOCK_POLICY, expireGraceKey, PasswordError, RESCUE_BACKUP_COUNT, formatFingerprint, nextInstitutionCode, normalizeFingerprint, passwordProblems } from '@/api/shared'
 import type { CompleteLoginResult, LoginFailure, LoginResult, NewInstitutionInput, RescueKit, RescueStatus, SecondFactor, SystemHealth } from '@/api/shared'
+import type { ActivationIssued } from '@/api/types'
 import { fmtDateTime, isValidEmail, todayTpe } from '@/lib/format'
 import { cleanProfile, profileProblems, type Profile } from '@/lib/institution-profile'
-import type { ActivationCode, AdminAction, AdminLog, AdminSession, ClientCert, Hex, Institution, MailNotification, SignLock, SigningAddress } from './types'
+import type { ActivationCode, AdminAction, AdminLog, AdminSession, ClientCert, Hex, Institution, MailNotification, PendingChange, PendingChangeKind, SignLock, SigningAddress } from './types'
 import brand from '@brand/brand.json'
 
 /** 示範帳號。只有一個管理員。 */
@@ -475,7 +476,7 @@ export async function suspendInstitution(session: AdminSession, id: string, reas
  * 恢復客戶：高風險，再驗密碼。客戶因懷疑外洩而自助凍結時，原有 API Key 不應再用，
  * 預設一併撤銷全部 API Key 並重發啟用碼（reissue），讓客戶以新啟用碼重新開始。
  */
-export async function resumeInstitution(session: AdminSession, id: string, password: string, reissue: boolean): Promise<{ activationCode: string; expiresAt: string } | null> {
+export async function resumeInstitution(session: AdminSession, id: string, password: string, reissue: boolean): Promise<ActivationIssued | null> {
   const t = getState().institutions.find((x) => x.id === id)
   if (!t) throw new Error('客戶不存在')
   const target = { id, name: t.name }
@@ -503,27 +504,43 @@ export async function changeAddress(session: AdminSession, institutionId: string
   const next: SigningAddress = { id: newId('adr'), institutionId, keyId: info.keyId, address: info.address, publicKey: info.publicKey, status: 'active', createdAt: ts, signLock: previous.signLock }
   setState((s) => ({ ...s, addresses: [...s.addresses.map((a) => (a.id === previous.id ? { ...a, status: 'retired' as const, retiredAt: ts } : a)), next] }))
   log(session, '變更簽名地址', `${previous.address} → ${next.address}（HSM 金鑰代號 ${next.keyId}）；原因：${reason.trim() || '未填寫'}${previous.signLock?.keys.length || previous.signLock?.required ? `；簽核鎖設定（${previous.signLock.required ? '要求' : '不要求'}、${previous.signLock.keys.length} 個位址）複製到新地址` : ''}`, target)
+  // 與後端相同：舊地址上還在等的簽核鎖變更不會生效，也不轉到新地址，當下結案（不留到冷卻期結束）
+  for (const c of pendingOf(institutionId).filter((x) => (x.kind === 'sign-lock-disable' || x.kind === 'sign-lock-key-remove') && x.address === previous.address)) {
+    setState((s) => ({ ...s, pendingChanges: s.pendingChanges.filter((x) => x.id !== c.id) }))
+    appendAdminLog({
+      admin: 'system', adminName: '系統', action: PENDING_ACTION[c.kind], ip: '-', result: 'failed', targetId: t.id, targetName: t.name,
+      detail: `待生效的變更沒有生效（變更編號 ${c.id}，簽名地址變更）：${c.summary}；原因：簽名地址已變更`,
+    })
+  }
   return { previous, next }
 }
 
-/** 更換客戶端憑證（換發、到期、外洩）：高風險，再驗密碼。 */
+/**
+ * 更換客戶端憑證（換發、到期、外洩）：高風險，再驗密碼。與後端相同：不當下生效，登記待生效的變更，
+ * 冷卻期過了（或客戶用目前的憑證提早同意）才換。同一家客戶同時只能有一筆待生效的憑證更換。
+ */
 export async function replaceClientCert(session: AdminSession, institutionId: string, cert: { fingerprint: string; expiresAt: string; subject?: string }, password: string) {
+  applyDueChanges()
   const t = getState().institutions.find((x) => x.id === institutionId)
   if (!t) throw new Error('客戶不存在')
   const target = { id: institutionId, name: t.name }
   refuseExpiredCert(cert.expiresAt)
   await requirePassword(session, password, '更換客戶端憑證', target)
   refuseCertInUse(cert.fingerprint, institutionId)
-  const next: ClientCert = { fingerprint: normalizeFingerprint(cert.fingerprint), expiresAt: cert.expiresAt, subject: cert.subject?.trim() || undefined, registeredAt: now() }
-  setState((s) => ({ ...s, institutions: s.institutions.map((x) => (x.id === institutionId ? { ...x, clientCert: next, updatedAt: now() } : x)) }))
-  log(session, '更換客戶端憑證', `${t.clientCert ? formatFingerprint(t.clientCert.fingerprint).slice(0, 23) : '—'}… → ${formatFingerprint(next.fingerprint).slice(0, 23)}…，到期 ${next.expiresAt}`, target)
+  const fingerprint = normalizeFingerprint(cert.fingerprint)
+  if (t.clientCert?.fingerprint === fingerprint) throw new PasswordError('這張憑證就是目前登記的憑證。')
+  if (pendingOf(institutionId).some((c) => c.kind === 'cert-replace')) throw new PasswordError('已經有一筆待生效的憑證更換；要改內容請先取消那一筆。')
+  const c = scheduleChange(session, t, 'cert-replace', `更換客戶端憑證：新憑證指紋 ${fingerprint.slice(0, 16)}…，到期 ${cert.expiresAt}`,
+    APPROVAL_DETAILS.cert(fingerprint), { cert: { fingerprint, expiresAt: cert.expiresAt, subject: cert.subject?.trim() || undefined } })
+  log(session, '更換客戶端憑證', `待生效（${scheduledNote(c)}）：${t.clientCert ? formatFingerprint(t.clientCert.fingerprint).slice(0, 23) : '—'}… → ${formatFingerprint(fingerprint).slice(0, 23)}…，到期 ${cert.expiresAt}`, target)
 }
 
 /**
  * 重新產生啟用碼：客戶遺失 API Key、啟用碼過期或懷疑外洩時使用。
  * 會撤銷客戶所有仍可用的 API Key、作廢未使用的啟用碼，另發一組新碼。高風險，再驗密碼。
  */
-export async function regenerateActivationCode(session: AdminSession, institutionId: string, password: string): Promise<{ activationCode: string; expiresAt: string }> {
+export async function regenerateActivationCode(session: AdminSession, institutionId: string, password: string): Promise<ActivationIssued> {
+  applyDueChanges()
   const t = getState().institutions.find((x) => x.id === institutionId)
   if (!t) throw new Error('客戶不存在')
   const target = { id: institutionId, name: t.name }
@@ -531,11 +548,18 @@ export async function regenerateActivationCode(session: AdminSession, institutio
   return reissueActivation(session, institutionId, target)
 }
 
-/** 撤銷客戶所有仍可用的 API Key、作廢未使用的啟用碼，另發一組新碼；呼叫端已通過密碼閘門。 */
-async function reissueActivation(session: AdminSession, institutionId: string, target: { id: string; name: string }): Promise<{ activationCode: string; expiresAt: string }> {
+/**
+ * 撤銷客戶所有仍可用的 API Key、作廢未使用的啟用碼（當下生效），另發一組新碼；呼叫端已通過密碼閘門。
+ * 與後端相同：新啟用碼冷卻期過了（或客戶提早同意）才能用，72 小時從那時起算；還在等的上一次重發一併結案。
+ */
+async function reissueActivation(session: AdminSession, institutionId: string, target: { id: string; name: string }): Promise<ActivationIssued> {
   const ts = now()
-  const { record, code } = await issueActivation(institutionId, session)
+  const usableFrom = new Date(Date.parse(ts) + CHANGE_COOLDOWN_HOURS * 3_600_000).toISOString()
+  const issued = await issueActivation(institutionId, session)
+  const record: ActivationCode = { ...issued.record, usableFrom, expiresAt: new Date(Date.parse(usableFrom) + ACTIVATION_HOURS * 3_600_000).toISOString() }
   const revoked: string[] = []
+  // 還在等的上一次重發被這次取代：與後端相同，自動取消並記一筆「取消待生效的變更」
+  const superseded = pendingOf(institutionId).filter((c) => c.kind === 'activation-reissue')
   setState((s) => ({
     ...s,
     apiKeys: s.apiKeys.map((k) => {
@@ -545,9 +569,13 @@ async function reissueActivation(session: AdminSession, institutionId: string, t
       return { ...k, status: 'revoked' as const, revokedAt: ts, revokedBy: 'admin' as const, graceUntil: undefined }
     }),
     activationCodes: [record, ...s.activationCodes.map((c) => (c.institutionId === institutionId && c.status === 'pending' ? { ...c, status: 'superseded' as const } : c))],
+    pendingChanges: s.pendingChanges.filter((c) => !(c.institutionId === institutionId && c.kind === 'activation-reissue')),
   }))
-  log(session, '產生啟用碼', `${record.hint}，${ACTIVATION_HOURS} 小時內有效${revoked.length ? `；撤銷 ${revoked.join('、')}` : ''}`, target)
-  return { activationCode: code, expiresAt: record.expiresAt }
+  for (const old of superseded) log(session, '取消待生效的變更', `${old.summary}（變更編號 ${old.id}）；被新的啟用碼取代，自動取消`, target)
+  const t = getState().institutions.find((x) => x.id === institutionId)!
+  const c = scheduleChange(session, t, 'activation-reissue', `重新產生啟用碼：新啟用碼 ${record.hint} 開始可以使用`, APPROVAL_DETAILS.activation(issued.code.slice(-4)), { targetId: record.id })
+  log(session, '產生啟用碼', `${record.hint}，${fmtDateTime(usableFrom)} 起 ${ACTIVATION_HOURS} 小時內有效（${scheduledNote(c)}）${revoked.length ? `；撤銷 ${revoked.join('、')}` : ''}`, target)
+  return { activationCode: issued.code, expiresAt: record.expiresAt, usableFrom }
 }
 
 export async function revokeApiKey(session: AdminSession, institutionId: string, keyId: string, password: string) {
@@ -607,32 +635,144 @@ export async function addSignLockKey(session: AdminSession, institutionId: strin
   log(session, '新增簽核鎖位址', `${lockAddress}${note ? `（${note}）` : ''}，簽名地址 ${shortAddress(addr.address)}`, target)
 }
 
-/** 移除簽核鎖位址：要求簽核鎖時至少要留一個（要全部移除先關閉簽核鎖）。高風險，再驗密碼。 */
+/**
+ * 移除簽核鎖位址：與後端相同，走冷卻期，過了才移除。要求簽核鎖時至少要留一個（在等移除的也算拿掉了；要全部移除先關閉簽核鎖）。
+ * 高風險，再驗密碼。
+ */
 export async function removeSignLockKey(session: AdminSession, institutionId: string, keyId: string, password: string) {
-  const { target } = targetOf(institutionId)
+  applyDueChanges()
+  const { t, target } = targetOf(institutionId)
   await requirePassword(session, password, '移除簽核鎖位址', target)
   const addr = activeAddressOf(institutionId)
   const lock = addr.signLock ?? NO_SIGN_LOCK
   const key = lock.keys.find((k) => k.id === keyId)
   if (!key) throw new PasswordError('簽核鎖位址不存在或已移除')
-  if (lock.required && lock.keys.length <= 1) throw new PasswordError('這個簽名地址要求簽核鎖，至少要留一個簽核鎖位址；要全部移除請先關閉簽核鎖。')
-  const ts = now()
-  saveSignLock(addr.id, { ...lock, keys: lock.keys.filter((k) => k.id !== keyId), updatedAt: ts })
-  log(session, '移除簽核鎖位址', `${key.lockAddress}${key.note ? `（${key.note}）` : ''}，簽名地址 ${shortAddress(addr.address)}`, target)
+  const removing = pendingOf(institutionId).filter((c) => c.kind === 'sign-lock-key-remove' && c.address === addr.address)
+  if (removing.some((c) => c.targetId === keyId)) throw new PasswordError('這個簽核鎖位址已經在等移除。')
+  if (lock.required && lock.keys.length - removing.length <= 1) throw new PasswordError('這個簽名地址要求簽核鎖，至少要留一個簽核鎖位址；要全部移除請先關閉簽核鎖。')
+  const what = `${key.lockAddress}${key.note ? `（${key.note}）` : ''}`
+  const c = scheduleChange(session, t, 'sign-lock-key-remove', `移除簽核鎖位址 ${what}`, APPROVAL_DETAILS.keyRemove(addr.address, key.lockAddress), { address: addr.address, targetId: keyId })
+  log(session, '移除簽核鎖位址', `待生效（${scheduledNote(c)}）：${what}，簽名地址 ${shortAddress(addr.address)}`, target)
 }
 
-/** 開啟或關閉簽核鎖：開啟後，登記的每一個簽核鎖都要簽。高風險，再驗密碼；記一筆。 */
+/** 開啟或關閉簽核鎖：開啟立即生效（登記的每一個簽核鎖都要簽）；關閉與後端相同走冷卻期。高風險，再驗密碼；記一筆。 */
 export async function updateSignLock(session: AdminSession, institutionId: string, input: { required: boolean }, password: string) {
-  const { target } = targetOf(institutionId)
+  applyDueChanges()
+  const { t, target } = targetOf(institutionId)
   await requirePassword(session, password, input.required ? '開啟簽核鎖' : '關閉簽核鎖', target)
   const addr = activeAddressOf(institutionId)
   const lock = addr.signLock ?? NO_SIGN_LOCK
   if (lock.required === input.required) throw new PasswordError('簽核鎖設定沒有變更。')
   if (input.required && lock.keys.length === 0) throw new PasswordError('還沒有登記簽核鎖位址，不能開啟。')
-  const ts = now()
-  saveSignLock(addr.id, { ...lock, required: input.required, updatedAt: ts })
   const where = `簽名地址 ${shortAddress(addr.address)}`
-  log(session, input.required ? '開啟簽核鎖' : '關閉簽核鎖', input.required ? `開啟（登記 ${lock.keys.length} 個，每一個都要簽），${where}` : `關閉，${where}`, target)
+  if (!input.required) {
+    if (pendingOf(institutionId).some((c) => c.kind === 'sign-lock-disable')) throw new PasswordError('已經有一筆待生效的關閉簽核鎖。')
+    const c = scheduleChange(session, t, 'sign-lock-disable', `關閉簽核鎖（${where}）`, APPROVAL_DETAILS.lockDisable(addr.address), { address: addr.address })
+    log(session, '關閉簽核鎖', `待生效（${scheduledNote(c)}）：關閉，${where}`, target)
+    return
+  }
+  const ts = now()
+  saveSignLock(addr.id, { ...lock, required: true, updatedAt: ts })
+  log(session, '開啟簽核鎖', `開啟（登記 ${lock.keys.length} 個，每一個都要簽），${where}`, target)
+}
+
+function pendingOf(institutionId: string): PendingChange[] {
+  return getState().pendingChanges.filter((c) => c.institutionId === institutionId)
+}
+
+/**
+ * 客戶提早同意時，簽核鎖要簽的文字（與後端 PendingChangeService.approvalMessage 相同）：標頭、客戶編號、變更編號，
+ * 接著是變更內容（details，各種變更的寫法見 APPROVAL_DETAILS）。登記時算好存在變更裡，驗簽比對那一份。
+ */
+export function approvalMessage(customerCode: string, changeId: string, details: string[]): string {
+  return [`Key Manager change approval`, `Customer: ${customerCode}`, `Change: ${changeId}`, ...details].join('\n')
+}
+
+/** 同意文字裡描述變更內容的幾行，與後端相同。 */
+const APPROVAL_DETAILS = {
+  cert: (fingerprint: string) => ['Action: replace client certificate', `New certificate SHA-256: ${fingerprint}`],
+  activation: (codeLast4: string) => ['Action: reissue activation code', `New activation code ends with: ${codeLast4}`],
+  lockDisable: (address: string) => ['Action: turn off sign lock', `Signing address: ${address}`],
+  keyRemove: (address: string, lockAddress: string) => ['Action: remove sign lock address', `Signing address: ${address}`, `Sign lock address: ${lockAddress}`],
+}
+
+function scheduleChange(session: AdminSession, t: Institution, kind: PendingChangeKind, summary: string, details: string[], extra: Pick<PendingChange, 'address' | 'targetId' | 'cert'>): PendingChange {
+  const ts = now()
+  const id = newId('chg')
+  const c: PendingChange = {
+    id, institutionId: t.id, kind, summary, requestedBy: session.username, requestedAt: ts,
+    effectiveAt: new Date(Date.parse(ts) + CHANGE_COOLDOWN_HOURS * 3_600_000).toISOString(), approvalMessage: approvalMessage(t.code, id, details), ...extra,
+  }
+  setState((s) => ({ ...s, pendingChanges: [...s.pendingChanges, c] }))
+  return c
+}
+
+function scheduledNote(c: PendingChange): string {
+  return `冷卻期 ${CHANGE_COOLDOWN_HOURS} 小時，${fmtDateTime(c.effectiveAt)} 生效（變更編號 ${c.id}）`
+}
+
+const PENDING_ACTION: Record<PendingChangeKind, AdminAction> = {
+  'cert-replace': '更換客戶端憑證', 'activation-reissue': '產生啟用碼', 'sign-lock-disable': '關閉簽核鎖', 'sign-lock-key-remove': '移除簽核鎖位址',
+}
+
+/**
+ * 套用一筆待生效的變更（時間到了，或客戶提早同意）。與後端相同：條件不成立（簽名地址已變更、位址已移除…）就不套用，
+ * 記一筆失敗的操作紀錄。回傳 applied 或 failed。
+ */
+export function applyPendingChange(c: PendingChange, by: 'system' | 'institution'): 'applied' | 'failed' {
+  const ts = now()
+  const why = by === 'system' ? '冷卻期到期' : '客戶提早同意'
+  const t = getState().institutions.find((x) => x.id === c.institutionId)
+  let failure: string | undefined
+  const addr = getState().addresses.find((a) => a.institutionId === c.institutionId && a.status === 'active')
+  if (!t) failure = '客戶不存在'
+  else if (c.kind === 'cert-replace' && c.cert) {
+    if (getState().institutions.some((x) => x.id !== t.id && x.clientCert?.fingerprint === c.cert!.fingerprint)) failure = '新憑證的指紋已登記在另一家客戶'
+    else setState((s) => ({ ...s, institutions: s.institutions.map((x) => (x.id === t.id ? { ...x, clientCert: { ...c.cert!, registeredAt: ts }, updatedAt: ts } : x)) }))
+  } else if (c.kind === 'activation-reissue') {
+    const code = getState().activationCodes.find((a) => a.id === c.targetId)
+    if (!code || code.status !== 'pending') failure = '啟用碼已作廢或已使用'
+    else if (!code.usableFrom || code.usableFrom > ts) {
+      const expiresAt = new Date(Date.parse(ts) + ACTIVATION_HOURS * 3_600_000).toISOString()
+      setState((s) => ({ ...s, activationCodes: s.activationCodes.map((a) => (a.id === code.id ? { ...a, usableFrom: ts, expiresAt } : a)) }))
+    }
+  } else if (!addr || addr.address !== c.address) failure = '簽名地址已變更'
+  else {
+    const lock = addr.signLock ?? NO_SIGN_LOCK
+    if (c.kind === 'sign-lock-disable') saveSignLock(addr.id, { ...lock, required: false, updatedAt: ts })
+    else if (!lock.keys.some((k) => k.id === c.targetId)) failure = '簽核鎖位址已移除'
+    else if (lock.required && lock.keys.length <= 1) failure = '簽名地址要求簽核鎖，至少要留一個簽核鎖位址'
+    else saveSignLock(addr.id, { ...lock, keys: lock.keys.filter((k) => k.id !== c.targetId), updatedAt: ts })
+  }
+  setState((s) => ({ ...s, pendingChanges: s.pendingChanges.filter((x) => x.id !== c.id) }))
+  if (t) {
+    appendAdminLog({
+      admin: 'system', adminName: '系統', action: PENDING_ACTION[c.kind], ip: '-', result: failure ? 'failed' : 'ok', targetId: t.id, targetName: t.name,
+      detail: failure ? `待生效的變更沒有生效（變更編號 ${c.id}，${why}）：${c.summary}；原因：${failure}` : `待生效的變更生效（變更編號 ${c.id}，${why}）：${c.summary}`,
+    })
+  }
+  return failure ? 'failed' : 'applied'
+}
+
+/** 示範模式沒有排程：每次操作與客戶 API 呼叫前，先套用冷卻期已到的變更。 */
+export function applyDueChanges() {
+  const ts = now()
+  for (const c of getState().pendingChanges.filter((x) => x.effectiveAt <= ts)) applyPendingChange(c, 'system')
+}
+
+/** 取消一筆待生效的變更（再驗密碼）。重發啟用碼的取消會作廢那組啟用碼；已撤銷的 API Key 不會恢復。 */
+export async function cancelPendingChange(session: AdminSession, institutionId: string, changeId: string, password: string) {
+  applyDueChanges()
+  const { target } = targetOf(institutionId)
+  const c = getState().pendingChanges.find((x) => x.id === changeId && x.institutionId === institutionId)
+  if (!c) throw new PasswordError('這筆變更已經生效或取消，不能取消。')
+  await requirePassword(session, password, '取消待生效的變更', target)
+  setState((s) => ({
+    ...s,
+    pendingChanges: s.pendingChanges.filter((x) => x.id !== changeId),
+    activationCodes: c.kind === 'activation-reissue' ? s.activationCodes.map((a) => (a.id === c.targetId && a.status === 'pending' ? { ...a, status: 'superseded' as const } : a)) : s.activationCodes,
+  }))
+  log(session, '取消待生效的變更', `${c.summary}（變更編號 ${c.id}）${c.kind === 'activation-reissue' ? '；啟用碼作廢，已撤銷的 API Key 不會恢復' : ''}`, target)
 }
 
 /**

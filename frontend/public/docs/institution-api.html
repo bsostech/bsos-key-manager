@@ -151,6 +151,8 @@ section > p, section > ul, section > ol { max-width: none; }
         <a class="sub" href="#rotate">POST /v1/api-keys/rotate</a>
         <a class="sub" href="#revoke">POST /v1/api-keys/{id}/revoke</a>
         <a class="sub" href="#suspend">POST /v1/suspend</a>
+        <a class="sub" href="#pending-changes">GET /v1/pending-changes</a>
+        <a class="sub" href="#approve-change">POST /v1/pending-changes/{id}/approve</a>
         <div class="group">指引</div>
         <a href="#digest">摘要與簽章組裝</a>
         <a href="#sign-lock">簽核鎖</a>
@@ -240,7 +242,7 @@ curl https://sign-api.bank.example/v1/ping --cert client.pem --key client.key \
         <p>所有連線（含 <code>POST /v1/activate</code>）都必須以貴公司的<b>客戶端憑證</b>建立 TLS 連線。憑證由本服務 PKI 核發（貴公司提供 CSR），或由貴公司自己的憑證機構（CA）核發後交服務窗口登記。使用自己的 CA 時，須一併提供該 CA 的憑證與撤銷清單（CRL），並在撤銷清單到期前提供新的；本服務不接受自簽憑證。本服務登記該憑證的 SHA-256 指紋，連線時先在 TLS 層驗證憑證，再比對指紋是否屬於貴公司。因此即使 API Key 外洩，沒有憑證的私鑰也無法呼叫。</p>
         <ul>
           <li>憑證私鑰請保存在貴公司的 HSM 或金鑰庫，不要放在程式碼或設定檔。</li>
-          <li>憑證換發、到期或外洩時，請洽服務窗口更換登記；更換後舊憑證立即不再被接受，本服務會產生「客戶端憑證更換」通知。本文件提到的通知都由本服務產生，如何送達貴公司由服務窗口另行說明。</li>
+          <li>憑證換發、到期或外洩時，請洽服務窗口更換登記。新憑證登記後要等冷卻期（通常 24 小時）過後才生效，見<a href="#pending-changes">待生效的變更</a>：這段期間舊憑證照常可用，也可以用舊憑證提早同意；生效後舊憑證不再被接受，本服務會產生「客戶端憑證更換」通知。舊憑證過期後才登記的話無法提早同意，要等冷卻期結束才能恢復呼叫，請在到期前預留時間。本文件提到的通知都由本服務產生，如何送達貴公司由服務窗口另行說明。</li>
           <li>未提供憑證回 <code>403 CLIENT_CERT_REQUIRED</code>，憑證與登記不符回 <code>403 CLIENT_CERT_MISMATCH</code>，已過期回 <code>403 CLIENT_CERT_EXPIRED</code>。</li>
         </ul>
 
@@ -264,7 +266,7 @@ curl https://sign-api.bank.example/v1/ping --cert client.pem --key client.key \
         </ul>
 
         <h3>速率限制</h3>
-        <p>每個機構每分鐘 600 次請求，不分用哪把 API Key，兩把輪流呼叫算同一個計數；超過回 <code>429 RATE_LIMITED</code> 並附 <code>Retry-After</code>（秒）。通過認證的回應都帶 <code>X-RateLimit-Limit</code>、<code>X-RateLimit-Remaining</code>，可用來監控剩餘額度；認證未通過的回應不帶。啟用（<code>POST /v1/activate</code>）一律不計入；自助凍結（<code>POST /v1/suspend</code>）只有被拒絕的請求（400）計入一次，額度用完時改回 <code>429</code>。這兩個端點的回應都不帶這兩個標頭（只有剛說的 429 帶）。另有瞬間上限：每張客戶端憑證每秒 20 次（瞬間最多 40 次），超過同樣回 <code>429 RATE_LIMITED</code> 並附 <code>Retry-After</code>，這種回應不帶 <code>X-RateLimit-*</code> 標頭。自助凍結不算在每張憑證的上限內，另依來源 IP 每秒 5 次（瞬間最多 10 次）計算：憑證外洩、他人以該憑證大量呼叫時，貴公司仍可從自己的 IP 凍結。另外，同一來源 IP 同時最多 20 個進行中的請求；本服務同時處理的簽名或啟用請求過多時也回 <code>429 RATE_LIMITED</code>，依 <code>Retry-After</code> 重送即可。簽名請求建議以佇列方式平均送出。</p>
+        <p>每個機構每分鐘 600 次請求，不分用哪把 API Key，兩把輪流呼叫算同一個計數；超過回 <code>429 RATE_LIMITED</code> 並附 <code>Retry-After</code>（秒）。通過認證的回應都帶 <code>X-RateLimit-Limit</code>、<code>X-RateLimit-Remaining</code>，可用來監控剩餘額度；認證未通過的回應不帶。啟用（<code>POST /v1/activate</code>）與待生效的變更（<code>/v1/pending-changes</code>）一律不計入；自助凍結（<code>POST /v1/suspend</code>）只有被拒絕的請求（400）計入一次，額度用完時改回 <code>429</code>。這幾個端點的回應都不帶這兩個標頭（只有剛說的 429 帶）。另有瞬間上限：每張客戶端憑證每秒 20 次（瞬間最多 40 次），超過同樣回 <code>429 RATE_LIMITED</code> 並附 <code>Retry-After</code>，這種回應不帶 <code>X-RateLimit-*</code> 標頭。自助凍結不算在每張憑證的上限內，另依來源 IP 每秒 5 次（瞬間最多 10 次）計算：憑證外洩、他人以該憑證大量呼叫時，貴公司仍可從自己的 IP 凍結。另外，同一來源 IP 同時最多 20 個進行中的請求；本服務同時處理的簽名或啟用請求過多時也回 <code>429 RATE_LIMITED</code>，依 <code>Retry-After</code> 重送即可。簽名請求建議以佇列方式平均送出。</p>
       </section>
 
       <section id="conventions">
@@ -312,8 +314,11 @@ X-Request-Id: req_4t2v8x1k0m9p3q
             <tr><td>410</td><td><code>ADDRESS_RETIRED</code></td><td>地址已變更，不能再簽名</td><td>改用 GET /v1/addresses 中 status 為 active 的地址，並更新系統設定</td></tr>
             <tr><td>404</td><td><code>SIGN_REQUEST_NOT_FOUND</code></td><td>簽名紀錄不存在</td><td>檢查 id</td></tr>
             <tr><td>404</td><td><code>KEY_NOT_FOUND</code></td><td>API Key 不存在或不屬於貴公司</td><td>以 GET /v1/api-keys 確認</td></tr>
+            <tr><td>404</td><td><code>CHANGE_NOT_FOUND</code></td><td>待生效的變更不存在或不屬於貴公司</td><td>以 GET /v1/pending-changes 確認變更編號</td></tr>
             <tr><td>409</td><td><code>ACTIVATION_CODE_USED</code></td><td>啟用碼已被使用</td><td><b>若非貴公司所為，立即聯繫服務窗口</b>，由服務窗口撤銷金鑰並重新產生啟用碼</td></tr>
             <tr><td>409</td><td><code>ACTIVATION_CODE_EXPIRED</code></td><td>啟用碼已過 72 小時</td><td>請服務窗口重新產生</td></tr>
+            <tr><td>409</td><td><code>ACTIVATION_CODE_NOT_YET_VALID</code></td><td>重新產生的啟用碼還沒到生效時間；message 註明可以使用的時間</td><td>等到生效時間，或以 <a href="#approve-change">POST /v1/pending-changes/{id}/approve</a> 提早同意</td></tr>
+            <tr><td>409</td><td><code>CHANGE_NOT_PENDING</code></td><td>這筆變更已經生效或已由服務窗口取消</td><td>以 GET /v1/pending-changes 確認目前還在等的變更</td></tr>
             <tr><td>409</td><td><code>IDEMPOTENCY_CONFLICT</code></td><td>相同 Idempotency-Key 但請求內容不同</td><td>換一個鍵，勿重用</td></tr>
             <tr><td>409</td><td><code>KEY_NOT_ACTIVE</code></td><td>只有使用中的 API Key 能輪替</td><td>改用新的 API Key 輪替</td></tr>
             <tr><td>409</td><td><code>LAST_KEY_CANNOT_REVOKE</code></td><td>不能撤銷唯一可用的 API Key；另一把還在寬限期內時，訊息為「不能撤銷唯一使用中的 API Key；寬限中的不算，請先輪替再撤銷」</td><td>先輪替再撤銷</td></tr>
@@ -351,6 +356,7 @@ X-Request-Id: req_4t2v8x1k0m9p3q
               <li><code>secret</code> 只回傳這一次，本服務不保存明文，之後也無法再查。</li>
               <li>啟用碼只能用一次；再次呼叫回 <code>409 ACTIVATION_CODE_USED</code>。若貴公司第一次啟用就收到這個錯誤，表示啟用碼已被他人使用，請立即聯繫服務窗口。</li>
               <li>啟用碼 72 小時內有效，過期回 <code>409 ACTIVATION_CODE_EXPIRED</code>，請服務窗口重新產生。</li>
+              <li>服務窗口重新產生的啟用碼（遺失金鑰、恢復凍結時）要等「待生效變更通知」寫的生效時間之後才能用，之前回 <code>409 ACTIVATION_CODE_NOT_YET_VALID</code>；72 小時從生效時間起算。貴公司提出的重發可以先<a href="#approve-change">提早同意</a>，同意後立即可用。</li>
             </ul>
           </div>
         </div>
@@ -542,6 +548,59 @@ X-Request-Id: req_a5d0d78beqysj0
         </div>
       </section>
 
+      <section id="pending-changes">
+        <h2>待生效的變更</h2>
+        <p>服務窗口替貴公司更換客戶端憑證、重新產生啟用碼、關閉簽核鎖或移除簽核鎖位址時，變更不會立即生效：本服務先寄「待生效變更通知」給貴公司的技術聯絡人，信裡寫明變更內容、變更編號與生效時間，冷卻期（通常 24 小時）過後才生效。重新產生啟用碼時，原有的金鑰當下就撤銷，冷卻期只管新啟用碼什麼時候能用。</p>
+        <p>貴公司提出的變更，可以等到生效時間，或用下面的端點提早同意，同意後立即生效。這兩個端點不需 X-API-Key（重新產生啟用碼時金鑰已撤銷），以目前登記的客戶端憑證識別貴公司，來源 IP 一樣要在白名單內，也不計入速率限制。簽名地址開啟簽核鎖時，同意要另附每一個簽核鎖的簽名，跟平常簽名要拿出的東西相同。拿不出來（例如舊憑證已過期、簽核鎖私鑰遺失）時，請等到生效時間。</p>
+        <div class="callout">不是貴公司提出的變更，請立即聯繫服務窗口，在生效前取消。這裡沒有拒絕變更的端點。</div>
+        <p>變更被服務窗口取消、被之後重新產生的啟用碼取代，或生效時條件已不成立（例如簽名地址已變更）而沒有生效時，本服務寄「變更未生效通知」給收到「待生效變更通知」的同一批信箱，寫明變更編號與原因。</p>
+        <div class="endpoint">
+          <header><span class="method get">GET</span><h3>/v1/pending-changes</h3><span class="desc">列出還沒生效的變更，依生效時間排序；沒有時 data 是空陣列。</span></header>
+          <div class="body">
+<pre><code>{
+  "data": [{
+    "id": "chg_7k3m9x2p4q8w",
+    "kind": "sign-lock-key-remove",
+    "summary": "移除簽核鎖位址 0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc（覆核）",
+    "requestedAt": "2026-10-24T08:10:00.000Z",
+    "effectiveAt": "2026-10-25T08:10:00.000Z",
+    "approval": {
+      "message": "Key Manager change approval\nCustomer: IN-0001\nChange: chg_7k3m9x2p4q8w\nAction: remove sign lock address\nSigning address: 0x347b08e8b2a1c5d9e7f6a3b2c1d0e9f8a7b6c5d4\nSign lock address: 0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc",
+      "signLockRequired": true,
+      "lockAddresses": ["0x7099…79c8", "0x3c44…93bc"]
+    }
+  }]
+}</code></pre>
+            <ul>
+              <li><code>kind</code>：<code>cert-replace</code> 更換客戶端憑證、<code>activation-reissue</code> 重新產生的啟用碼開始可以使用、<code>sign-lock-disable</code> 關閉簽核鎖、<code>sign-lock-key-remove</code> 移除簽核鎖位址。</li>
+              <li><code>approval.lockAddresses</code> 是提早同意時要簽的簽核鎖位址，每一個都要簽；沒開啟簽核鎖時是空陣列，不用簽。</li>
+            </ul>
+          </div>
+        </div>
+        <div class="endpoint" id="approve-change">
+          <header><span class="method post">POST</span><h3>/v1/pending-changes/{id}/approve</h3><span class="desc">提早同意一筆待生效的變更，同意後立即生效。{id} 是通知信裡的變更編號。</span></header>
+          <div class="body">
+            <div class="table-wrap"><table>
+              <thead><tr><th>欄位</th><th>必填</th><th>說明</th></tr></thead>
+              <tbody><tr><td><code>approvals</code></td><td><span class="pill">選填</span></td><td>簽名地址開啟簽核鎖時必附：每一個已登記的簽核鎖（要移除的那一個也算）對 <code>approval.message</code> 的 EIP-191（<code>personal_sign</code>）簽名，最多 10 個；沒開啟時不用附</td></tr></tbody>
+            </table></div>
+<pre><code>POST /v1/pending-changes/chg_7k3m9x2p4q8w/approve
+{ "approvals": ["0x…", "0x…"] }
+
+{ "id": "chg_7k3m9x2p4q8w", "kind": "sign-lock-key-remove", "summary": "移除簽核鎖位址 0x3c44…93bc（覆核）",
+  "status": "applied", "closedAt": "2026-10-24T09:00:00.000Z" }</code></pre>
+            <ul>
+              <li>簽核鎖簽的是 <code>approval.message</code> 這段文字（以 <code>\n</code> 分隔、沒有結尾換行），原樣以文字簽署即可，例如 viem 的 <code>signMessage({ message })</code>。文字綁定貴公司的客戶編號與這筆變更編號，無法挪用於其他變更。</li>
+              <li>文字的第四行起是變更內容，簽署前請核對：<code>Action</code> 是變更種類；更換客戶端憑證附 <code>New certificate SHA-256</code>（新憑證指紋，64 碼大寫十六進位），重新產生啟用碼附 <code>New activation code ends with</code>（新啟用碼末 4 碼），關閉簽核鎖附 <code>Signing address</code>（簽名地址），移除簽核鎖位址附 <code>Signing address</code> 與 <code>Sign lock address</code>（要移除的簽核鎖位址）。內容與貴公司提出的不符時，請不要簽署，並聯繫服務窗口。</li>
+              <li>缺任一個簽核鎖的簽名回 <code>403 LOCK_APPROVAL_INSUFFICIENT</code>；簽名格式不對回 <code>400 INVALID_LOCK_SIGNATURE</code>。</li>
+              <li>已生效或已由服務窗口取消的變更回 <code>409 CHANGE_NOT_PENDING</code>；不是貴公司的變更編號回 <code>404 CHANGE_NOT_FOUND</code>。</li>
+              <li>生效時條件已不成立（例如簽名地址已變更、該簽核鎖位址已移除）時，回應的 <code>status</code> 是 <code>failed</code>，變更沒有生效，請洽服務窗口。</li>
+              <li>更換客戶端憑證要用<b>目前登記的</b>憑證同意；同意後立即只接受新憑證。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
       <!-- ===== 指引 ===== -->
 
       <section id="digest">
@@ -580,7 +639,7 @@ const hash = hashMessage('Login to Example Portal at 2026-10-24T08:00:00Z')   //
         <h2>簽核鎖</h2>
         <p>簽核鎖是貴公司簽核人員自行保管的一把私鑰，本服務僅登記其公開位址。地址要求簽核鎖時，每一筆簽名請求須附該地址每一個已登記簽核鎖的簽名，本服務於簽名前逐一驗證，缺任一個即拒簽。即使貴公司的交易系統或 API Key 遭他人取得，未經簽核人員以簽核鎖批准的摘要（digest）也無法取得簽章。</p>
         <h3>設定方式</h3>
-        <p>要求與否，以及登記哪些簽核鎖位址，均由服務窗口於本服務後台設定，API 無法修改。每個簽名地址最多登記 10 個簽核鎖位址，與一筆簽名請求可附的簽名數相同。地址要求簽核鎖期間新登記的簽核鎖，登記後即須簽名；請先將其納入貴公司的簽核流程，再向服務窗口申請登記。登記簽核鎖位址時，持有人須以該簽核鎖簽署服務窗口提供的綁定文字，以確認位址正確且確實有人持有。每次設定變更，本服務皆產生「簽核鎖設定變更」通知。每筆簽名請求依開始處理時的設定檢查，處理中途的設定變更不影響這一筆。目前的設定可由 <a href="#addresses">GET /v1/addresses</a> 的 <code>signLock</code> 查詢。</p>
+        <p>要求與否，以及登記哪些簽核鎖位址，均由服務窗口於本服務後台設定，API 無法修改。每個簽名地址最多登記 10 個簽核鎖位址，與一筆簽名請求可附的簽名數相同。地址要求簽核鎖期間新登記的簽核鎖，登記後即須簽名；請先將其納入貴公司的簽核流程，再向服務窗口申請登記。登記簽核鎖位址時，持有人須以該簽核鎖簽署服務窗口提供的綁定文字，以確認位址正確且確實有人持有。每次設定變更，本服務皆產生「簽核鎖設定變更」通知；關閉簽核鎖與移除簽核鎖位址會先寄「待生效變更通知」，冷卻期過後才生效，見<a href="#pending-changes">待生效的變更</a>。每筆簽名請求依開始處理時的設定檢查，處理中途的設定變更不影響這一筆。目前的設定可由 <a href="#addresses">GET /v1/addresses</a> 的 <code>signLock</code> 查詢。</p>
         <h3>簽什麼</h3>
         <p>簽核人員以 EIP-191（<code>personal_sign</code>）簽署<b>簽名地址（20 bytes）接上摘要（32 bytes）共 52 bytes 的位元組</b>，其中簽名地址與摘要即 <code>POST /v1/sign</code> 的 <code>address</code> 與 <code>hash</code>：</p>
 <pre><code>message  = address(20 bytes) ‖ hash(32 bytes)
@@ -658,7 +717,8 @@ Content-Type: application/json
           <li><b>日誌</b>：保存每次呼叫的 <code>X-Request-Id</code>，方便與服務窗口比對。</li>
           <li><b>異常通報</b>：啟用時收到 <code>ACTIVATION_CODE_USED</code>、或懷疑金鑰、憑證外洩時，先 <code>POST /v1/suspend</code> 凍結整戶（或至少 <code>rotate</code>，graceHours 0），再通知服務窗口核身恢復；恢復時預設撤銷原有金鑰，以新啟用碼重新啟用。</li>
           <li><b>簽核鎖</b>：簽名地址可要求簽核鎖，由簽核人員以自行保管的私鑰批准每一筆摘要；交易系統或 API Key 遭他人取得時，仍無法取得簽章。需要時請洽服務窗口設定。</li>
-          <li><b>憑證保管</b>：客戶端憑證私鑰與 API Key 分開保管、分別輪替；兩者同時外洩才會失守。</li>
+          <li><b>憑證保管</b>：客戶端憑證私鑰與 API Key 分開保管、分別輪替；兩者同時外洩才會失守。客戶端憑證也是提早同意待生效變更的憑據，沒開啟簽核鎖時是唯一的憑據，請比照 API Key 保管。</li>
+          <li><b>待生效變更通知</b>：收到不是貴公司提出的變更，請立即聯繫服務窗口在生效前取消。技術聯絡人的信箱變更時，舊信箱在冷卻期內也會收到這類通知與「變更未生效通知」。</li>
         </ul>
       </section>
 
@@ -667,7 +727,7 @@ Content-Type: application/json
         <div class="table-wrap"><table>
           <thead><tr><th>版本</th><th>內容</th></tr></thead>
           <tbody>
-            <tr><td>v0.0.1</td><td>客戶端憑證（mTLS）、啟用碼換取金鑰、摘要（digest）簽名、簽名紀錄、API Key 輪替與撤銷、自助凍結、簽核鎖</td></tr>
+            <tr><td>v0.0.1</td><td>客戶端憑證（mTLS）、啟用碼換取金鑰、摘要（digest）簽名、簽名紀錄、API Key 輪替與撤銷、自助凍結、簽核鎖、待生效的變更（提早同意）</td></tr>
           </tbody>
         </table></div>
         <p class="footer">技術問題請洽服務窗口並附上 X-Request-Id。</p>

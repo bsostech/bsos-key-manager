@@ -24,6 +24,7 @@ import tw.bsos.hsmsigning.hsm.HsmService;
 import tw.bsos.hsmsigning.mail.MailStore.CallStats;
 import tw.bsos.hsmsigning.mail.MailStore.CertRow;
 import tw.bsos.hsmsigning.mail.MailStore.ErrorCount;
+import tw.bsos.hsmsigning.security.ChangeCooldown;
 
 @Service
 public class MailJobs {
@@ -39,6 +40,7 @@ public class MailJobs {
     private final HsmService hsm;
     private final SystemHealth health;
     private final Clock clock;
+    private final ChangeCooldown cooldown;
     private final int[] certReminderDays;
     private final int deniedLimit;
 
@@ -48,7 +50,7 @@ public class MailJobs {
     private Instant hsmFailingSince;
     private boolean hsmAlerted;
 
-    MailJobs(MailStore store, MailService mail, ObjectProvider<HsmService> hsm, SystemHealth health, Clock clock,
+    MailJobs(MailStore store, MailService mail, ObjectProvider<HsmService> hsm, SystemHealth health, Clock clock, ChangeCooldown cooldown,
              @Value("${custody.mail.cert-reminder-days:30,7,0}") int[] certReminderDays,
              @Value("${custody.mail.call-anomaly.denied-limit:10}") int deniedLimit) {
         this.store = store;
@@ -56,6 +58,7 @@ public class MailJobs {
         this.hsm = hsm.getIfAvailable();
         this.health = health;
         this.clock = clock;
+        this.cooldown = cooldown;
         this.certReminderDays = normalizeDays(certReminderDays);
         this.deniedLimit = checkDeniedLimit(deniedLimit);
     }
@@ -91,6 +94,7 @@ public class MailJobs {
             values.put("到期日", expires.toString());
             values.put("剩餘天數", String.valueOf(remaining));
             values.put("憑證指紋", MailService.formatFingerprint(cert.fingerprint()));
+            values.put("冷卻期", cooldown.label());   // 新憑證登記後要等這麼久才生效，信裡提醒客戶預留
             String key = "cert:" + cert.institutionId() + ":" + cert.fingerprint() + ":" + expires + ":" + threshold;
             if (mail.generateOnce(MailType.CERT_EXPIRING, cert.institutionId(), key, values)) generated++;
         }

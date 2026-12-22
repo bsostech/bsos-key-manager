@@ -15,6 +15,8 @@ import tw.bsos.hsmsigning.admin.AdminAuthService.Principal;
 import tw.bsos.hsmsigning.admin.InstitutionAdminStore.AddressRow;
 import tw.bsos.hsmsigning.admin.InstitutionAdminStore.InstitutionRow;
 import tw.bsos.hsmsigning.api.Ids;
+import tw.bsos.hsmsigning.change.PendingChangeStore;
+import tw.bsos.hsmsigning.change.PendingChangeStore.Change;
 import tw.bsos.hsmsigning.db.InstitutionLock;
 import tw.bsos.hsmsigning.db.RowLockTimeoutException;
 import tw.bsos.hsmsigning.hsm.Secp256k1;
@@ -27,6 +29,7 @@ import tw.bsos.hsmsigning.signlock.SignLockStore.Lock;
 /**
  * 後台「簽核鎖」設定：新增、移除簽核鎖位址，開啟或關閉簽核鎖。要求簽核鎖時，登記的（未移除的）位址每一個都要簽。
  * 設定掛在客戶目前的簽名地址上，只在後台由人工操作；三個操作都要再輸入密碼，寫操作紀錄並在同一個交易產生「簽核鎖設定變更」通知信。
+ * 會放寬把關的兩個（移除位址、關閉）走冷卻期：當下只登記待生效的變更、寄「待生效變更通知」，生效時才產生「簽核鎖設定變更」。
  * 做法與其他客戶操作相同：輸入檢查 → 密碼閘門（在開交易之前，見 {@link AdminGate}）→ 一個交易：鎖客戶列、重讀再判斷、改資料、寫紀錄、產生信。
  * 回應是操作後的完整客戶詳情。
  */
@@ -45,18 +48,20 @@ public class SignLockAdminService {
     private final AdminStore adminStore;
     private final AdminGate gate;
     private final MailService mail;
+    private final PendingChangeService pendingChanges;
     private final InstitutionLock lock;
     private final Clock clock;
     private final TransactionTemplate tx;
 
     SignLockAdminService(InstitutionAdminStore store, InstitutionAdminService institutions, SignLockStore signLocks, AdminStore adminStore, AdminGate gate,
-                         MailService mail, InstitutionLock lock, Clock clock, TransactionTemplate tx) {
+                         MailService mail, PendingChangeService pendingChanges, InstitutionLock lock, Clock clock, TransactionTemplate tx) {
         this.store = store;
         this.institutions = institutions;
         this.signLocks = signLocks;
         this.adminStore = adminStore;
         this.gate = gate;
         this.mail = mail;
+        this.pendingChanges = pendingChanges;
         this.lock = lock;
         this.clock = clock;
         this.tx = tx;
@@ -101,7 +106,10 @@ public class SignLockAdminService {
         return institutions.detail(id);
     }
 
-    /** 移除簽核鎖位址：只標記移除時間，不刪資料。要求簽核鎖時至少要留一個（留下的每一個都要簽）；要全部移除須先關閉簽核鎖。 */
+    /**
+     * 移除簽核鎖位址：跟關閉簽核鎖一樣會放寬簽名的把關，走冷卻期（{@link PendingChangeService}），過了才標記移除（不刪資料）。
+     * 要求簽核鎖時至少要留一個（留下的每一個都要簽），已經在等移除的位址也算拿掉了；要全部移除須先關閉簽核鎖。
+     */
     public Map<String, Object> removeKey(Principal p, String id, String keyId, String password) {
         InstitutionRow before = require(id);
         gate.requirePassword(p, password, AdminAction.SIGN_LOCK_KEY_REMOVE, id, before.name());
@@ -113,20 +121,23 @@ public class SignLockAdminService {
             Lock current = signLocks.lock(address);
             Key key = current.keys().stream().filter(k -> k.id().equals(keyId)).findFirst()
                 .orElseThrow(() -> new AdminException(404, "LOCK_KEY_NOT_FOUND", "簽核鎖位址不存在或已移除。"));
-            if (current.policy().required() && current.keys().size() <= 1) {
+            if (pendingChanges.hasPending(id, PendingChangeStore.SIGN_LOCK_KEY_REMOVE, keyId)) {
+                throw new AdminException(409, "CHANGE_PENDING", "這個簽核鎖位址已經在等移除。");
+            }
+            long removing = pendingChanges.pending(id).stream().filter(c -> c.kind().equals(PendingChangeStore.SIGN_LOCK_KEY_REMOVE) && address.equals(c.address())).count();
+            if (current.policy().required() && current.keys().size() - removing <= 1) {
                 throw keyCountInvalid("這個簽名地址要求簽核鎖，至少要留一個簽核鎖位址；要全部移除請先關閉簽核鎖。");
             }
-            if (!signLocks.removeKey(address, keyId, now)) throw new AdminException(404, "LOCK_KEY_NOT_FOUND", "簽核鎖位址不存在或已移除。");
-            signLocks.savePolicy(address, current.policy().required(), now, p.username());
             String what = key.lockAddress() + (key.note() == null ? "" : "（" + key.note() + "）");
-            log(p, AdminAction.SIGN_LOCK_KEY_REMOVE, what + "，簽名地址 " + shortAddress(address), cur);
-            notify(id, address, "移除簽核鎖位址 " + what, now);
+            Change c = pendingChanges.schedule(p, cur, PendingChangeStore.SIGN_LOCK_KEY_REMOVE, "移除簽核鎖位址 " + what,
+                PendingChangeService.keyRemoveDetails(address, key.lockAddress()), address, keyId, null, now);
+            log(p, AdminAction.SIGN_LOCK_KEY_REMOVE, "待生效（" + pendingChanges.scheduledNote(c) + "）：" + what + "，簽名地址 " + shortAddress(address), cur);
         }));
         return institutions.detail(id);
     }
 
     /**
-     * 開啟或關閉簽核鎖。開啟後，登記的（未移除的）簽核鎖位址每一個都要簽；還沒有登記任何位址時不能開啟。
+     * 開啟或關閉簽核鎖。開啟立即生效；關閉走冷卻期（{@link PendingChangeService}），過了才關。開啟後，登記的（未移除的）簽核鎖位址每一個都要簽；還沒有登記任何位址時不能開啟。
      * 沒有變更回 409 INVALID_STATE。一次記一筆操作紀錄、產生一封通知信。
      */
     public Map<String, Object> update(Principal p, String id, String password, JsonNode requiredIn) {
@@ -144,9 +155,17 @@ public class SignLockAdminService {
             if (current.policy().required() == required) throw new AdminException(409, "INVALID_STATE", "簽核鎖設定沒有變更。");
             int keys = current.keys().size();
             if (required && keys == 0) throw keyCountInvalid("還沒有登記簽核鎖位址，不能開啟。");
-            signLocks.savePolicy(address, required, now, p.username());
-            log(p, action, (required ? "開啟（登記 " + keys + " 個，每一個都要簽）" : "關閉") + "，簽名地址 " + shortAddress(address), cur);
-            notify(id, address, required ? "開啟簽核鎖（登記的 " + keys + " 個簽核鎖每一個都要簽）" : "關閉簽核鎖", now);
+            if (!required) {
+                // 關閉會放寬簽名的把關：走冷卻期，過了才關
+                if (pendingChanges.hasPending(id, PendingChangeStore.SIGN_LOCK_DISABLE, null)) throw new AdminException(409, "CHANGE_PENDING", "已經有一筆待生效的關閉簽核鎖。");
+                Change c = pendingChanges.schedule(p, cur, PendingChangeStore.SIGN_LOCK_DISABLE, "關閉簽核鎖（簽名地址 " + shortAddress(address) + "）",
+                    PendingChangeService.lockDisableDetails(address), address, null, null, now);
+                log(p, action, "待生效（" + pendingChanges.scheduledNote(c) + "）：關閉，簽名地址 " + shortAddress(address), cur);
+                return;
+            }
+            signLocks.savePolicy(address, true, now, p.username());
+            log(p, action, "開啟（登記 " + keys + " 個，每一個都要簽）" + "，簽名地址 " + shortAddress(address), cur);
+            notify(id, address, "開啟簽核鎖（登記的 " + keys + " 個簽核鎖每一個都要簽）", now);
         }));
         return institutions.detail(id);
     }
