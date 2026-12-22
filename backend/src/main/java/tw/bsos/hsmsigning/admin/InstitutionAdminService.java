@@ -324,6 +324,8 @@ public class InstitutionAdminService {
             log(p, AdminAction.ADDRESS_CHANGE, previous.address() + " → " + key.address() + "（HSM 金鑰代號 " + key.label() + "）；原因：" + (why == null ? "未填寫" : why) + lockCopied, cur);
             mail.generate(SecurityEvent.ADDRESS_CHANGED, id, now, Map.of("舊地址", previous.address(), "新地址", key.address(), "時間", MailService.taipeiTime(now)),
                 List.of(new Fact("舊簽名地址（已停止簽名）", previous.address()), new Fact("新簽名地址", key.address())));
+            // 舊地址上還在等的簽核鎖變更不會生效，也不轉到新地址：當下結案，不留到冷卻期結束
+            pendingChanges.failSignLockChanges(cur, previous.address(), now);
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("previous", addressBody(previous));
             m.put("next", addressBody(new AddressRow(newId, seq, key.label(), key.address(), key.publicKey(), now, null)));

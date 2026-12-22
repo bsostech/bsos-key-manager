@@ -230,7 +230,12 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         String fp = c.client().fingerprint();
 
         // 移除 B 走冷卻期；同意要 A 與 B（要移除的那一個也算）都簽
-        String changeId = onlyPending(ok(adminPost("/admin/institutions/" + c.id() + "/sign-lock/keys/" + keyIdOf(c, B) + "/remove", pw())), "sign-lock-key-remove");
+        String keyB = keyIdOf(c, B);
+        JsonNode removing = ok(adminPost("/admin/institutions/" + c.id() + "/sign-lock/keys/" + keyB + "/remove", pw()));
+        String changeId = onlyPending(removing, "sign-lock-key-remove");
+        JsonNode pendingView = removing.get("pendingChanges").get(0);
+        assertThat(pendingView.get("address").asString()).as("後台靠 address 與 targetId 標出哪一把在等移除").isEqualTo(c.address());
+        assertThat(pendingView.get("targetId").asString()).isEqualTo(keyB);
         JsonNode approval = ok(listChanges(fp)).get("data").get(0).get("approval");
         assertThat(approval.get("signLockRequired").asBoolean()).isTrue();
         assertThat(strings(approval.get("lockAddresses"))).containsExactlyInAnyOrder(A.address(), B.address());
@@ -349,6 +354,34 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
     }
 
     @Test
+    void activatingRightAfterTheCooldownBeforeTheSchedulerRunsClosesTheReissueAsApplied() throws Exception {
+        Customer c = customer();
+        String fp = c.client().fingerprint(), taxId = c.client().taxId();
+        JsonNode out = ok(adminPost("/admin/institutions/" + c.id() + "/activation-code", pw()));
+        String code = out.get("activationCode").asString();
+        String changeId = onlyPending(out, "activation-reissue");
+
+        // 冷卻期剛過、排程還沒輪到（每 30 秒一輪）：客戶照通知信上的時間先啟用
+        advance(Duration.ofHours(24).plusSeconds(1));
+        MvcResult activated = mvc.perform(activate(fp, code, taxId)).andReturn();
+        assertThat(status(activated)).as(activated.getResponse().getContentAsString()).isEqualTo(200);
+        assertThat(changeStatus(changeId)).as("在啟用的同一個交易裡結案").isEqualTo("applied");
+        assertThat(app().queryForObject("select closed_by from custody.pending_change where id = ?", String.class, changeId)).isEqualTo("system");
+        assertThat(app().queryForObject("select count(*) from custody.admin_log where seq > ? and action = 'ACTIVATION_CODE_ISSUE' and admin = 'system' and result = 'ok'",
+            Integer.class, logBase)).as("跟排程套用時一樣留一筆生效的操作紀錄").isEqualTo(1);
+
+        // 排程之後才跑：沒有東西要套用，不會結案成失敗，也不寄「變更未生效通知」給剛啟用成功的客戶
+        assertThat(pendingChanges.applyDue()).isZero();
+        assertThat(changeStatus(changeId)).isEqualTo("applied");
+        assertThat(mails(c.id(), "change-not-applied")).isEmpty();
+        assertThat(app().queryForObject("select count(*) from custody.admin_log where seq > ? and admin = 'system' and result = 'failed'", Integer.class, logBase)).isZero();
+
+        // 管理員在這之後才按取消：已經生效，不能取消，也不會記成「啟用碼作廢」
+        in = loginFully(PASSWORD);
+        assertError(adminPost("/admin/institutions/" + c.id() + "/pending-changes/" + changeId + "/cancel", pw()), 409, "CHANGE_NOT_PENDING");
+    }
+
+    @Test
     void resumingWithAReissueTakesTheSamePathAndACancelledReissueVoidsTheCode() throws Exception {
         Customer c = customer();
         String fp = c.client().fingerprint(), taxId = c.client().taxId();
@@ -369,7 +402,7 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
     }
 
     @Test
-    void aSignLockChangeForAnAddressThatWasReplacedFailsInsteadOfApplying() throws Exception {
+    void aSignLockChangeForAnAddressThatWasReplacedFailsAtOnceInsteadOfApplying() throws Exception {
         Customer c = customer();
         addLock(c, A);
         addLock(c, B);
@@ -380,6 +413,12 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
             .get("id").asString();
         JsonNode moved = ok(adminPost("/admin/institutions/" + c.id() + "/address", "{\"password\":\"" + PASSWORD + "\",\"reason\":\"輪替\",\"assetsMigrated\":true}"));
         String next = moved.get("addressChange").get("next").get("address").asString();
+
+        // 換地址的同一個交易就結案，不等冷卻期結束
+        assertThat(moved.get("pendingChanges")).as("舊地址的簽核鎖變更不留在待生效清單").isEmpty();
+        assertThat(changeStatus(changeId)).isEqualTo("failed");
+        assertThat(changeStatus(removeB)).isEqualTo("failed");
+        assertThat(mails(c.id(), "change-not-applied")).hasSize(2);
 
         in = afterCooldown();
         assertThat(changeStatus(changeId)).isEqualTo("failed");
@@ -398,6 +437,10 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
             .allMatch(b -> b.contains("結案") && b.contains("簽名地址已變更"))
             .anyMatch(b -> b.contains(changeId)).anyMatch(b -> b.contains(removeB));
         assertThat(mailTo(notApplied.get(0).get("id"))).containsExactly(CONTACT);
+
+        // 舊的那筆已經結案，新地址可以馬上申請關閉簽核鎖，不會被 409 CHANGE_PENDING 擋住
+        JsonNode again = ok(adminPut("/admin/institutions/" + c.id() + "/sign-lock", "{\"password\":\"" + PASSWORD + "\",\"required\":false}"));
+        assertThat(again.get("pendingChanges").get(0).get("address").asString()).isEqualTo(next);
     }
 
     @Test

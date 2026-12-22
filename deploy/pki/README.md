@@ -98,4 +98,17 @@ openssl crl -in /opt/hsm/config/tls/client-ca.crl -noout -nextupdate
 
 客戶若用自己 CA 發的憑證：把對方的 CA 憑證放 `~/hsm-pki/extra/<名稱>.pem`、對方的撤銷清單放 `~/hsm-pki/extra/<名稱>.crl`，`pki.sh push` 會併進信任清單與撤銷清單。後台照樣登記那張憑證的指紋，安全靠後端比對指紋。對方的撤銷清單要定期取得更新，過期時只影響那個 CA 發的憑證。
 
+**加入前要有人核准**：多信任一個 CA，就多一個發得出進得了閘道的憑證的單位。加入前由營運單位指定的人核准（例如資安負責人）；核准人不能是動手的那位維運人員，也不能是後台管理員（持有 `admin` 或 `backup` 帳號的人），否則管理員可以自己核准 CA、再把那個 CA 發的憑證登記給客戶。營運單位裡找不到這樣的人時，這道核准就不成立，請在核准紀錄寫明，加入外部 CA 只剩冷卻期與通知信這一層把關（見 `docs/design.md`「信任模型與殘餘風險」）。
+
+核准紀錄寫明客戶，以及檔案裡**每一張** CA 憑證的主體與 SHA-256 指紋。客戶給的檔案常常是根 CA 加中繼 CA，`openssl x509` 只會讀第一張，所以逐張算：
+
+```bash
+awk '/-----BEGIN [A-Z0-9 ]*CERTIFICATE-----/{c=""} {c=c $0 "\n"} /-----END [A-Z0-9 ]*CERTIFICATE-----/{cmd="openssl x509 -noout -subject -fingerprint -sha256"; printf "%s", c | cmd; close(cmd)}' <檔案>
+grep -c -- '-----BEGIN' <檔案>
+```
+
+`<檔案>` 換成 `~/hsm-pki/extra/<名稱>.pem`。第一行每一張印一組 `subject=` 與 `sha256 Fingerprint=`；標頭不是 `CERTIFICATE` 的 CA（例如 `TRUSTED CERTIFICATE`）閘道一樣會信任，所以也要列出來。第二行是檔案裡 `-----BEGIN` 區塊的數目，要跟第一行印出的組數相同。數目對不上，或出現 `Could not find or decode` 之類的錯誤，表示檔案裡有列不出來的內容，查清楚之前不要放進去。
+
+主機上 `client-ca.pem` 的每次異動都記在稽核紀錄，標籤 `hsm-config`（`sudo ausearch -k hsm-config`）。`pki.sh push` 每次都會重寫 `client-ca.pem`（本服務的 client-ca 加上 `extra/` 裡的 CA），所以 push 留下的異動是正常的；定期對照時，在主機上用上面的兩行指令列出 `/opt/hsm/config/tls/client-ca.pem` 裡每一張 CA 的指紋並核對張數，除了本服務自己的 client-ca，每一張都要對得上一筆核准紀錄。見 `deploy/README.md`「主機上的稽核」。
+
 **不收自簽憑證**：閘道對每個信任的 CA 都要求撤銷清單，自簽憑證沒有 CA 能替它發撤銷清單，放進信任清單也會被擋（`FAILED:unable to get certificate CRL`）。客戶要用自己的憑證，就要用他們自己的 CA 發，並提供那個 CA 的撤銷清單。

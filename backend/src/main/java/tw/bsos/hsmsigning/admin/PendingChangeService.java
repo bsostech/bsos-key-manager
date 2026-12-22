@@ -196,13 +196,47 @@ public class PendingChangeService {
             case PendingChangeStore.SIGN_LOCK_KEY_REMOVE -> applyKeyRemove(c, inst, now, why);
             default -> throw new IllegalStateException("不認得的變更種類：" + c.kind());
         };
-        String status = failure == null ? "applied" : "failed";
-        if (!changes.close(c.id(), status, now, by, failure == null ? why : failure)) throw new IllegalStateException("待生效的變更已結案：" + c.id());
         if (failure != null) {
-            systemLog(actionOf(c), inst, "待生效的變更沒有生效（變更編號 " + c.id() + "，" + why + "）：" + c.summary() + "；原因：" + failure, "failed");
-            notApplied(SecurityEvent.CHANGE_FAILED, c, inst, "結案", "生效時條件已不成立（" + failure + "）", now);
+            fail(c, inst, why, failure, "生效時條件已不成立（" + failure + "）", now, by);
+            return "failed";
         }
-        return status;
+        if (!changes.close(c.id(), "applied", now, by, why)) throw new IllegalStateException("待生效的變更已結案：" + c.id());
+        return "applied";
+    }
+
+    /** 結案為 failed：寫一筆失敗的操作紀錄、寄「變更未生效通知」。要在交易內、客戶列已鎖定時呼叫。 */
+    private void fail(Change c, InstitutionRow inst, String why, String failure, String reason, Instant now, String by) {
+        if (!changes.close(c.id(), "failed", now, by, failure)) throw new IllegalStateException("待生效的變更已結案：" + c.id());
+        systemLog(actionOf(c), inst, "待生效的變更沒有生效（變更編號 " + c.id() + "，" + why + "）：" + c.summary() + "；原因：" + failure, "failed");
+        notApplied(SecurityEvent.CHANGE_FAILED, c, inst, "結案", reason, now);
+    }
+
+    /**
+     * 客戶用重發的啟用碼完成啟用（api.ActivationService，要在交易內、客戶列已鎖定時呼叫）。
+     * 啟用碼要等冷卻期過了、或客戶提早同意之後才能用；提早同意的那筆早已結案，所以還在等的只會是「冷卻期過了、排程還沒輪到」的那筆
+     * （排程每 30 秒一輪）。在這裡結案為 applied，操作紀錄跟排程套用時一樣。不然排程之後會看到啟用碼已經用掉，
+     * 把變更結案為 failed，還寄「變更未生效通知」給剛啟用成功的客戶。
+     */
+    public void activationUsed(String institutionId, String activationCodeId, Instant now) {
+        for (Change c : changes.pending(institutionId)) {
+            if (!c.kind().equals(PendingChangeStore.ACTIVATION_REISSUE) || !activationCodeId.equals(c.targetId())) continue;
+            String why = "冷卻期到期";
+            if (!changes.close(c.id(), "applied", now, SYSTEM, why)) throw new IllegalStateException("待生效的變更已結案：" + c.id());
+            systemLog(AdminAction.ACTIVATION_CODE_ISSUE, store.find(institutionId), "待生效的變更生效（變更編號 " + c.id() + "，" + why + "）：" + c.summary(), "ok");
+        }
+    }
+
+    /**
+     * 簽名地址換掉時（InstitutionAdminService 變更地址，要在交易內、客戶列已鎖定時呼叫）：舊地址上還在等的簽核鎖變更
+     * （關閉簽核鎖、移除簽核鎖位址）生效時一定不成立，當下就結案為 failed、寫失敗的操作紀錄、寄「變更未生效通知」，
+     * 不留到冷卻期結束；也不轉到新地址，新地址照舊沿用複製過去的簽核鎖設定。
+     */
+    void failSignLockChanges(InstitutionRow inst, String oldAddress, Instant now) {
+        for (Change c : changes.pending(inst.id())) {
+            boolean signLock = c.kind().equals(PendingChangeStore.SIGN_LOCK_DISABLE) || c.kind().equals(PendingChangeStore.SIGN_LOCK_KEY_REMOVE);
+            if (!signLock || !oldAddress.equals(c.address())) continue;
+            fail(c, inst, "簽名地址變更", "簽名地址已變更", "簽名地址已變更，這筆變更不會套用到新的簽名地址", now, SYSTEM);
+        }
     }
 
     private String applyCert(Change c, InstitutionRow inst, Instant now, String why) {
@@ -295,13 +329,18 @@ public class PendingChangeService {
             "時間", MailService.taipeiTime(now)), notAppliedFacts(c, inst, reason));
     }
 
-    /** 客戶詳情裡的 pendingChanges：還在等生效的變更。 */
+    /**
+     * 客戶詳情裡的 pendingChanges：還在等生效的變更。address 與 targetId 給後台標出哪個簽名地址、哪一把簽核鎖位址正在等
+     * （簽核鎖變更才有 address；移除簽核鎖位址的 targetId 是那一把的編號，重發啟用碼的是啟用碼的編號，其他為 null）。
+     */
     static List<Map<String, Object>> views(List<Change> pending) {
         return pending.stream().map(c -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", c.id());
             m.put("kind", c.kind());
             m.put("summary", c.summary());
+            m.put("address", c.address());
+            m.put("targetId", c.targetId());
             m.put("requestedBy", c.requestedBy());
             m.put("requestedAt", c.requestedAt().toString());
             m.put("effectiveAt", c.effectiveAt().toString());

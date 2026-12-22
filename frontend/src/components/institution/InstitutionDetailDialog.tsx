@@ -25,6 +25,9 @@ export function InstitutionDetailDialog({ institutionId, onClose, session, onVie
   const [dialog, setDialog] = useState<'edit' | 'change' | 'cert' | 'regenerate' | 'ip' | 'suspend' | 'resume' | 'lock' | 'lock-add' | null>(null)
   const [revoking, setRevoking] = useState<ApiKey | null>(null)
   const [removingLock, setRemovingLock] = useState<SignLockKey | null>(null)
+  const [showRetired, setShowRetired] = useState(false)
+  // 換看另一家客戶時，歷史地址回到收合
+  useEffect(() => setShowRetired(false), [institutionId])
   const [cancelling, setCancelling] = useState<PendingChange | null>(null)
   const pending = useMemo(() => state.pendingChanges.filter((c) => c.institutionId === institutionId).sort((a, b) => a.effectiveAt.localeCompare(b.effectiveAt)), [state.pendingChanges, institutionId])
 
@@ -144,15 +147,7 @@ export function InstitutionDetailDialog({ institutionId, onClose, session, onVie
                       <Field label="HSM 金鑰代號" className="col-span-2"><code className="font-mono text-[12px] text-[color:var(--text-secondary)]">{currentAddress.keyId}</code></Field>
                     </FieldGrid>
                     {retiredAddresses.length > 0 && (
-                      <div className="flex flex-col gap-1 border-t pt-3">
-                        <span className="text-xs text-[color:var(--text-muted)]">歷史地址（已停止簽名）</span>
-                        {retiredAddresses.map((a) => (
-                          <div key={a.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[color:var(--text-secondary)]">
-                            <Mono value={a.address} short={shortAddress(a.address)} />
-                            <span className="text-xs text-[color:var(--text-muted)]">{fmtDateTime(a.createdAt)} 登記・{fmtDateTime(a.retiredAt)} 停用</span>
-                          </div>
-                        ))}
-                      </div>
+                      <p className="text-xs text-[color:var(--text-muted)]">另有 {retiredAddresses.length} 個已停止簽名的歷史地址，見最下方「歷史地址」。</p>
                     )}
                   </div>
                 ) : (
@@ -249,8 +244,37 @@ export function InstitutionDetailDialog({ institutionId, onClose, session, onVie
                   <Field label="失敗（回應 400 以上）"><span className={`text-base font-semibold ${recent.failed ? 'text-[color:var(--danger-text)]' : ''}`}>{recent.failed.toLocaleString()}</span></Field>
                   <Field label="最近一次">{recent.lastAt ? fmtDateTime(recent.lastAt) : '—'}</Field>
                 </FieldGrid>
-                <p className="mt-3 text-xs text-[color:var(--text-muted)]">統計區間 <span className="tabular-nums">{recent.from}</span> 至 <span className="tabular-nums">{recent.to}</span>（台北時間）。郵件警示的呼叫異常只算回應 500 以上（系統端錯誤）。</p>
+                <p className="mt-3 text-xs text-[color:var(--text-muted)]">統計區間 <span className="tabular-nums">{recent.from}</span> 至 <span className="tabular-nums">{recent.to}</span>（台北時間）。郵件警示的呼叫異常看兩件事：回應 500 以上（系統端錯誤）的比例，以及回應 401、403（被拒絕）的次數。</p>
               </Section>
+
+              {retiredAddresses.length > 0 && (
+                <Section
+                  title={`歷史地址（${retiredAddresses.length}）`}
+                  actions={<Button size="sm" variant="ghost" onClick={() => setShowRetired((v) => !v)} aria-expanded={showRetired}>{showRetired ? '收合' : '展開'}</Button>}
+                  bodyClassName="pt-0 pb-1"
+                >
+                  {showRetired ? (
+                    // 表格直接接在標題列下：標題列已有底線，表頭的上框線與最後一列的底線拿掉，免得疊成兩條線
+                    <div className="-mx-3 overflow-x-auto [&_th]:border-t-0! [&_tbody_tr:last-child_td]:border-b-0!">
+                      <table className="data-table">
+                        <thead>
+                          <tr><th>地址</th><th>HSM 金鑰代號</th><th>登記時間</th><th>停用時間</th></tr>
+                        </thead>
+                        <tbody>
+                          {retiredAddresses.map((a) => (
+                            <tr key={a.id}>
+                              <td className="whitespace-nowrap"><Mono value={a.address} short={shortAddress(a.address)} /></td>
+                              <td className="whitespace-nowrap"><Mono value={a.keyId} /></td>
+                              <td className="whitespace-nowrap text-[color:var(--text-secondary)]">{fmtDateTime(a.createdAt)}</td>
+                              <td className="whitespace-nowrap text-[color:var(--text-secondary)]">{fmtDateTime(a.retiredAt)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : null}
+                </Section>
+              )}
             </div>
             <DialogFooter className="mx-0 mb-0 items-center px-6 py-4 sm:justify-between">
               {institution.status === 'active' ? (
