@@ -268,17 +268,33 @@ abstract class AbstractSecurityMailTest extends AdminTestBase {
             "原因：服務窗口重新辦理了同一種變更，這筆被新的啟用碼取代（新的一筆另有通知）");
         in = afterCooldown();
 
-        // 關閉簽核鎖之後簽名地址變更：冷卻期到了條件不成立，[變更未生效]
+        // 關閉簽核鎖之後換簽名地址：換地址的同一個交易就結案，[變更未生效]
         addLock(c, A);
         ok(adminSend(put("/admin/institutions/" + c.id() + "/sign-lock"), "{\"password\":\"" + PASSWORD + "\",\"required\":true}"));
         t = clock.instant();
         JsonNode disabling = ok(adminSend(put("/admin/institutions/" + c.id() + "/sign-lock"), "{\"password\":\"" + PASSWORD + "\",\"required\":false}"))
             .get("pendingChanges").valueStream().filter(p -> p.get("kind").asString().equals("sign-lock-disable")).findFirst().orElseThrow();
+        advance(Duration.ofMinutes(1));
+        Instant moved = clock.instant();
         ok(adminSend(post("/admin/institutions/" + c.id() + "/address"), "{\"password\":\"" + PASSWORD + "\",\"assetsMigrated\":true}"));
+        assertNotice(last(c.id(), "change-not-applied"), SecurityEvent.CHANGE_FAILED, c.code(), moved,
+            "變更內容：" + disabling.get("summary").asString(), "變更編號：" + disabling.get("id").asString(),
+            "原定生效時間：" + MailService.taipeiTime(t.plus(Duration.ofHours(24))), "原因：簽名地址已變更，這筆變更不會套用到新的簽名地址",
+            "簽名地址：" + c.address());
+
+        // 換憑證，冷卻期內新指紋被另一家客戶登記：生效時條件不成立，[變更未生效]
+        String currentFp = app().queryForObject("select cert_fingerprint from custody.institution where id = ?", String.class, c.id());
+        String takenFp = hex(64).toUpperCase(), takenExp = day(clock.instant().plus(Duration.ofDays(300)));
+        t = clock.instant();
+        JsonNode replacing = ok(adminSend(post("/admin/institutions/" + c.id() + "/client-cert"),
+            "{\"password\":\"" + PASSWORD + "\",\"fingerprint\":\"" + takenFp + "\",\"expiresAt\":\"" + takenExp + "\"}")).get("pendingChanges").get(0);
+        seedWithoutKey(takenFp);
         in = afterCooldown();
         assertNotice(last(c.id(), "change-not-applied"), SecurityEvent.CHANGE_FAILED, c.code(), clock.instant(),
-            "變更內容：" + disabling.get("summary").asString(), "變更編號：" + disabling.get("id").asString(),
-            "原定生效時間：" + MailService.taipeiTime(t.plus(Duration.ofHours(24))), "原因：生效時條件已不成立（簽名地址已變更）", "簽名地址：" + c.address());
+            "變更內容：" + replacing.get("summary").asString(), "變更編號：" + replacing.get("id").asString(),
+            "原定生效時間：" + MailService.taipeiTime(t.plus(Duration.ofHours(24))), "原因：生效時條件已不成立（新憑證的指紋已登記在另一家客戶）",
+            "目前的憑證指紋（SHA-256）：" + MailService.formatFingerprint(currentFp), "新憑證指紋（SHA-256）：" + MailService.formatFingerprint(takenFp),
+            "新憑證到期日：" + takenExp);
     }
 
     @Test
