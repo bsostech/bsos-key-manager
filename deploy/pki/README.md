@@ -103,11 +103,12 @@ openssl crl -in /opt/hsm/config/tls/client-ca.crl -noout -nextupdate
 核准紀錄寫明客戶，以及檔案裡**每一張** CA 憑證的主體與 SHA-256 指紋。客戶給的檔案常常是根 CA 加中繼 CA，`openssl x509` 只會讀第一張，所以逐張算：
 
 ```bash
-awk '/-----BEGIN CERTIFICATE-----/{c=""} {c=c $0 "\n"} /-----END CERTIFICATE-----/{cmd="openssl x509 -noout -subject -fingerprint -sha256"; printf "%s", c | cmd; close(cmd)}' <檔案>
+awk '/-----BEGIN [A-Z0-9 ]*CERTIFICATE-----/{c=""} {c=c $0 "\n"} /-----END [A-Z0-9 ]*CERTIFICATE-----/{cmd="openssl x509 -noout -subject -fingerprint -sha256"; printf "%s", c | cmd; close(cmd)}' <檔案>
+grep -c -- '-----BEGIN' <檔案>
 ```
 
-`<檔案>` 換成 `~/hsm-pki/extra/<名稱>.pem`，每一張印一組 `subject=` 與 `sha256 Fingerprint=`。
+`<檔案>` 換成 `~/hsm-pki/extra/<名稱>.pem`。第一行每一張印一組 `subject=` 與 `sha256 Fingerprint=`；標頭不是 `CERTIFICATE` 的 CA（例如 `TRUSTED CERTIFICATE`）閘道一樣會信任，所以也要列出來。第二行是檔案裡 `-----BEGIN` 區塊的數目，要跟第一行印出的組數相同。數目對不上，或出現 `Could not find or decode` 之類的錯誤，表示檔案裡有列不出來的內容，查清楚之前不要放進去。
 
-主機上 `client-ca.pem` 的每次異動都記在稽核紀錄，標籤 `hsm-config`（`sudo ausearch -k hsm-config`）。`pki.sh push` 每次都會重寫 `client-ca.pem`（本服務的 client-ca 加上 `extra/` 裡的 CA），所以 push 留下的異動是正常的；定期對照時，在主機上用上面的指令列出 `/opt/hsm/config/tls/client-ca.pem` 裡每一張 CA 的指紋，除了本服務自己的 client-ca，每一張都要對得上一筆核准紀錄。見 `deploy/README.md`「主機上的稽核」。
+主機上 `client-ca.pem` 的每次異動都記在稽核紀錄，標籤 `hsm-config`（`sudo ausearch -k hsm-config`）。`pki.sh push` 每次都會重寫 `client-ca.pem`（本服務的 client-ca 加上 `extra/` 裡的 CA），所以 push 留下的異動是正常的；定期對照時，在主機上用上面的兩行指令列出 `/opt/hsm/config/tls/client-ca.pem` 裡每一張 CA 的指紋並核對張數，除了本服務自己的 client-ca，每一張都要對得上一筆核准紀錄。見 `deploy/README.md`「主機上的稽核」。
 
 **不收自簽憑證**：閘道對每個信任的 CA 都要求撤銷清單，自簽憑證沒有 CA 能替它發撤銷清單，放進信任清單也會被擋（`FAILED:unable to get certificate CRL`）。客戶要用自己的憑證，就要用他們自己的 CA 發，並提供那個 CA 的撤銷清單。
