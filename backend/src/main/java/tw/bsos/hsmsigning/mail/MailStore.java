@@ -18,7 +18,8 @@ public class MailStore {
 
     public record InstitutionInfo(String id, String code, String name, String contactName, String contactEmail) {}
 
-    public record CallStats(String institutionId, long total, long serverErrors, long ipRejected) {}
+    /** denied：回 401、403 的次數（認得出是這家客戶，但身分或授權沒過），不含 INSTITUTION_SUSPENDED。 */
+    public record CallStats(String institutionId, long total, long serverErrors, long denied) {}
 
     public record ErrorCount(String errorCode, long count) {}
 
@@ -95,14 +96,15 @@ public class MailStore {
 
     List<CallStats> callStats(Instant from, Instant to) {
         return jdbc.sql("""
-            select institution_id, count(*) as total,
-                   sum(case when http_status >= 500 then 1 else 0 end) as server_errors,
-                   sum(case when error_code = 'FORBIDDEN_IP' then 1 else 0 end) as ip_rejected
-            from custody.call_log
-            where logged_at >= :from and logged_at < :to and institution_id is not null
-            group by institution_id""")
+            select c.institution_id, count(*) as total,
+                   sum(case when c.http_status >= 500 then 1 else 0 end) as server_errors,
+                   sum(case when c.http_status in (401, 403) and c.error_code <> 'INSTITUTION_SUSPENDED' then 1 else 0 end) as denied
+            from custody.call_log c
+            join custody.institution i on i.id = c.institution_id
+            where c.logged_at >= :from and c.logged_at < :to and i.status = 'active'
+            group by c.institution_id""")
             .param("from", utc(from)).param("to", utc(to))
-            .query((rs, n) -> new CallStats(rs.getString("institution_id"), rs.getLong("total"), rs.getLong("server_errors"), rs.getLong("ip_rejected"))).list();
+            .query((rs, n) -> new CallStats(rs.getString("institution_id"), rs.getLong("total"), rs.getLong("server_errors"), rs.getLong("denied"))).list();
     }
 
     List<ErrorCount> errorCounts(String institutionId, Instant from, Instant to) {
