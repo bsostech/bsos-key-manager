@@ -232,7 +232,7 @@ podman compose up -d              # 不加 --build
 
 預設只用 IP 連。有網域時，下面的事在第一次啟動前做完。在 DNS 加 `sign-api.<網域>`、`sign-admin.<網域>` 兩筆 A 紀錄指到主機（不要加 IPv6 的 AAAA 紀錄，服務目前只聽 IPv4，見「對外只開兩個埠」），`.env` 填 `HSM_API_DOMAIN`、`HSM_ADMIN_DOMAIN`，`COMPOSE_FILE` 加上 `compose.domain.yaml`。閘道要讀 `tls/server-domain.crt` 與 `tls-keys/server-domain.key`：
 
-- **自有 CA 發的**：把憑證與私鑰放成這兩個檔名（憑證 644；私鑰 600、擁有者 uid 101）。之後換新放上同樣的檔名就好，閘道 5 分鐘內會發現並 reload。
+- **自有 CA 發的**：把憑證與私鑰放成這兩個檔名（憑證 644；私鑰 600、擁有者 uid 101）。之後換新放上同樣的檔名就好，閘道 5 分鐘內會發現，`nginx -t` 通過就 reload（沒過會記在閘道日誌、下一輪再試，見「換憑證」）。
 - **Let's Encrypt**：`COMPOSE_FILE` 再加上 `compose.certbot.yaml`。80 埠要從外面連得到。先放一張自簽的讓閘道起得來，certbot 容器拿到正式的就換掉。疊了 certbot 就不要手動換這兩個檔，certbot 只寫它啟動時掛進去的那兩個檔：
 
 ```bash

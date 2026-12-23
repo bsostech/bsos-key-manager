@@ -13,7 +13,7 @@ state() { cksum /etc/nginx/tls/* /etc/nginx/tls-keys/* 2>/dev/null; }
     sleep 2
     now="$(state)"
     if ! out="$(nginx -t 2>&1)"; then
-      echo "hsm-gateway 憑證檔換了，但 nginx -t 沒過，先不 reload，${every} 秒後再試：$(echo "$out" | grep -m 1 emerg)" >&2
+      echo "hsm-gateway 憑證檔換了，但 nginx -t 沒過，先不 reload，${every} 秒後再試：$(echo "$out" | grep -m 1 -E 'emerg|alert|crit')" >&2
       continue
     fi
     nginx -s reload && last="$now" && echo "hsm-gateway 憑證檔換了，已 reload"
