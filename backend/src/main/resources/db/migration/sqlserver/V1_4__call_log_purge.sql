@@ -4,12 +4,13 @@ INSERT INTO custody.call_log_retention (months, note) VALUES (24, 'initial');
 GO
 
 -- 刪一批過期的呼叫紀錄：最舊的先刪，每次最多 2,000 筆（約 5,000 個鎖會升級成表鎖，擋住寫入）；回傳這次刪了幾筆（deleted）、
--- 還有沒有過期的列（more）。後端每天呼叫（迴圈到沒有剩），以擁有者的權限執行（EXECUTE AS OWNER），程式帳號本身沒有 call_log 的 DELETE。
+-- 還有沒有過期的列（more）。後端每天呼叫（迴圈到沒有剩）。程式帳號本身沒有 call_log 的 DELETE（V1_3 還 DENY），靠擁有權鏈刪：
+-- 預存程序、表、函式都屬於 schema custody 的擁有者，同一個擁有者的物件之間不再檢查權限（DENY 也一樣），程式帳號只需要這個預存程序的 EXECUTE。
+-- 不用 EXECUTE AS OWNER：那要切換成擁有者的資料庫使用者，資料庫還原到別台、使用者與登入對不上時會失敗；擁有權鏈不換身分。
 -- 期限由資料庫的時鐘算（call_log_cutoff_for），沒有參數，呼叫的人改不了要刪哪些。刪除的觸發器會再檢查一次每一列都過期。
 -- 同時只跑一個：拿不到鎖（另一個清理還沒結束）就什麼都不做，回傳 0。每一批在 call_log_purge_log 留一列。
--- 表上有觸發器，OUTPUT 要寫進表變數（OUTPUT INTO），不能直接回傳。呼叫的帳號用 ORIGINAL_LOGIN()：EXECUTE AS 之後其他函式回的是擁有者。
+-- 表上有觸發器，OUTPUT 要寫進表變數（OUTPUT INTO），不能直接回傳。呼叫的帳號用 ORIGINAL_LOGIN()（連線登入的帳號，誰在什麼情境下呼叫都一樣）。
 CREATE PROCEDURE custody.call_log_purge
-WITH EXECUTE AS OWNER
 AS BEGIN
   SET NOCOUNT ON;
   SET XACT_ABORT ON;
@@ -45,7 +46,7 @@ AS BEGIN
 END;
 GO
 
--- 只給程式帳號（唯讀帳號不能執行）
+-- 只給程式帳號（唯讀帳號不能執行）。物件都不要另外指定擁有者（ALTER AUTHORIZATION）：擁有者不同，擁有權鏈就斷了
 GRANT EXECUTE ON custody.call_log_purge TO custody_app;
 DENY EXECUTE ON custody.call_log_purge TO custody_readonly;
 GO

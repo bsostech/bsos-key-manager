@@ -17,6 +17,7 @@ END;
 GO
 -- 保存 @months 個月的期限：資料庫的時鐘取 UTC 的日期，減掉 @months 個月，那一天的 UTC 00:00；logged_at 早於它的列是過期的。
 -- 以天為單位：月底減月份會被夾到較短月份的最後一天（3/29、3/30 減 1 個月都是 2/28），先取日期再減，期限只會往後走。
+-- 觸發器、預存程序都跟這兩個函式同一個擁有者（擁有權鏈），呼叫的帳號不用另外有它們的 EXECUTE。
 -- 預存程序與刪除的觸發器各自讀一次時鐘，觸發器讀到的期限不會比預存程序早，預存程序刪的列觸發器一定放行。@months 是 NULL 時回 NULL。
 CREATE FUNCTION custody.call_log_cutoff_for(@months int) RETURNS datetimeoffset(6)
 AS BEGIN

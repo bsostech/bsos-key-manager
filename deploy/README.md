@@ -692,4 +692,6 @@ docker compose exec gateway nginx -t && docker compose exec gateway nginx -s rel
 journalctl CONTAINER_NAME=hsm-signing-postgres-1 --since today | grep -E 'user=custody_owner|statement:'
 ```
 
+擁有者帳號還能做哪些事、建議的告警規則與怎麼對帳，見 `docs/database-setup.md` 第 4 節的「擁有者帳號與稽核」。
+
 已知落差：擁有者把「停用觸發器、改資料、再開觸發器」包進自己建的函式再呼叫，只記得到建立函式（含完整內容）與呼叫兩行，要從函式內容回推。環境裡若有 pgAudit，建議對擁有者開 `pgaudit.log='ddl,role,write'`。
