@@ -4,7 +4,7 @@
  * 由三個紀錄頁依篩選條件向後端查（api/prod/logs.ts）。
  */
 import { getState, replaceState } from '@/mock/store'
-import type { ActivationCode, ApiKey, Institution, MailNotification, MailSmtpConfig, PendingChange, PendingChangeKind, SignLock, SigningAddress } from '@/mock/types'
+import type { ActivationCode, ApiKey, EndedChange, EndedChangeReason, EndedChangeStatus, Institution, MailNotification, MailSmtpConfig, PendingChange, PendingChangeKind, SignLock, SigningAddress } from '@/mock/types'
 import { freshness } from './freshness'
 import { request } from './http'
 
@@ -73,6 +73,14 @@ function pendingChange(institutionId: string, c: Json): PendingChange {
     id: str(c.id), institutionId, kind: c.kind as PendingChangeKind, summary: str(c.summary), requestedBy: str(c.requestedBy),
     requestedAt: str(c.requestedAt), effectiveAt: str(c.effectiveAt), approvalMessage: str(c.approvalMessage),
     address: typeof c.address === 'string' ? c.address : undefined, targetId: typeof c.targetId === 'string' ? c.targetId : undefined,
+  }
+}
+
+export function endedChange(institutionId: string, c: Json): EndedChange {
+  return {
+    id: str(c.id), institutionId, kind: c.kind as PendingChangeKind, summary: str(c.summary), requestedBy: str(c.requestedBy),
+    requestedAt: str(c.requestedAt), effectiveAt: str(c.effectiveAt), status: c.status as EndedChangeStatus, reason: c.reason as EndedChangeReason,
+    closedAt: str(c.closedAt), closedBy: str(c.closedBy), note: typeof c.note === 'string' ? c.note : undefined,
   }
 }
 

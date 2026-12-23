@@ -61,6 +61,11 @@ public class PendingChangeStore {
         return jdbc.sql(COLUMNS + " where institution_id = :id and status = 'pending' order by effective_at, id").param("id", institutionId).query(ROW).list();
     }
 
+    /** 這家客戶已結束（生效、取消、失敗）的變更，結束時間新的在前。 */
+    public List<Change> ended(String institutionId) {
+        return jdbc.sql(COLUMNS + " where institution_id = :id and status <> 'pending' order by closed_at desc, id desc").param("id", institutionId).query(ROW).list();
+    }
+
     /** 生效時間已到、還沒結案的變更（排程用）。 */
     public List<Change> due(Instant now, int limit) {
         return jdbc.sql(COLUMNS + " where status = 'pending' and effective_at <= :now order by effective_at, id offset 0 rows fetch next :limit rows only")

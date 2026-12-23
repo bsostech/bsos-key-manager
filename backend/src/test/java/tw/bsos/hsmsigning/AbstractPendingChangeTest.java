@@ -48,7 +48,11 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
     record Customer(String id, String code, String address, Seeded client) {}
 
     Customer customer() throws Exception {
-        String fp = hex(64).toUpperCase(), taxId = newTaxId();
+        return customer(hex(64).toUpperCase());
+    }
+
+    Customer customer(String fp) throws Exception {
+        String taxId = newTaxId();
         String json = "{\"name\":\"冷卻期測試公司\",\"taxId\":\"" + taxId + "\",\"contactName\":\"林怡安\",\"contactEmail\":\"" + CONTACT + "\","
             + "\"ipAllowlist\":[],\"clientCert\":{\"fingerprint\":\"" + fp + "\",\"expiresAt\":\"" + clock.instant().plus(Duration.ofDays(365)).toString().substring(0, 10) + "\"}}";
         MvcResult r = adminPost("/admin/institutions", json);
@@ -456,6 +460,65 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         assertThat(mailTo(mails(c.id(), "change-pending").get(0).get("id"))).containsExactlyInAnyOrder(CONTACT, fresh);
         ok(adminPost("/admin/institutions/" + c.id() + "/pending-changes/" + changeId + "/cancel", pw()));
         assertThat(mailTo(mails(c.id(), "change-not-applied").get(0).get("id"))).as("取消的通知也寄給舊信箱").containsExactlyInAnyOrder(CONTACT, fresh);
+    }
+
+    @Test
+    void endedChangesListHowEachChangeEndedNewestFirst() throws Exception {
+        Customer c = customer();
+        String fp = c.client().fingerprint();
+        String path = "/admin/institutions/" + c.id();
+        assertThat(ok(mvc.perform(admin(get(path + "/ended-changes"), in)).andReturn()).get("data")).as("還沒有結束的").isEmpty();
+
+        // 被取代：再重發一次啟用碼，上一次的重發自動取消
+        String superseded = onlyPending(ok(adminPost(path + "/activation-code", pw())), "activation-reissue");
+        advance(Duration.ofMinutes(1));
+        String cancelled = onlyPending(ok(adminPost(path + "/activation-code", pw())), "activation-reissue");
+        // 管理員取消
+        advance(Duration.ofMinutes(1));
+        ok(adminPost(path + "/pending-changes/" + cancelled + "/cancel", pw()));
+        // 客戶提早同意
+        advance(Duration.ofMinutes(1));
+        String approved = onlyPending(ok(replaceCert(c, hex(64).toUpperCase())), "cert-replace");
+        assertThat(ok(approveChange(fp, approved, null)).get("status").asString()).isEqualTo("applied");
+        String newFp = certOf(c);
+        // 簽名地址已更換：舊地址上的移除簽核鎖位址當下結案為失敗
+        addLock(c, A);
+        addLock(c, B);
+        advance(Duration.ofMinutes(1));
+        String addressChanged = onlyPending(ok(adminPost(path + "/sign-lock/keys/" + keyIdOf(c, B) + "/remove", pw())), "sign-lock-key-remove");
+        ok(adminPost(path + "/address", "{\"password\":\"" + PASSWORD + "\",\"reason\":\"輪替\",\"assetsMigrated\":true}"));
+        // 套用失敗：冷卻期內新憑證被登記到另一家客戶；同時有一筆重發啟用碼照冷卻期生效
+        advance(Duration.ofMinutes(1));
+        String taken = hex(64).toUpperCase();
+        String applyFailed = onlyPending(ok(replaceCert(c, taken)), "cert-replace");
+        String elapsed = ok(adminPost(path + "/activation-code", pw())).get("pendingChanges").valueStream()
+            .filter(p -> p.get("kind").asString().equals("activation-reissue")).findFirst().orElseThrow().get("id").asString();
+        customer(taken);
+        in = afterCooldown();
+        assertThat(certOf(c)).isEqualTo(newFp);
+
+        JsonNode list = ok(mvc.perform(admin(get(path + "/ended-changes"), in)).andReturn()).get("data");
+        Map<String, String> reasons = new java.util.LinkedHashMap<>();
+        list.forEach(n -> reasons.put(n.get("id").asString(), n.get("status").asString() + "/" + n.get("reason").asString()));
+        assertThat(reasons).containsOnly(
+            Map.entry(superseded, "cancelled/superseded"), Map.entry(cancelled, "cancelled/admin-cancelled"),
+            Map.entry(approved, "applied/institution-approved"), Map.entry(addressChanged, "failed/address-changed"),
+            Map.entry(applyFailed, "failed/apply-failed"), Map.entry(elapsed, "applied/cooldown-elapsed"));
+        List<Instant> closed = new ArrayList<>();
+        list.forEach(n -> closed.add(Instant.parse(n.get("closedAt").asString())));
+        assertThat(closed).as("結束時間新的在前").isSortedAccordingTo(java.util.Comparator.reverseOrder());
+        JsonNode failed = list.valueStream().filter(n -> n.get("id").asString().equals(applyFailed)).findFirst().orElseThrow();
+        assertThat(failed.get("kind").asString()).isEqualTo("cert-replace");
+        assertThat(failed.get("note").asString()).isEqualTo("新憑證的指紋已登記在另一家客戶");
+        assertThat(failed.get("closedBy").asString()).isEqualTo("system");
+        assertThat(failed.get("requestedBy").asString()).isNotBlank();
+        assertThat(Instant.parse(failed.get("requestedAt").asString())).isBefore(Instant.parse(failed.get("closedAt").asString()));
+        JsonNode admin = list.valueStream().filter(n -> n.get("id").asString().equals(cancelled)).findFirst().orElseThrow();
+        assertThat(admin.get("closedBy").asString()).as("取消的管理員").isEqualTo(admin.get("requestedBy").asString());
+        assertThat(ok(mvc.perform(admin(get(path + "/ended-changes"), in)).andReturn()).get("data")).hasSize(6);
+
+        assertError(mvc.perform(admin(get("/admin/institutions/no-such-id/ended-changes"), in)).andReturn(), 404, "INSTITUTION_NOT_FOUND");
+        assertThat(status(mvc.perform(admin(get(path + "/ended-changes"), null)).andReturn())).as("要登入").isEqualTo(401);
     }
 
     String pw() {

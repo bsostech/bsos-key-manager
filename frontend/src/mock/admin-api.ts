@@ -15,7 +15,7 @@ import type { CompleteLoginResult, LoginFailure, LoginResult, NewInstitutionInpu
 import type { ActivationIssued } from '@/api/types'
 import { fmtDateTime, isValidEmail, todayTpe } from '@/lib/format'
 import { cleanProfile, profileProblems, type Profile } from '@/lib/institution-profile'
-import type { ActivationCode, AdminAction, AdminLog, AdminSession, ClientCert, Hex, Institution, MailNotification, PendingChange, PendingChangeKind, SignLock, SigningAddress } from './types'
+import type { ActivationCode, AdminAction, AdminLog, AdminSession, ClientCert, EndedChange, Hex, Institution, MailNotification, PendingChange, PendingChangeKind, SignLock, SigningAddress } from './types'
 import brand from '@brand/brand.json'
 
 /** 示範帳號。只有一個管理員。 */
@@ -506,7 +506,7 @@ export async function changeAddress(session: AdminSession, institutionId: string
   log(session, '變更簽名地址', `${previous.address} → ${next.address}（HSM 金鑰代號 ${next.keyId}）；原因：${reason.trim() || '未填寫'}${previous.signLock?.keys.length || previous.signLock?.required ? `；簽核鎖設定（${previous.signLock.required ? '要求' : '不要求'}、${previous.signLock.keys.length} 個位址）複製到新地址` : ''}`, target)
   // 與後端相同：舊地址上還在等的簽核鎖變更不會生效，也不轉到新地址，當下結案（不留到冷卻期結束）
   for (const c of pendingOf(institutionId).filter((x) => (x.kind === 'sign-lock-disable' || x.kind === 'sign-lock-key-remove') && x.address === previous.address)) {
-    setState((s) => ({ ...s, pendingChanges: s.pendingChanges.filter((x) => x.id !== c.id) }))
+    endChange(c, { status: 'failed', reason: 'address-changed', closedBy: 'system', note: '簽名地址已變更' }, ts)
     appendAdminLog({
       admin: 'system', adminName: '系統', action: PENDING_ACTION[c.kind], ip: '-', result: 'failed', targetId: t.id, targetName: t.name,
       detail: `待生效的變更沒有生效（變更編號 ${c.id}，簽名地址變更）：${c.summary}；原因：簽名地址已變更`,
@@ -569,8 +569,8 @@ async function reissueActivation(session: AdminSession, institutionId: string, t
       return { ...k, status: 'revoked' as const, revokedAt: ts, revokedBy: 'admin' as const, graceUntil: undefined }
     }),
     activationCodes: [record, ...s.activationCodes.map((c) => (c.institutionId === institutionId && c.status === 'pending' ? { ...c, status: 'superseded' as const } : c))],
-    pendingChanges: s.pendingChanges.filter((c) => !(c.institutionId === institutionId && c.kind === 'activation-reissue')),
   }))
+  for (const old of superseded) endChange(old, { status: 'cancelled', reason: 'superseded', closedBy: session.username, note: '被新的啟用碼取代' }, ts)
   for (const old of superseded) log(session, '取消待生效的變更', `${old.summary}（變更編號 ${old.id}）；被新的啟用碼取代，自動取消`, target)
   const t = getState().institutions.find((x) => x.id === institutionId)!
   const c = scheduleChange(session, t, 'activation-reissue', `重新產生啟用碼：新啟用碼 ${record.hint} 開始可以使用`, APPROVAL_DETAILS.activation(issued.code.slice(-4)), { targetId: record.id })
@@ -744,7 +744,9 @@ export function applyPendingChange(c: PendingChange, by: 'system' | 'institution
     else if (lock.required && lock.keys.length <= 1) failure = '簽名地址要求簽核鎖，至少要留一個簽核鎖位址'
     else saveSignLock(addr.id, { ...lock, keys: lock.keys.filter((k) => k.id !== c.targetId), updatedAt: ts })
   }
-  setState((s) => ({ ...s, pendingChanges: s.pendingChanges.filter((x) => x.id !== c.id) }))
+  endChange(c, failure
+    ? { status: 'failed', reason: failure === '簽名地址已變更' ? 'address-changed' : 'apply-failed', closedBy: by, note: failure }
+    : { status: 'applied', reason: by === 'system' ? 'cooldown-elapsed' : 'institution-approved', closedBy: by, note: why }, ts)
   if (t) {
     appendAdminLog({
       admin: 'system', adminName: '系統', action: PENDING_ACTION[c.kind], ip: '-', result: failure ? 'failed' : 'ok', targetId: t.id, targetName: t.name,
@@ -752,6 +754,22 @@ export function applyPendingChange(c: PendingChange, by: 'system' | 'institution
     })
   }
   return failure ? 'failed' : 'applied'
+}
+
+/** 結案：從待生效的清單移到已結束的變更（與後端 pending_change 的結案相同，原因的分法見 EndedChangeReason）。 */
+function endChange(c: PendingChange, end: Pick<EndedChange, 'status' | 'reason' | 'closedBy' | 'note'>, closedAt: string) {
+  const ended: EndedChange = {
+    id: c.id, institutionId: c.institutionId, kind: c.kind, summary: c.summary, requestedBy: c.requestedBy, requestedAt: c.requestedAt,
+    effectiveAt: c.effectiveAt, closedAt, ...end,
+  }
+  setState((s) => ({ ...s, pendingChanges: s.pendingChanges.filter((x) => x.id !== c.id), endedChanges: [...s.endedChanges, ended] }))
+}
+
+/** 已結束的變更，結束時間新的在前（同時結束的，後結案的在前）。 */
+export function listEndedChanges(institutionId: string): EndedChange[] {
+  applyDueChanges()
+  return getState().endedChanges.map((c, i) => ({ c, i })).filter(({ c }) => c.institutionId === institutionId)
+    .sort((a, b) => b.c.closedAt.localeCompare(a.c.closedAt) || b.i - a.i).map(({ c }) => c)
 }
 
 /** 示範模式沒有排程：每次操作與客戶 API 呼叫前，先套用冷卻期已到的變更。 */
@@ -767,9 +785,9 @@ export async function cancelPendingChange(session: AdminSession, institutionId: 
   const c = getState().pendingChanges.find((x) => x.id === changeId && x.institutionId === institutionId)
   if (!c) throw new PasswordError('這筆變更已經生效或取消，不能取消。')
   await requirePassword(session, password, '取消待生效的變更', target)
+  endChange(c, { status: 'cancelled', reason: 'admin-cancelled', closedBy: session.username, note: '管理員取消' }, now())
   setState((s) => ({
     ...s,
-    pendingChanges: s.pendingChanges.filter((x) => x.id !== changeId),
     activationCodes: c.kind === 'activation-reissue' ? s.activationCodes.map((a) => (a.id === c.targetId && a.status === 'pending' ? { ...a, status: 'superseded' as const } : a)) : s.activationCodes,
   }))
   log(session, '取消待生效的變更', `${c.summary}（變更編號 ${c.id}）${c.kind === 'activation-reissue' ? '；啟用碼作廢，已撤銷的 API Key 不會恢復' : ''}`, target)
