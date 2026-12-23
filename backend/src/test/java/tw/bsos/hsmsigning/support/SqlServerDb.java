@@ -4,10 +4,8 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.List;
 
 import org.testcontainers.mssqlserver.MSSQLServerContainer;
 
@@ -83,35 +81,26 @@ public class SqlServerDb extends TestDb {
     }
 
     @Override
-    public List<LocalDate> callLogPartitionMonths() {
-        List<LocalDate> bounds = owner().queryForList("""
-            select cast(v.value as datetimeoffset(6)) from sys.partition_range_values v
-            join sys.partition_functions f on f.function_id = v.function_id where f.name = 'pf_call_log_month'""", OffsetDateTime.class)
-            .stream().map(t -> t.atZoneSameInstant(TAIPEI).toLocalDate()).toList();
-        return bounds.stream().filter(b -> bounds.contains(b.plusMonths(1))).toList();
+    public void insertCallLogsAt(String prefix, int count, OffsetDateTime first, int bodyBytes) {
+        String body = bodyBytes == 0 ? "null" : "replicate(cast('x' as varchar(max)), " + bodyBytes + ")";
+        String response = bodyBytes == 0 ? "null" : "replicate(cast('r' as varchar(max)), " + Math.min(bodyBytes, 4096) + ")";
+        String filled = bodyBytes == 0 ? "'/v1/ping', 'ping', null" : "replicate('p', 3000), replicate('s', 900), replicate('e', 1500)";
+        owner().execute("""
+            disable trigger custody.trg_call_log_force on custody.call_log;
+            with n as (select top (%d) row_number() over (order by (select null)) - 1 as i from sys.all_objects a cross join sys.all_objects b)
+            insert into custody.call_log (request_id, logged_at, method, path, summary, error_message, endpoint, http_status, latency_ms, ip, request_body, response_body)
+              select concat('%s', i), dateadd(second, i, cast('%s' as datetimeoffset(6))), 'GET', %s, 'ping', 200, 1, '127.0.0.1', %s, %s
+              from n order by i;
+            enable trigger custody.trg_call_log_force on custody.call_log;""".formatted(count, prefix, first.format(LITERAL), filled, body, response));
     }
 
-    /** 併掉第 fromMonthsAhead 個月之後的邊界：從那個月起都沒有自己的分割（少了下個月月初那個邊界）。 */
+    /** 以擁有者在交易裡改保存期限表的結構不提交（拿著結構鎖）：讀它要等，資料列版本（READ_COMMITTED_SNAPSHOT）也幫不上。 */
     @Override
-    public void dropFuturePartitionsFrom(int fromMonthsAhead) {
-        LocalDate first = LocalDate.now(TAIPEI).withDayOfMonth(1).plusMonths(fromMonthsAhead);
-        List<OffsetDateTime> bounds = owner().queryForList("""
-            select cast(v.value as datetimeoffset(6)) from sys.partition_range_values v
-            join sys.partition_functions f on f.function_id = v.function_id where f.name = 'pf_call_log_month'""", OffsetDateTime.class);
-        for (OffsetDateTime b : bounds) {
-            if (!b.atZoneSameInstant(TAIPEI).toLocalDate().isAfter(first)) continue;
-            owner().execute("alter partition function pf_call_log_month() merge range ('" + b.format(LITERAL) + "')");
-        }
-    }
-
-    /** 以擁有者在交易裡切一個新的邊界不提交：分割函式被鎖住，讀它的中繼資料要等。 */
-    @Override
-    public AutoCloseable holdCallLogPartitionMetadata() throws SQLException {
+    public AutoCloseable holdCallLogRetention() throws SQLException {
         Connection c = DriverManager.getConnection(url(OWNER), OWNER, password(OWNER));
         c.setAutoCommit(false);
         try (Statement st = c.createStatement()) {
-            st.execute("alter partition scheme ps_call_log_month next used [PRIMARY]; "
-                + "alter partition function pf_call_log_month() split range ('2099-01-01T00:00:00+08:00')");
+            st.execute("alter table custody.call_log_retention add held int null");
         }
         return () -> {
             c.rollback();

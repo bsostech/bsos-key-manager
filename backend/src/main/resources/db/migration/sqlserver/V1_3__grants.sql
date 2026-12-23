@@ -22,6 +22,12 @@ GRANT SELECT, INSERT ON custody.sign_request TO custody_app;
 DENY UPDATE, DELETE ON custody.admin_log TO custody_app;
 DENY UPDATE, DELETE ON custody.call_log TO custody_app;
 DENY UPDATE, DELETE ON custody.sign_request TO custody_app;
+-- 呼叫紀錄沒有 DELETE：過期的列只能經由擁有者的 custody.call_log_purge 刪（EXECUTE 在 V1_4 授權，靠擁有權鏈，DENY 不影響它）。保存期限與清理紀錄只能讀
+GRANT SELECT ON custody.call_log_retention TO custody_app;
+GRANT SELECT ON custody.call_log_purge_log TO custody_app;
+GRANT EXECUTE ON custody.call_log_cutoff TO custody_app;   -- 系統檢查讀目前的期限，跟資料庫刪除時用的是同一個算法
+DENY INSERT, UPDATE, DELETE ON custody.call_log_retention TO custody_app, custody_readonly;
+DENY INSERT, UPDATE, DELETE ON custody.call_log_purge_log TO custody_app, custody_readonly;
 DENY SELECT, INSERT, UPDATE, DELETE ON custody.flyway_schema_history TO custody_app, custody_readonly;
 GRANT SELECT, INSERT, UPDATE ON custody.system_health_level TO custody_app;
 GRANT SELECT, INSERT, UPDATE ON custody.address_sign_lock TO custody_app;
@@ -47,5 +53,7 @@ GRANT SELECT ON custody.system_health_level TO custody_readonly;
 GRANT SELECT ON custody.address_sign_lock TO custody_readonly;
 GRANT SELECT ON custody.sign_lock_key TO custody_readonly;
 GRANT SELECT ON custody.sign_request_approval TO custody_readonly;
+GRANT SELECT ON custody.call_log_retention TO custody_readonly;
+GRANT SELECT ON custody.call_log_purge_log TO custody_readonly;
 DENY SELECT ON custody.api_key TO custody_readonly;
 DENY SELECT ON custody.activation_code TO custody_readonly;

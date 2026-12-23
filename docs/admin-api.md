@@ -209,7 +209,7 @@ Nonce: <16 碼小寫十六進位>
 
 關鍵字做「包含」比對，不分大小寫，`%`、`_`、`[`、`\` 都當一般字元；只搜尋上面列的短欄位，不搜尋請求與回應本文。
 
-- 呼叫紀錄的關鍵字是完整的請求編號（`req_` 加 14 個英數）時，改成完全相同比對，用索引找（按月分割後逐一查每個月份的索引），沒有其他限制。
+- 呼叫紀錄的關鍵字是完整的請求編號（`req_` 加 14 個英數）時，改成完全相同比對，用索引找，沒有其他限制。
 - 其他關鍵字用不到索引，所以要帶 `institutionId`，或 `from` 到 `to`（沒帶 `to` 就算到現在）在 31 天內，否則回 `400 KEYWORD_RANGE_TOO_WIDE`；匯出也一樣。
 - 錯誤碼要篩選請用 `errorCode`（有索引），不受上面的限制。
 - 筆數只數到上限 1 萬筆（`custody.logs.max-count`）：超過時 `total` 就是上限、`more` 是 `true`，`page` 最多到上限能分的頁數，更後面的資料要縮小範圍再查。兩種紀錄都一樣。
@@ -281,7 +281,7 @@ Nonce: <16 碼小寫十六進位>
 
 - `checkedAt`：最近一次檢查跑完的時間。
 - `status`：`stale`（逾時：最近一次跑完超過 48 小時，項目照回；或服務啟動後還沒跑完第一次，這時 `checkedAt` 為 `null`、`items` 為空，平常不會看到，只有關掉排程或第一次檢查超過 60 秒還沒跑完時才會）；其他情況是所有項目中最嚴重的 `ok`、`warning`、`critical`。
-- `items`：每一項有 `key`、`name`、`level`（`ok`、`warning`、`critical`），依項目再有 `expiresAt`（到期時間，UTC）與 `daysLeft`（剩幾天，向下取整，過期不到一天是 `-1`）、`usedPercent`（資料磁碟用量）、`offsetSeconds`（與校時伺服器的偏差，秒）或 `message`（說明，例如「檔案不存在」「讀不出到期日」「已預建到 4 個月後」）。`key` 是 `client-ca-crl`、`client-ca`、`server-ip`、`server-domain`、`admin-cert`（後台另用一張憑證時）、`data-disk`、`time-sync`、`call-log-partitions`，沒設定的項目不出現。
+- `items`：每一項有 `key`、`name`、`level`（`ok`、`warning`、`critical`），依項目再有 `expiresAt`（到期時間，UTC）與 `daysLeft`（剩幾天，向下取整，過期不到一天是 `-1`）、`usedPercent`（資料磁碟用量）、`offsetSeconds`（與校時伺服器的偏差，秒）或 `message`（說明，例如「檔案不存在」「讀不出到期日」「保存 24 個月，最舊資料 5 個月」）。`key` 是 `client-ca-crl`、`client-ca`、`server-ip`、`server-domain`、`admin-cert`（後台另用一張憑證時）、`data-disk`、`time-sync`、`call-log-retention`，沒設定的項目不出現。
 - 後台登入後讀一次、之後每 10 分鐘讀一次，有警告、嚴重或逾時時在頁首顯示提示列，問題處理好之前不能關掉；全部正常不顯示。
 - `mailDelivery`：通知信寄送狀態，寄信功能關閉時是 `null`。有 `level`（`ok`、`warning`、`critical`）、`pending`（還沒寄出的收件人數）、`oldestPendingAt`（最舊一封還沒寄出的信產生的時間）、`failedLast24h`（最近 24 小時寄送失敗的收件人數）、`overdue`（是否有信超過 5 分鐘還沒寄出，前端據此決定提示文字與連到寄送紀錄時預帶的狀態）。有信超過 5 分鐘還沒寄出、或最近 24 小時有寄送失敗是 `warning`，有信超過 1 小時還沒寄出是 `critical`。它是後端自己查資料庫算的，跟每日系統檢查分開：不放進 `items`、不算進 `status`，不受檢查時間與逾時影響，也不產生「系統檢查異常」信（SMTP 壞了，信本來就寄不出去）。頁首提示列另外多一行，連到「通知信寄送紀錄」頁籤。
 

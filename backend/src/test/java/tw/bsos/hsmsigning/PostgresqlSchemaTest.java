@@ -3,13 +3,13 @@ package tw.bsos.hsmsigning;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import java.time.LocalDate;
-import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -33,7 +33,7 @@ class PostgresqlSchemaTest extends AbstractSchemaTest {
 
     @Test
     void ownerCannotTruncateLogTables() {
-        for (String table : List.of("admin_log", "call_log", "sign_request")) {
+        for (String table : List.of("admin_log", "call_log", "sign_request", "call_log_retention", "call_log_purge_log")) {
             assertThatThrownBy(() -> as(TestDb.OWNER).execute("truncate table custody." + table))
                 .as("truncate " + table).isInstanceOf(DataAccessException.class);
         }
@@ -43,54 +43,43 @@ class PostgresqlSchemaTest extends AbstractSchemaTest {
     void logTriggersFireEvenInReplicaMode() {
         List<String> states = as(TestDb.OWNER).queryForList("""
             select tgname || '=' || tgenabled from pg_trigger
-            where not tgisinternal and tgrelid::regclass::text in ('custody.admin_log', 'custody.call_log', 'custody.sign_request')
+            where not tgisinternal and tgrelid::regclass::text in ('custody.admin_log', 'custody.call_log', 'custody.sign_request',
+              'custody.call_log_retention', 'custody.call_log_purge_log')
             """, String.class);
-        assertThat(states).hasSize(9).allMatch(s -> s.endsWith("=A"));
+        assertThat(states).hasSize(15).allMatch(s -> s.endsWith("=A"));
     }
 
     @Override
-    void createPartition(LocalDate month) {
-        as(TestDb.OWNER).queryForObject("select custody.call_log_create_partition(?)", Boolean.class, month);
+    void assertCallLogIsAPlainTableWithoutPartitionObjects() {
+        JdbcTemplate owner = as(TestDb.OWNER);
+        assertThat(owner.queryForObject("select relkind::text from pg_class where oid = 'custody.call_log'::regclass", String.class)).isEqualTo("r");
+        assertThat(owner.queryForObject("select count(*) from pg_inherits where inhparent = 'custody.call_log'::regclass", Integer.class)).isZero();
+        assertThat(owner.queryForList("""
+            select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'custody' and p.proname like 'call_log%'""", String.class))
+            .containsExactlyInAnyOrder("call_log_cutoff", "call_log_cutoff_for", "call_log_delete_expired_only", "call_log_retention_extend_only", "call_log_purge");
+        assertThat(owner.queryForObject("select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'custody' and c.relname like 'call_log\\_2%'", Integer.class))
+            .as("沒有月份的分割").isZero();
     }
 
-    @Override
-    int ensurePartitions(String user, int monthsAhead) {
-        return as(user).queryForObject("select custody.call_log_ensure_partitions(?)", Integer.class, monthsAhead);
-    }
-
-    @Override
-    long dropMonth(LocalDate month, long expectedRows) {
-        return as(TestDb.OWNER).queryForObject("select custody.call_log_drop_month(?, ?)", Long.class, month, expectedRows);
-    }
-
-    @Override
-    LocalDate partitionMonthOf(String requestId) {
-        String partition = app().queryForObject("select tableoid::regclass::text from custody.call_log where request_id = ?", String.class, requestId);
-        return LocalDate.parse(partition.substring(partition.length() - 7).replace('_', '-') + "-01");
+    /** 清理函式以擁有者的權限執行，search_path 固定，程式帳號只有 EXECUTE。 */
+    @Test
+    void thePurgeFunctionRunsAsTheOwnerWithAFixedSearchPath() {
+        Map<String, Object> f = as(TestDb.OWNER).queryForMap("""
+            select p.prosecdef, pg_get_userbyid(p.proowner) as owner, array_to_string(p.proconfig, ',') as config,
+                   has_function_privilege('custody_app', p.oid, 'execute') as app,
+                   has_function_privilege('custody_readonly', p.oid, 'execute') as readonly
+            from pg_proc p where p.oid = 'custody.call_log_purge()'::regprocedure""");
+        assertThat(f).containsEntry("prosecdef", true).containsEntry("owner", TestDb.OWNER)
+            .containsEntry("config", "search_path=pg_catalog, custody, pg_temp").containsEntry("app", true).containsEntry("readonly", false);
+        assertThat(as(TestDb.OWNER).queryForObject("select has_table_privilege('custody_app', 'custody.call_log', 'delete')", Boolean.class)).isFalse();
+        assertThat(as(TestDb.OWNER).queryForObject("select reloptions::text from pg_class where oid = 'custody.call_log'::regclass", String.class))
+            .contains("autovacuum_vacuum_scale_factor=0.01");
     }
 
     @Test
     void theCallLogSequenceKeepsItsOriginalName() {
         assertThat(as(TestDb.OWNER).queryForObject("select pg_get_serial_sequence('custody.call_log', 'seq')", String.class))
             .isEqualTo("custody.call_log_seq_seq");
-    }
-
-    @Test
-    void ownerCannotDeleteOrUpdateRowsDirectlyInAMonthlyPartition() {
-        ensurePartitions(TestDb.OWNER, 1);
-        String requestId = "req_" + hex(14);
-        db().insertCallLogAt(requestId, OffsetDateTime.now());
-        String partition = "custody.call_log_" + thisMonth().toString().substring(0, 7).replace('-', '_');
-        assertThatThrownBy(() -> as(TestDb.OWNER).update("delete from " + partition + " where request_id = ?", requestId))
-            .isInstanceOf(DataAccessException.class);
-        assertThatThrownBy(() -> as(TestDb.OWNER).update("update " + partition + " set summary = 'x' where request_id = ?", requestId))
-            .isInstanceOf(DataAccessException.class);
-    }
-
-    @Test
-    void ownerCannotTruncateAMonthlyPartitionEither() {
-        ensurePartitions(TestDb.OWNER, 1);
-        String partition = "custody.call_log_" + thisMonth().toString().substring(0, 7).replace('-', '_');
-        assertThatThrownBy(() -> as(TestDb.OWNER).execute("truncate table " + partition)).isInstanceOf(DataAccessException.class);
     }
 }

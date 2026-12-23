@@ -795,7 +795,7 @@ export function systemHealth(): SystemHealth {
       { key: 'server-ip', name: '伺服器憑證（用 IP 連）', level: 'ok', ...expiry(729) },
       { key: 'data-disk', name: '資料磁碟', level: 'ok', usedPercent: 41 },
       { key: 'time-sync', name: '校時', level: 'ok', offsetSeconds: 0.000012 },
-      { key: 'call-log-partitions', name: '呼叫紀錄的分割', level: 'ok', message: '已預建到 4 個月後' },
+      { key: 'call-log-retention', name: '呼叫紀錄的保存期限', level: 'ok', message: '保存 24 個月，最舊資料 5 個月' },
     ],
   }
 }

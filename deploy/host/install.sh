@@ -17,9 +17,6 @@ for d in /opt/hsm/config "$TLS_DIR" /opt/hsm/config/gateway /opt/hsm/config/mail
 [[ "$(stat -c %a:%u:%g "$KEYS_DIR")" == 750:0:101 ]] || { chown root:101 "$KEYS_DIR"; chmod 750 "$KEYS_DIR"; }
 # 每日系統檢查由後端自己跑，這個資料夾只是唯讀掛進後端量資料磁碟用量，裡面不放東西
 install -d -m 755 /opt/hsm/data/health
-# 分割維護的容器以 10002 執行（跟 migrate 相同），備份由它寫
-install -d -m 755 /opt/hsm/data/archive
-install -d -m 700 -o 10002 -g 10002 /opt/hsm/data/archive/call_log
 SECRETS_DIR="${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}"
 [[ -d "$SECRETS_DIR" ]] || install -d -m 700 "$SECRETS_DIR"
 [[ "$(stat -c %a "$SECRETS_DIR")" == 700 ]] || chmod 700 "$SECRETS_DIR"

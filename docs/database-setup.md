@@ -1,6 +1,6 @@
 # 資料庫與環境變數
 
-後端要連得上資料庫才啟動得了。用 `deploy/` 的 compose 部署時，第 1、2 節建帳號與資料庫的步驟 `deploy/postgres/10-roles.sql` 和 compose 已經做掉了，第 4 節的排程也有，只要看第 5 節的環境變數。自己準備資料庫就要整份照著做，用 SQL Server 的話一定要看。
+後端要連得上資料庫才啟動得了。用 `deploy/` 的 compose 部署時，第 1、2 節建帳號與資料庫的步驟 `deploy/postgres/10-roles.sql` 和 compose 已經做掉了，第 4 節的清理由後端自己跑，只要看第 5 節的環境變數。自己準備資料庫就要整份照著做，用 SQL Server 的話一定要看。
 
 ## 1. 資料庫帳號
 
@@ -71,26 +71,44 @@ backend/src/main/resources/db/migration/
 3. 初始管理員帳號不在 migration 裡：一次性初始密碼不能寫進腳本，由環境變數提供。
 4. 已經發布的檔案不能再改（連註解也算，Flyway 會比對內容），只能新增更大的編號。
 
-## 4. 呼叫紀錄的分割與保存期限
+## 4. 呼叫紀錄的保存期限
 
-呼叫紀錄表 `call_log` 照台北時間一個月一個分割，過了保存期限就整個月卸下。所以有兩件事要定期做：
+呼叫紀錄表 `call_log` 是一般的資料表，只能新增。超過保存期限的資料由後端自己清掉，兩種資料庫都一樣，不用另外排程：
 
-1. 每天呼叫 `call_log_ensure_partitions(4)`，把這個月到四個月後的分割先建好。PostgreSQL 遇到沒建的月份會寫入失敗。SQL Server 不會失敗（兩端各有一個不設限的分割），但資料會全堆在同一個分割裡。
-2. 卸下到期的月份：先把那個月匯出備份、數出筆數，再呼叫 `call_log_drop_month(<月份第一天>, <筆數>)`。筆數跟資料庫對不上就不卸；這個月和還沒到的月份也不讓卸。
+- **期限**：存在只能新增的表 `call_log_retention`，生效的是所有列裡最長的（只能延長，所以也就是最新的那一列），初始 24 個月（migration 寫入）。以天為單位：過期的意思是 `logged_at` 早於「資料庫時鐘的 UTC 今天，減掉保存月數的那一天 00:00（UTC）」，例如保存 24 個月時，2026-12-23 這一天裡的期限都是 2024-12-23 00:00 UTC。月底減月份會落到較短月份的最後一天（3/29、3/30、3/31 減 1 個月都是 2/28），期限只會往後走。資料庫的 `custody.call_log_cutoff()` 回傳目前的期限。
+- **清理**：後端跑每日系統檢查的那條執行緒，啟動後 5 分鐘第一次，之後每隔 `custody.health.interval`（預設 24 小時）呼叫一次擁有者的清理函式（PostgreSQL 是 `custody.call_log_purge()`，SQL Server 是預存程序 `custody.call_log_purge`）。函式沒有參數，以擁有者的權限執行（PostgreSQL 是 `SECURITY DEFINER`；SQL Server 靠擁有權鏈：預存程序、表與函式都屬於 schema `custody` 的擁有者，不用另外授權，也不要對個別物件改擁有者），由資料庫的時鐘算期限，每次最多刪 2,000 筆最舊的過期資料；後端隔 200 毫秒再呼叫，直到沒有剩，每次最多 5 分鐘。同時只跑一個，另一個呼叫什麼都不做。清理出錯只在後端日誌記一行 `hsm-call-log`，不影響 API 與系統檢查；過期的資料超過期限 3 天還在，或清理超過 3 天沒有跑完一次，系統檢查的「呼叫紀錄的保存期限」會警告；清理刪了資料之後馬上重跑一次系統檢查，警告不用等到下一個間隔才消失。
+- **權限**：應用程式帳號只多這個函式的 EXECUTE（另有只讀的 `call_log_cutoff()`，系統檢查讀期限用），對 `call_log` 仍然沒有 DELETE、UPDATE；唯讀帳號不能執行。觸發器讓修改一律被拒，刪除只放行過期的列：擁有者直接下 `DELETE` 也刪不掉保存期限內的資料。PostgreSQL 另外擋住 `TRUNCATE`；SQL Server 擁有者的 `TRUNCATE` 擋不住，靠資料庫稽核。
+- **紀錄**：每一批在只能新增的表 `call_log_purge_log` 留一列（時間、期限、當時的保存月數、筆數、流水號與時間範圍、呼叫的帳號），刪 0 筆也留，看得出清理有在跑。PostgreSQL 的資料庫日誌另有一行 `call_log_purge: deleted …`。
 
-PostgreSQL 可以用後端的維護模式做這兩件事：同一個 jar 或映像檔，啟動參數給 `call-log-maintenance`（`java -jar app.jar call-log-maintenance`，容器是 `command: ["call-log-maintenance"]`）。它不建立 Spring context、不開服務的埠，只用擁有者帳號開一條連線，啟動時先跑一輪，之後每 24 小時一輪；失敗記一行 `hsm-call-log CRIT`，5 分鐘後再試。到期的月份匯出到固定的資料夾 `/archive`（`call_log_YYYY_MM.csv.gz`，附 `.sha256`），逐筆數過、跟資料庫一致才卸下；跑在容器裡時把備份資料夾掛到 `/archive`。要的環境變數：
+**刪除不能復原。** 要保留的資料請在刪除之前從後台的呼叫紀錄匯出 CSV（一次最多 10 萬筆，不含請求與回應本文；一個月的量要分幾次匯出）。
 
-| 名稱 | 內容 | 必要 |
-|---|---|---|
-| `CUSTODY_DB_URL` | JDBC 網址，`jdbc:postgresql:` 開頭 | 是 |
-| `CUSTODY_OWNER_USER`、`CUSTODY_OWNER_PASSWORD` | 擁有者帳號。密碼也可以放祕密檔 `/run/secrets/CUSTODY_OWNER_PASSWORD`（沒設環境變數時讀它） | 是 |
-| `HSM_CALL_LOG_RETENTION_MONTHS` | 保存幾個月，1 到 1200 的整數，預設 60 | 否 |
+**延長保存期限**：以擁有者帳號新增一列，下一次清理就照新的期限。只能延長，比目前短的會被拒絕（例如 24 → 12），上限 1200 個月；已經刪掉的資料不會回來。時間與帳號由資料庫填，`note` 寫原因：
 
-設定錯的話一啟動就印出哪個設定錯並結束（結束碼 1），不會連資料庫。JVM 選項建議加上 `-XX:+ExitOnOutOfMemoryError`（compose 裡的寫法見 `deploy/compose.yaml`）：記憶體不夠時由 JVM 印出原因再結束，不然可能只看到結束碼、沒有任何一行說明。
+```sql
+insert into custody.call_log_retention (months, note) values (60, '法遵要求保存 5 年');
+```
 
-用 `deploy/` 部署的話不用管：排程容器 `call-log-maintenance` 就是用後端的映像檔跑維護模式（`deploy/README.md`「排程」）。PostgreSQL 由資料庫管理員自己準備、不用 `deploy/` 的 compose 時，可以照上面跑維護模式，也可以不跑，用自己的排程工具做這兩件事：每天以擁有者帳號跑 `select custody.call_log_ensure_partitions(4)`；到期的月份用 `copy (select * from custody.call_log_YYYY_MM order by seq) to stdout with (format csv, header)` 匯出、用 CSV 解析器數過筆數（本文可能有換行，不能數行數），再跑 `select custody.call_log_drop_month('<月份第一天>', <筆數>)`。
+SQL Server 的寫法相同（`INSERT INTO custody.call_log_retention (months, note) VALUES (60, N'法遵要求保存 5 年');`）。目前生效的保存月數：`select max(months) from custody.call_log_retention`；每一次變更：`select months, set_at, set_by, note from custody.call_log_retention order by seq`。
 
-SQL Server 沒有現成的排程，要自己建。例如用 SQL Server Agent 每天跑 `EXEC custody.call_log_ensure_partitions 4`；到期的月份用 `bcp` 匯出、數過筆數，再跑 `EXEC custody.call_log_drop_month '<月份第一天>', <筆數>`。卸下是擁有者帳號在改結構，記得開 SQL Server Audit 留紀錄。
+### 擁有者帳號與稽核
+
+觸發器擋得住應用程式帳號，擋不住擁有者：擁有者可以停用或刪掉觸發器、自己寫 `call_log_purge_log` 的列、直接刪過期的呼叫紀錄。這在資料庫層做不到完全禁止，觸發器的作用是讓這些事一定要多一個看得見的步驟（停用觸發器、改函式），再由稽核查出來：
+
+- **留下紀錄**：PostgreSQL 的擁有者設了 `log_statement='all'`，而且不是超級使用者，關不掉自己的紀錄（`deploy/postgres/10-roles.sql`，做法見 `deploy/README.md`「資料庫稽核」）。SQL Server 要由資料庫管理員設 SQL Server Audit，記下擁有者帳號的登入與每一句。紀錄要轉送到主機以外，例如營運單位的 SIEM（範本 `deploy/host/rsyslog-hsm-forward.conf.example`，預設不啟用），不然有主機權限的人可以一起改掉。
+- **建議的告警**：擁有者帳號在部署、migration 以外的時間登入；`DISABLE TRIGGER`、`DROP TRIGGER`，改寫或取代觸發器用的函式（`CREATE OR REPLACE FUNCTION`、`ALTER FUNCTION`、`ALTER PROCEDURE`）；對紀錄表下 `TRUNCATE`。
+- **怎麼對帳**：`call_log_purge_log` 證明的是後端清了什麼（呼叫者是應用程式帳號）；擁有者自己做的事要看資料庫的稽核紀錄，不能只看這張表。
+
+### 還原到另一台資料庫
+
+SQL Server 的資料庫使用者靠 SID 對到伺服器的登入。資料庫還原或搬到另一台伺服器後，三個使用者會對不上同名的登入（孤立使用者），要重新對應：
+
+```sql
+ALTER USER custody_owner WITH LOGIN = custody_owner;
+ALTER USER custody_app WITH LOGIN = custody_app;
+ALTER USER custody_readonly WITH LOGIN = custody_readonly;
+```
+
+或是在新的伺服器建登入時指定跟原本相同的 SID（`CREATE LOGIN … WITH SID = …`）。`sp_change_users_login` 已經不建議使用。
 
 ## 5. 環境變數
 
