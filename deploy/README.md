@@ -182,7 +182,7 @@ deploy/pki/pki.sh push <主機>            # 用 ssh 放上去，主機名稱是
 # 或：deploy/pki/pki.sh push --out <資料夾>，自己把裡面 tls/、tls-keys/ 的檔案放進 /opt/hsm/config/ 底下同名的資料夾
 ```
 
-`push <主機>` 假設憑證放 `/opt/hsm/config/`；放別處就用 `--out` 再自己搬。放好之後 `tls/` 有三個檔：`client-ca.pem`、`client-ca.crl`、`server-ip.crt`（644）；`tls-keys/` 有私鑰 `server-ip.key`（600，擁有者 uid 101）。為什麼分兩個資料夾見「檔案放哪」。
+`push <主機>` 假設憑證放 `/opt/hsm/config/`；放別處就用 `--out` 再自己搬。放好之後 `tls/` 有三個檔：`client-ca.pem`、`client-ca.crl`、`server-ip.crt`（644）；`tls-keys/` 有私鑰 `server-ip.key`（600，擁有者 uid 101）。為什麼分兩個資料夾見「檔案放哪」。`push` 只放 `server-ip`，後台要另用一張憑證的見「閘道」的「後台另用一張憑證」。
 
 ### 5. 填 `.env`
 
@@ -232,7 +232,7 @@ podman compose up -d              # 不加 --build
 
 預設只用 IP 連。有網域時，下面的事在第一次啟動前做完。在 DNS 加 `sign-api.<網域>`、`sign-admin.<網域>` 兩筆 A 紀錄指到主機（不要加 IPv6 的 AAAA 紀錄，服務目前只聽 IPv4，見「對外只開兩個埠」），`.env` 填 `HSM_API_DOMAIN`、`HSM_ADMIN_DOMAIN`，`COMPOSE_FILE` 加上 `compose.domain.yaml`。閘道要讀 `tls/server-domain.crt` 與 `tls-keys/server-domain.key`：
 
-- **自有 CA 發的**：把憑證與私鑰放成這兩個檔名（憑證 644；私鑰 600、擁有者 uid 101）。之後換新放上同樣的檔名就好，閘道 5 分鐘內會發現並 reload。
+- **自有 CA 發的**：把憑證與私鑰放成這兩個檔名（憑證 644；私鑰 600、擁有者 uid 101）。之後換新放上同樣的檔名就好，閘道 5 分鐘內會發現，`nginx -t` 通過就 reload（沒過會記在閘道日誌、下一輪再試，見「換憑證」）。
 - **Let's Encrypt**：`COMPOSE_FILE` 再加上 `compose.certbot.yaml`。80 埠要從外面連得到。先放一張自簽的讓閘道起得來，certbot 容器拿到正式的就換掉。疊了 certbot 就不要手動換這兩個檔，certbot 只寫它啟動時掛進去的那兩個檔：
 
 ```bash
@@ -400,9 +400,14 @@ read -rsp 'SMTP 密碼（不需要認證就直接按 Enter）：' P && printf '%
 
 客戶 API 的埠（預設 443）對外；後台的埠（預設 8443）與 SSH 只開給管理員 IP 名單；有網域且用 Let's Encrypt 才開 80。
 
-服務目前只聽 IPv4（compose 檔的埠都綁 `0.0.0.0`）：Docker 轉 IPv6 連線時會把來源改成內部閘道的位址，每個 IP 的限速、客戶的 IP 白名單與日誌裡的來源 IP 都會錯。客戶與管理員一律用 IPv4 連；網域只設 A 紀錄。
+服務目前只聽 IPv4（compose 檔的埠預設都綁 `0.0.0.0`）：Docker 轉 IPv6 連線時會把來源改成內部閘道的位址，每個 IP 的限速、客戶的 IP 白名單與日誌裡的來源 IP 都會錯。客戶與管理員一律用 IPv4 連；網域只設 A 紀錄。
 
 Docker 對外開的埠不經過主機的 firewalld／ufw，所以要靠主機以外的防火牆（雲端的防火牆規則、機房的網路設備），或設 `HSM_ADMIN_BIND` 讓後台埠只綁管理網段那張網卡的位址，或在 `DOCKER-USER` 鏈加規則。閘道自己也會擋不在 `admin-allow.conf` 裡的來源，兩層都要有。
+
+客戶 API 只給同一台主機上的程式呼叫時，`.env` 的 `HSM_API_BIND` 填 `127.0.0.1`，客戶 API 的埠就只聽主機自己，從外面連不到：
+
+- 有網域時，後台網域（`sign-admin.<網域>`）也在客戶 API 的埠上，會一起只剩這個位址連得到。管理員改用 IP 連後台（`HSM_ADMIN_PORT`）。
+- 從主機上連時，閘道看到的來源 IP 不是 `127.0.0.1`，而是容器網路的位址，Docker 與 Podman 實測都是 `<HSM_NET_PREFIX>.1.1`（預設 `172.30.1.1`，閘道與後台頁面那個網路的閘道位址）。容器執行環境的版本不同時可能不一樣，以閘道日誌的 `remote` 欄位為準。客戶的 IP 白名單要填這個位址。同一台主機上的呼叫者都是這個來源 IP，以來源 IP 計的同時連線上限（20 條）與自助凍結的限速是大家一起算的；客戶 API 本身的限速以客戶端憑證計，不受影響。
 
 ### 校時
 
@@ -439,6 +444,7 @@ done
 | 容器 | 間隔 | 做什麼 |
 |---|---|---|
 | `call-log-maintenance` | 每 24 小時 | 呼叫紀錄的分割：預建到四個月後；超過保存期限（`HSM_CALL_LOG_RETENTION_MONTHS`，預設 60 個月，連同當月共 61 個月份）的月份匯出成 `/opt/hsm/data/archive/call_log/call_log_YYYY_MM.csv.gz`（附 `.sha256`，在那個資料夾可以直接 `sha256sum -c`），依 CSV 的規則逐筆數過（引號裡的換行不算新的一筆）、與資料庫一致，備份檔與資料夾都寫進磁碟（fsync）才卸下；任何一步失敗就不卸下，在容器的日誌記一筆 `hsm-call-log CRIT`，那個月份下一輪重新匯出。用擁有者帳號經資料庫網路連線，每一句都進資料庫稽核紀錄。備份放資料磁碟，要長期保存請搬離主機 |
+| `gateway` | 每 5 分鐘（`HSM_CERT_WATCH_SECONDS`） | 看 `tls/`、`tls-keys/` 的檔案有沒有換，換了而且 `nginx -t` 通過就 reload，見「閘道」的「換憑證」 |
 | `certbot`（疊 `compose.certbot.yaml` 才有） | 每 12 小時 | Let's Encrypt 申請與續期；換新就把內容寫進 `server-domain.crt`／`.key`，閘道在 5 分鐘內發現並 reload |
 
 `call-log-maintenance` 用後端的映像檔，`command` 給 `call-log-maintenance` 以維護模式啟動：不建立 Spring context、不開 18080 埠，日誌只有 `<時間> hsm-call-log …` 這種行；JVM 自己印的另有兩種，啟動時的 `Picked up JAVA_TOOL_OPTIONS`，與 Java 堆積用完時的 `Terminating due to java.lang.OutOfMemoryError`。以 uid 10002 執行（跟 `migrate` 相同，讀同一個擁有者密碼的祕密檔），`/opt/hsm/data/archive/call_log` 的擁有者要是 10002。指令見「準備資料夾」。它的幾種狀況：
@@ -462,6 +468,7 @@ done
 | 客戶端憑證的 CA 憑證 | `tls/client-ca.pem` 的到期日 | 30 天內到期 | 已過期 |
 | 伺服器憑證（用 IP 連） | `tls/server-ip.crt` 的到期日 | 30 天內到期 | 已過期 |
 | 伺服器憑證（用網域連） | `tls/server-domain.crt` 的到期日，疊 `compose.domain.yaml` 才看 | 30 天內到期 | 已過期 |
+| 後台憑證（用 IP 連） | `tls/<HSM_ADMIN_CERT>.crt` 的到期日，跟 `server-ip.crt` 不同檔才看 | 30 天內到期 | 已過期 |
 | 資料磁碟 | `data/health` 所在儲存（跟資料庫同一個）的用量，算法與 `df` 相同 | 80% | 90% |
 | 校時 | 主機的時鐘與 `HSM_NTP_SERVER` 的偏差，填了才看 | 超過 1 秒 | 5 秒內問不到 |
 | 呼叫紀錄的分割 | 這個月之後預建了幾個月 | 不到 2 個月 | 下個月沒有分割（PostgreSQL 月初會寫不進呼叫紀錄）；SQL Server 沒有預建也寫得進去，最高只算警告 |
@@ -548,7 +555,7 @@ done
 |---|---|---|
 | 80 | 不開 | 只回 Let's Encrypt 驗證檔，其他轉 https |
 | 443 | 客戶 API（要客戶端憑證），伺服器憑證 `server-ip.crt` | `sign-api.<網域>` 客戶 API、`sign-admin.<網域>` 後台，伺服器憑證 `server-domain.crt` |
-| 8443 | 後台（防火牆只開給管理員 IP 名單），伺服器憑證 `server-ip.crt` | 仍然開著（同左），用網域連時不需要用它 |
+| 8443 | 後台（防火牆只開給管理員 IP 名單），伺服器憑證 `server-ip.crt`（`HSM_ADMIN_CERT` 可換成另一張） | 仍然開著（同左），用網域連時不需要用它 |
 
 用 IP 連就是內網沒有 DNS 時的做法。
 
@@ -567,8 +574,8 @@ done
 
 | 位置 | 內容 | 權限 |
 |---|---|---|
-| `/opt/hsm/config/tls/` | `server-ip.crt`、`server-domain.crt`、`client-ca.pem`（信任的客戶端 CA）、`client-ca.crl`（撤銷清單），只放公開的憑證檔 | 644 |
-| `/opt/hsm/config/tls-keys/` | 伺服器憑證的私鑰 `server-ip.key`、`server-domain.key`。跟 `tls/` 分開放：整個資料夾只掛給閘道（certbot 另外單檔掛 `server-domain.key`），要讀憑證的容器可以掛整個 `tls/`，換檔後也讀得到新的，又碰不到私鑰 | 資料夾 750、root:101；私鑰 600，擁有者 uid 101（閘道容器的使用者） |
+| `/opt/hsm/config/tls/` | `server-ip.crt`、`server-domain.crt`、後台另用的憑證（`HSM_ADMIN_CERT`）、`client-ca.pem`（信任的客戶端 CA）、`client-ca.crl`（撤銷清單），只放公開的憑證檔 | 644 |
+| `/opt/hsm/config/tls-keys/` | 伺服器憑證的私鑰 `server-ip.key`、`server-domain.key`、後台另用的私鑰。跟 `tls/` 分開放：整個資料夾只掛給閘道（certbot 另外單檔掛 `server-domain.key`），要讀憑證的容器可以掛整個 `tls/`，換檔後也讀得到新的，又碰不到私鑰 | 資料夾 750、root:101；私鑰 600，擁有者 uid 101（閘道容器的使用者） |
 | `HSM_SECRETS_DIR` | 一個祕密一個檔（見下表），由維運人員或祕密管理工具放。預設 `/opt/hsm/config/secrets`（硬碟）；有祕密管理工具在每次開機時寫回來，可以改成記憶體裡的資料夾（例如 `/run/hsm/secrets`），不寫硬碟、不進備份。改了之後跑 `host/install.sh`，硬碟上原本的祕密要等新資料夾裡每一個都有了才會刪，缺的話只會警告 | 擁有者 root，資料夾 700，檔案 440，用 ACL 只給讀它的容器使用者 |
 | `/opt/hsm/config/mail/` | 開啟寄出通知信時：SMTP 伺服器的 CA 憑證（選用），唯讀掛進後端 | 644 |
 | `/opt/hsm/config/gateway/admin-allow.conf` | 後台的來源 IP 名單：`allow 203.0.113.0/24;` 一行一個，最後一行 `deny all;`，與防火牆的管理員 IP 名單相同 | 644 |
@@ -641,6 +648,25 @@ done
 後端另有每家客戶每分鐘 600 次的業務上限，兩層各管各的。
 
 容器加固：唯讀根目錄（可寫的只有 tmpfs）、非 root、`no-new-privileges`、拿掉所有 capabilities。
+
+#### 換憑證
+
+閘道容器裡有一支監看腳本（`gateway/90-reload-on-cert-change.sh`），每 5 分鐘（`.env` 的 `HSM_CERT_WATCH_SECONDS`）看一次 `tls/` 與 `tls-keys/` 裡的所有檔案：伺服器憑證、私鑰、`client-ca.pem`、`client-ca.crl`。有變動就先跑 `nginx -t`，通過才 reload；沒通過（換了憑證、私鑰還沒換，或檔案壞掉）就不動，閘道照舊用已經載入的那一份，日誌記一行「nginx -t 沒過」，下一輪再試。所以換憑證時把憑證與私鑰都放好，最晚 5 分鐘內生效。要馬上生效就自己 reload：
+
+```bash
+docker compose exec gateway nginx -t && docker compose exec gateway nginx -s reload
+```
+
+`admin-allow.conf` 不在監看範圍，改了要自己 reload。
+
+#### 後台另用一張憑證
+
+用 IP 連時，後台預設跟客戶 API 共用 `server-ip.crt`。後台要用另一張（例如銀行 CA 發的）時：
+
+1. 憑證放 `tls/<名稱>.crt`（644），私鑰放 `tls-keys/<名稱>.key`（600，擁有者 uid 101）。憑證的 SAN 要有 `HSM_ADMIN_HOST` 的 IP。`pki.sh push` 只放 `server-ip`，這兩個檔自己放。
+2. `.env` 填 `HSM_ADMIN_CERT=<名稱>`，再 `docker compose up -d`（閘道與後端會重建）。
+
+客戶 API 仍出示 `server-ip.crt`。每日系統檢查多一項「後台憑證（用 IP 連）」。之後換新放上同樣的檔名就好，閘道會自己 reload。用網域連的後台仍用 `server-domain.crt`，不受影響。
 
 #### 閘道介接規格（換成自己的 API proxy 時）
 

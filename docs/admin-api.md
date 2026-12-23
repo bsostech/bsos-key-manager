@@ -281,7 +281,7 @@ Nonce: <16 碼小寫十六進位>
 
 - `checkedAt`：最近一次檢查跑完的時間。
 - `status`：`stale`（逾時：最近一次跑完超過 48 小時，項目照回；或服務啟動後還沒跑完第一次，這時 `checkedAt` 為 `null`、`items` 為空，平常不會看到，只有關掉排程或第一次檢查超過 60 秒還沒跑完時才會）；其他情況是所有項目中最嚴重的 `ok`、`warning`、`critical`。
-- `items`：每一項有 `key`、`name`、`level`（`ok`、`warning`、`critical`），依項目再有 `expiresAt`（到期時間，UTC）與 `daysLeft`（剩幾天，向下取整，過期不到一天是 `-1`）、`usedPercent`（資料磁碟用量）、`offsetSeconds`（與校時伺服器的偏差，秒）或 `message`（說明，例如「檔案不存在」「讀不出到期日」「已預建到 4 個月後」）。`key` 是 `client-ca-crl`、`client-ca`、`server-ip`、`server-domain`、`data-disk`、`time-sync`、`call-log-partitions`，沒設定的項目不出現。
+- `items`：每一項有 `key`、`name`、`level`（`ok`、`warning`、`critical`），依項目再有 `expiresAt`（到期時間，UTC）與 `daysLeft`（剩幾天，向下取整，過期不到一天是 `-1`）、`usedPercent`（資料磁碟用量）、`offsetSeconds`（與校時伺服器的偏差，秒）或 `message`（說明，例如「檔案不存在」「讀不出到期日」「已預建到 4 個月後」）。`key` 是 `client-ca-crl`、`client-ca`、`server-ip`、`server-domain`、`admin-cert`（後台另用一張憑證時）、`data-disk`、`time-sync`、`call-log-partitions`，沒設定的項目不出現。
 - 後台登入後讀一次、之後每 10 分鐘讀一次，有警告、嚴重或逾時時在頁首顯示提示列，問題處理好之前不能關掉；全部正常不顯示。
 - `mailDelivery`：通知信寄送狀態，寄信功能關閉時是 `null`。有 `level`（`ok`、`warning`、`critical`）、`pending`（還沒寄出的收件人數）、`oldestPendingAt`（最舊一封還沒寄出的信產生的時間）、`failedLast24h`（最近 24 小時寄送失敗的收件人數）、`overdue`（是否有信超過 5 分鐘還沒寄出，前端據此決定提示文字與連到寄送紀錄時預帶的狀態）。有信超過 5 分鐘還沒寄出、或最近 24 小時有寄送失敗是 `warning`，有信超過 1 小時還沒寄出是 `critical`。它是後端自己查資料庫算的，跟每日系統檢查分開：不放進 `items`、不算進 `status`，不受檢查時間與逾時影響，也不產生「系統檢查異常」信（SMTP 壞了，信本來就寄不出去）。頁首提示列另外多一行，連到「通知信寄送紀錄」頁籤。
 
