@@ -131,20 +131,31 @@ fi
 echo "== 資料庫稽核：擁有者停用觸發器再改一筆（交易最後撤銷，不動到資料）"
 mark="verify-$(date +%s)"
 "$HERE/compose.sh" exec -T -e PGPASSWORD="$(cat config/secrets/CUSTODY_OWNER_PASSWORD)" postgres psql -h 127.0.0.1 -U custody_owner -d custody -q \
-  -c "begin" -c "alter table custody.call_log disable trigger trg_call_log_append_only" \
+  -c "begin" -c "alter table custody.call_log disable trigger trg_call_log_no_update" \
   -c "update custody.call_log set summary = '$mark' where seq = -1" -c "rollback" >/dev/null 2>&1
 pglog="$("$HERE/compose.sh" logs postgres 2>/dev/null | grep 'user=custody_owner')"
-if grep -q "disable trigger trg_call_log_append_only" <<<"$pglog" && grep -q "summary = '$mark'" <<<"$pglog"; then
+if grep -q "disable trigger trg_call_log_no_update" <<<"$pglog" && grep -q "summary = '$mark'" <<<"$pglog"; then
   echo "ok    稽核紀錄有停用觸發器與修改兩句"
 else
   echo "FAIL  稽核紀錄缺停用觸發器或修改"; fail=1
 fi
 
-echo "== 資料庫稽核：分割維護（維護模式）的每一句記成 statement:，app=call-log-maintenance"
-if grep -qE "user=custody_owner db=custody client=${NET//./\\.}\\.2\\.50 app=call-log-maintenance LOG:  statement: select custody\\.call_log_ensure_partitions\\(4\\)" <<<"$pglog"; then
-  echo "ok    稽核紀錄有分割維護的語句"
+echo "== 呼叫紀錄的清理：程式帳號只能呼叫擁有者的 call_log_purge()，不能直接刪"
+# 後端啟動 5 分鐘後才第一次清理，這裡直接用程式帳號呼叫一次（沒有過期的資料，刪 0 筆），看權限、清理紀錄與資料庫日誌
+purged="$(psql_app "select format('%s,%s', deleted, more) from custody.call_log_purge()")"
+if [[ "$purged" =~ ^[0-9]+,(t|f)$ ]]; then echo "ok    程式帳號執行 call_log_purge()：$purged"; else echo "FAIL  程式帳號執行不了 call_log_purge()：$purged"; fail=1; fi
+if [[ "$(psql_app "select caller from custody.call_log_purge_log order by seq desc limit 1")" == custody_app ]]; then
+  echo "ok    清理紀錄有這一次，呼叫者是 custody_app"
 else
-  echo "FAIL  稽核紀錄沒有分割維護的語句（call-log-maintenance 跑完第一輪了嗎？）"; fail=1
+  echo "FAIL  清理紀錄沒有這一次"; fail=1
 fi
+if "$HERE/compose.sh" logs postgres 2>/dev/null | grep -q 'user=custody_app .*LOG:  call_log_purge: deleted'; then
+  echo "ok    資料庫日誌有清理的那一行"
+else
+  echo "FAIL  資料庫日誌沒有清理的那一行"; fail=1
+fi
+if psql_app "delete from custody.call_log where seq = -1" >/dev/null; then echo "FAIL  程式帳號可以直接刪呼叫紀錄"; fail=1; else echo "ok    程式帳號不能直接刪呼叫紀錄"; fi
+months="$(psql_app "select months from custody.call_log_retention order by seq desc limit 1")"
+if [[ "$months" =~ ^[0-9]+$ ]]; then echo "ok    保存期限 $months 個月"; else echo "FAIL  讀不到保存期限：$months"; fail=1; fi
 
 exit $fail

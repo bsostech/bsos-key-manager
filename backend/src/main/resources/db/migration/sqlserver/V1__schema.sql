@@ -131,24 +131,8 @@ CREATE CLUSTERED INDEX cx_sign_request ON custody.sign_request (institution_id, 
 CREATE INDEX ix_sign_request_inst_reference ON custody.sign_request (institution_id, reference);
 GO
 
--- 呼叫紀錄按月分割：每個台北月份一個分割（RANGE RIGHT，邊界是台北月初 00:00），到期的月份以滑動視窗切換出去：
--- 先備份、比對筆數 → SWITCH 到空的暫存表 → 清掉暫存表 → MERGE 掉這個邊界。需要 SQL Server 2016 SP1 以上（各版本都能分割）。
--- RANGE RIGHT 左右兩端各有一個不設限的分割，排程沒預建邊界時資料進到最右邊那個，不會寫入失敗（PostgreSQL 會失敗，所以有系統檢查）。
--- 分割表的限制：叢集主鍵與唯一索引要包含分割欄位才能切換，請求編號的唯一性只在同一個月份內由資料庫保證。
--- 維護用的預存程序在 V1_4。
--- 邊界：這個月到五個月後的月初（最後一個邊界之後是不設限的分割）
-DECLARE @this_month date = DATEFROMPARTS(YEAR(SWITCHOFFSET(SYSDATETIMEOFFSET(), '+08:00')), MONTH(SWITCHOFFSET(SYSDATETIMEOFFSET(), '+08:00')), 1);
-DECLARE @m date = @this_month, @values nvarchar(max) = N'';
-WHILE @m <= DATEADD(MONTH, 5, @this_month)
-BEGIN
-  SET @values += CASE WHEN @values = N'' THEN N'' ELSE N', ' END + N'''' + CONVERT(nvarchar(10), @m, 23) + N'T00:00:00+08:00''';
-  SET @m = DATEADD(MONTH, 1, @m);
-END;
-EXEC (N'CREATE PARTITION FUNCTION pf_call_log_month (datetimeoffset(6)) AS RANGE RIGHT FOR VALUES (' + @values + N')');
-GO
-CREATE PARTITION SCHEME ps_call_log_month AS PARTITION pf_call_log_month ALL TO ([PRIMARY]);
-GO
-
+-- 呼叫紀錄：一般的資料表，只能新增。超過保存期限（call_log_retention）的列由後端每天呼叫擁有者的
+-- custody.call_log_purge（V1_4）分批刪除；刪除的觸發器只放行過期的列（V1_1）。
 CREATE TABLE custody.call_log (
   seq             bigint IDENTITY(1,1) NOT NULL,
   request_id      varchar(40)       NOT NULL,
@@ -167,41 +151,41 @@ CREATE TABLE custody.call_log (
   summary         varchar(900)      NOT NULL,
   request_body    varchar(max),
   response_body   varchar(max),
-  CONSTRAINT pk_call_log PRIMARY KEY CLUSTERED (seq, logged_at),
-  CONSTRAINT uq_call_log_request_id UNIQUE (request_id, logged_at) ON ps_call_log_month (logged_at)
-) ON ps_call_log_month (logged_at);
-CREATE INDEX ix_call_log_logged_at   ON custody.call_log (logged_at) ON ps_call_log_month (logged_at);
-CREATE INDEX ix_call_log_inst_seq    ON custody.call_log (institution_id, seq) ON ps_call_log_month (logged_at);        -- 後台依客戶查、依流水號排序
-CREATE INDEX ix_call_log_inst_time   ON custody.call_log (institution_id, logged_at) ON ps_call_log_month (logged_at);  -- 客戶資料的近 7 天呼叫
-CREATE INDEX ix_call_log_error_seq   ON custody.call_log (error_code, seq) ON ps_call_log_month (logged_at);            -- 後台依錯誤碼篩選（下拉選單，完全相同比對）
+  CONSTRAINT pk_call_log PRIMARY KEY CLUSTERED (seq),
+  CONSTRAINT uq_call_log_request_id UNIQUE (request_id)
+);
+CREATE INDEX ix_call_log_logged_at   ON custody.call_log (logged_at);
+CREATE INDEX ix_call_log_inst_seq    ON custody.call_log (institution_id, seq);        -- 後台依客戶查、依流水號排序
+CREATE INDEX ix_call_log_inst_time   ON custody.call_log (institution_id, logged_at);  -- 客戶資料的近 7 天呼叫
+CREATE INDEX ix_call_log_error_seq   ON custody.call_log (error_code, seq);            -- 後台依錯誤碼篩選（下拉選單，完全相同比對）
 GO
 
--- 切換出去用的暫存表：結構與索引要和分割表一模一樣、放在同一個檔案群組；平常是空的
-CREATE TABLE custody.call_log_switch_out (
-  seq             bigint            NOT NULL,
-  request_id      varchar(40)       NOT NULL,
-  logged_at       datetimeoffset(6) NOT NULL,
-  institution_id  varchar(40),
-  api_key_id      varchar(40),
-  method          varchar(8)        NOT NULL,
-  path            varchar(3000)     NOT NULL,
-  endpoint        varchar(192)      NOT NULL,
-  http_status     int               NOT NULL,
-  error_code      varchar(40),
-  error_message   varchar(1500),
-  latency_ms      int               NOT NULL,
-  ip              varchar(45)       NOT NULL,
-  reference       varchar(192)      COLLATE Latin1_General_100_BIN2_UTF8,
-  summary         varchar(900)      NOT NULL,
-  request_body    varchar(max),
-  response_body   varchar(max),
-  CONSTRAINT pk_call_log_switch_out PRIMARY KEY CLUSTERED (seq, logged_at),
-  CONSTRAINT uq_call_log_switch_out_request_id UNIQUE (request_id, logged_at)
-) ON [PRIMARY];
-CREATE INDEX ix_call_log_switch_out_logged_at ON custody.call_log_switch_out (logged_at);
-CREATE INDEX ix_call_log_switch_out_inst_seq  ON custody.call_log_switch_out (institution_id, seq);
-CREATE INDEX ix_call_log_switch_out_inst_time ON custody.call_log_switch_out (institution_id, logged_at);
-CREATE INDEX ix_call_log_switch_out_error_seq ON custody.call_log_switch_out (error_code, seq);
+-- 呼叫紀錄的保存期限（月）：只能新增，最新的一列生效。只能延長、不能縮短，上限 1200（100 年），由觸發器檢查（V1_1）。
+-- 只有擁有者能新增；set_at、set_by 由預設值填資料庫時間與登入的帳號，觸發器檢查沒被指定成別的。初始的 24 個月在 V1_4 寫入。
+CREATE TABLE custody.call_log_retention (
+  seq     bigint IDENTITY(1,1) PRIMARY KEY,
+  months  int               NOT NULL,
+  set_at  datetimeoffset(6) NOT NULL CONSTRAINT df_call_log_retention_set_at DEFAULT SYSDATETIMEOFFSET(),
+  set_by  varchar(128)      NOT NULL CONSTRAINT df_call_log_retention_set_by DEFAULT ORIGINAL_LOGIN(),
+  note    varchar(900),
+  CONSTRAINT ck_call_log_retention_months CHECK (months BETWEEN 1 AND 1200)
+);
+GO
+
+-- 呼叫紀錄的清理紀錄：custody.call_log_purge 每一批寫一列（筆數 0 也寫，看得出清理有在跑），只能新增。
+-- 期限、流水號與時間範圍、當時的保存月數與呼叫的帳號；沒有刪到列時範圍是 NULL。
+CREATE TABLE custody.call_log_purge_log (
+  seq             bigint IDENTITY(1,1) PRIMARY KEY,
+  purged_at       datetimeoffset(6) NOT NULL CONSTRAINT df_call_log_purge_log_purged_at DEFAULT SYSDATETIMEOFFSET(),
+  cutoff          datetimeoffset(6) NOT NULL,
+  months          int               NOT NULL,
+  deleted         int               NOT NULL,
+  min_seq         bigint,
+  max_seq         bigint,
+  min_logged_at   datetimeoffset(6),
+  max_logged_at   datetimeoffset(6),
+  caller          varchar(128)      NOT NULL
+);
 GO
 
 CREATE TABLE custody.admin_log (

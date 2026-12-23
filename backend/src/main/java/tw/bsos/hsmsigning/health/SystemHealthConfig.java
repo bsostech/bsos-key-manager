@@ -19,7 +19,8 @@ import tw.bsos.hsmsigning.db.DbVendor;
 
 /**
  * 每日系統檢查要查哪幾項：檔案與資料夾的路徑、校時伺服器由設定給，沒給的項目不檢查，給了但檔案不存在算嚴重。
- * 呼叫紀錄的分割一定查；不用 compose 部署、什麼都沒設時就只查它。compose 部署時的設定在 deploy/compose.yaml。
+ * 呼叫紀錄的保存期限一定查；不用 compose 部署、什麼都沒設時就只查它。compose 部署時的設定在 deploy/compose.yaml。
+ * 呼叫紀錄的清理（{@link CallLogPurge}）也排在同一條執行緒上，排程打開時才跑。
  */
 @Configuration
 class SystemHealthConfig {
@@ -45,11 +46,14 @@ class SystemHealthConfig {
         if (isSeparateFile(adminCert, serverIp)) checks.add(new CertificateExpiryCheck("admin-cert", "後台憑證（用 IP 連）", Path.of(adminCert.strip()), clock));
         if (!dataDisk.isBlank()) checks.add(new DataDiskCheck(Path.of(dataDisk.strip())));
         if (!ntpServer.isBlank()) checks.add(new TimeSyncCheck(ntpServer.strip()));
-        checks.add(new CallLogPartitionCheck(dataSource, vendor));
+        checks.add(new CallLogRetentionCheck(dataSource, vendor));
         if (schedule) {
-            LOG.info("每日系統檢查：{}；間隔 {}", checks.stream().map(HealthCheck::name).collect(Collectors.joining("、")), interval);
+            LOG.info("每日系統檢查：{}；間隔 {}；呼叫紀錄的清理在啟動後 {} 分鐘第一次，之後同樣的間隔",
+                checks.stream().map(HealthCheck::name).collect(Collectors.joining("、")), interval, SystemHealthChecker.PURGE_FIRST_DELAY.toMinutes());
         }
-        return new SystemHealthChecker(health, checks, clock, schedule, interval, SystemHealthChecker.FIRST_RUN_WAIT);
+        CallLogPurge purge = new CallLogPurge(dataSource, vendor);
+        return new SystemHealthChecker(health, checks, clock, schedule, interval, SystemHealthChecker.FIRST_RUN_WAIT,
+            purge::run, SystemHealthChecker.PURGE_FIRST_DELAY);
     }
 
     /** 有設 file 而且跟 other 不是同一個路徑（other 沒設也算不同） */

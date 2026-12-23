@@ -8,7 +8,7 @@ import tw.bsos.hsmsigning.support.PostgresDb;
 import tw.bsos.hsmsigning.support.TestDb;
 
 @SpringBootTest
-class PostgresqlCallLogPartitionCheckTest extends AbstractCallLogPartitionCheckTest {
+class PostgresqlCallLogRetentionCheckTest extends AbstractCallLogRetentionCheckTest {
     static final TestDb DB = new PostgresDb();
 
     @DynamicPropertySource

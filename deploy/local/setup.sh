@@ -8,7 +8,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 export HSM_PKI_DIR="$STATE/pki" HSM_PKI_NOPASS=1 HSM_PKI_YES=1 HSM_PKI_CA_NAME="hsm-signing local test"
 PKI="$HERE/../pki/pki.sh"
 CONF="$STATE/config"
-mkdir -p "$CONF/tls" "$CONF/tls-keys" "$CONF/secrets" "$CONF/gateway" "$CONF/mail" "$STATE/data/health" "$STATE/data/archive/call_log" "$STATE/clients"
+mkdir -p "$CONF/tls" "$CONF/tls-keys" "$CONF/secrets" "$CONF/gateway" "$CONF/mail" "$STATE/data/health" "$STATE/clients"
 
 "$PKI" init
 [[ -f "$HSM_PKI_DIR/server-ca/issued/server-ip.crt" ]] || "$PKI" issue-server-ip 127.0.0.1
@@ -87,7 +87,7 @@ EOF
 [[ -z "$ACME_PORT" ]] || echo "HSM_ACME_PORT=$ACME_PORT" >> "$STATE/env"
 [[ -z "$MAILPIT_PORT" ]] || echo "HSM_MAILPIT_PORT=$MAILPIT_PORT" >> "$STATE/env"
 if [[ "$NET" != 172.30 ]]; then
-  # 資料庫的允許來源跟著網段換：從 postgres/pg_hba.conf 產生，仍只准那三個容器的 IP
+  # 資料庫的允許來源跟著網段換：從 postgres/pg_hba.conf 產生，仍只准那兩個容器的 IP
   mkdir -p "$CONF/postgres"
   sed "s/172\.30\./$NET./g" "$HERE/../postgres/pg_hba.conf" > "$CONF/postgres/pg_hba.conf"
   chmod 644 "$CONF/postgres/pg_hba.conf"

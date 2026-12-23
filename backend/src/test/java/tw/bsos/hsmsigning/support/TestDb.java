@@ -4,7 +4,6 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -94,13 +93,33 @@ public abstract class TestDb {
     /** 以擁有者帳號繞過「時間由資料庫決定」的觸發器，寫一筆指定時間的呼叫紀錄。 */
     public abstract void insertCallLogAt(String requestId, OffsetDateTime at);
 
-    public abstract List<LocalDate> callLogPartitionMonths();
+    /** 同上，一次寫 count 筆：請求編號是 prefix 加序號，時間從 first 起每筆晚 1 秒（流水號也照這個順序）。 */
+    public abstract void insertCallLogsAt(String prefix, int count, OffsetDateTime first);
 
-    /** 卸下這個月之後第 fromMonthsAhead 個月起所有預建的分割（以擁有者帳號），系統檢查的分割那一項就會變少。 */
-    public abstract void dropFuturePartitionsFrom(int fromMonthsAhead);
+    /** 擋住讀保存期限（開著一個交易不放），系統檢查的保存期限那一項會等到逾時；close 時放開。 */
+    public abstract AutoCloseable holdCallLogRetention() throws SQLException;
 
-    /** 擋住查分割的中繼資料（開著一個交易不放），系統檢查的分割那一項會等到逾時；close 時放開。 */
-    public abstract AutoCloseable holdCallLogPartitionMetadata() throws SQLException;
+    /** call_log_purge 一次的結果。 */
+    public record Purged(int deleted, boolean more) { }
+
+    /** 以這個帳號呼叫一次 call_log_purge。 */
+    public Purged purgeCallLog(String user) {
+        return purgeCallLog(new JdbcTemplate(dataSource(user)));
+    }
+
+    public Purged purgeCallLog(JdbcTemplate jdbc) {
+        String sql = isSqlServer() ? "exec custody.call_log_purge" : "select deleted, more from custody.call_log_purge()";
+        return jdbc.queryForObject(sql, (rs, n) -> new Purged(rs.getInt("deleted"), rs.getBoolean("more")));
+    }
+
+    /** 呼叫到沒有過期的列為止，回傳總共刪了幾筆。 */
+    public int purgeAllExpiredCallLogs() {
+        int total = 0;
+        for (Purged p = purgeCallLog(APP); ; p = purgeCallLog(APP)) {
+            total += p.deleted();
+            if (!p.more()) return total;
+        }
+    }
 
     /** 管理帳號的資料來源，固定用同一條連線，給 {@link #appSessionsWaitingForLock} 反覆查用；用完 destroy。 */
     public SingleConnectionDataSource adminDataSource() {

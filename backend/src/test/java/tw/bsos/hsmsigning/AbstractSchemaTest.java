@@ -4,18 +4,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.sql.Connection;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.time.OffsetDateTime;
-import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 import tw.bsos.hsmsigning.support.TestDb;
 
@@ -39,7 +40,7 @@ abstract class AbstractSchemaTest {
         assertThat(tables).contains(
             "institution", "institution_ip_allowlist", "signing_address", "activation_code", "api_key",
             "sign_request", "call_log", "admin_log", "mail_notification", "mail_notification_recipient", "mail_message", "mail_message_recipient", "mail_delivery", "system_health_level",
-            "address_sign_lock", "sign_lock_key", "sign_request_approval");
+            "address_sign_lock", "sign_lock_key", "sign_request_approval", "call_log_retention", "call_log_purge_log");
     }
 
     @Test
@@ -237,71 +238,221 @@ abstract class AbstractSchemaTest {
             "select count(*) from custody.signing_address where institution_id = ? and retired_at is null", Integer.class, id)).isEqualTo(1);
     }
 
-    static final ZoneId TAIPEI = TestDb.TAIPEI;
+    // ---- 呼叫紀錄：一般的資料表；過期的列只能經由擁有者的 call_log_purge 刪 ----
+    // 保存期限只能延長，同一個類別的測試共用一個資料庫：期限一律讀目前生效的（延長的那個測試跑過之後是 80）。
 
-    static LocalDate thisMonth() {
-        return LocalDate.now(TAIPEI).withDayOfMonth(1);
+    /** call_log 是一般的資料表，分割用的物件都不在了。 */
+    abstract void assertCallLogIsAPlainTableWithoutPartitionObjects();
+
+    @Test
+    void callLogIsAPlainTableAndTheRequestIdIsUniqueAcrossTheWholeTable() {
+        assertCallLogIsAPlainTableWithoutPartitionObjects();
+        String requestId = "req_" + hex(14);
+        insertCallLog(requestId);
+        assertThatThrownBy(() -> insertCallLog(requestId)).isInstanceOf(DataAccessException.class);
+        String old = "req_" + hex(14);
+        db().insertCallLogAt(old, OffsetDateTime.now().minusMonths(7));
+        assertThatThrownBy(() -> insertCallLog(old)).as("不同月份也不能重複").isInstanceOf(DataAccessException.class);
     }
 
-    abstract void createPartition(LocalDate month);
+    int retentionMonths() {
+        return app().queryForObject(db().isSqlServer()
+            ? "select top (1) months from custody.call_log_retention order by seq desc"
+            : "select months from custody.call_log_retention order by seq desc limit 1", Integer.class);
+    }
 
-    /** 回傳新建幾個（PostgreSQL 是分割數，SQL Server 是邊界數）。 */
-    abstract int ensurePartitions(String user, int monthsAhead);
+    /** 保存期限的期限（UTC 的月份），跟資料庫的 call_log_cutoff 一樣算。 */
+    OffsetDateTime cutoff() {
+        return OffsetDateTime.now(ZoneOffset.UTC).minusMonths(retentionMonths());
+    }
 
-    abstract long dropMonth(LocalDate month, long expectedRows);
-
-    abstract LocalDate partitionMonthOf(String requestId);
-
-    long callLogsIn(LocalDate month) {
-        return app().queryForObject("select count(*) from custody.call_log where logged_at >= ? and logged_at < ?", Long.class,
-            month.atStartOfDay(TAIPEI).toOffsetDateTime(), month.plusMonths(1).atStartOfDay(TAIPEI).toOffsetDateTime());
+    boolean callLogExists(String requestId) {
+        return app().queryForObject("select count(*) from custody.call_log where request_id = ?", Integer.class, requestId) == 1;
     }
 
     @Test
-    void callLogHasAPartitionForEveryMonthUpToFourMonthsAhead() {
-        ensurePartitions(TestDb.OWNER, 4);
-        LocalDate m = thisMonth();
-        assertThat(db().callLogPartitionMonths()).contains(m, m.plusMonths(1), m.plusMonths(2), m.plusMonths(3), m.plusMonths(4));
-        assertThat(ensurePartitions(TestDb.OWNER, 4)).as("已經建好的不會重建").isZero();
+    void thePurgeDeletesExpiredRowsAndKeepsTheRest() {
+        db().purgeAllExpiredCallLogs();
+        String expired = "req_" + hex(14), kept = "req_" + hex(14), recent = "req_" + hex(14);
+        db().insertCallLogAt(expired, cutoff().minusDays(2));
+        db().insertCallLogAt(kept, cutoff().plusDays(2));
+        insertCallLog(recent);
+        assertThat(db().purgeCallLog(TestDb.APP)).isEqualTo(new TestDb.Purged(1, false));
+        assertThat(callLogExists(expired)).isFalse();
+        assertThat(callLogExists(kept)).as("還在保存期限內").isTrue();
+        assertThat(callLogExists(recent)).isTrue();
+        assertThat(db().purgeCallLog(TestDb.APP)).as("沒有過期的就什麼都不刪").isEqualTo(new TestDb.Purged(0, false));
     }
 
+    /** 一次最多 2,000 筆、最舊的先刪；清理紀錄的筆數、流水號與時間範圍、期限、保存月數與呼叫的帳號都跟實際相符。 */
     @Test
-    void aRowLandsInItsTaipeiMonthAndMidnightBelongsToTheNewMonth() {
-        LocalDate m = thisMonth().minusMonths(6);
-        createPartition(m.minusMonths(1));
-        createPartition(m);
-        String atMidnight = "req_" + hex(14), justBefore = "req_" + hex(14);
-        db().insertCallLogAt(atMidnight, m.atStartOfDay(TAIPEI).toOffsetDateTime());
-        db().insertCallLogAt(justBefore, m.atStartOfDay(TAIPEI).minusNanos(1000).toOffsetDateTime());
-        assertThat(partitionMonthOf(atMidnight)).isEqualTo(m);
-        assertThat(partitionMonthOf(justBefore)).isEqualTo(m.minusMonths(1));
+    void oneCallDeletesAtMost2000OldestFirstAndThePurgeLogMatches() {
+        db().purgeAllExpiredCallLogs();
+        String prefix = "req_b" + hex(8) + "_";
+        OffsetDateTime first = cutoff().minusDays(10);
+        db().insertCallLogsAt(prefix, 2001, first);
+        List<Long> seqs = app().queryForList("select seq from custody.call_log where request_id like ? order by seq", Long.class, prefix + "%");
+        assertThat(seqs).hasSize(2001);
+        int months = retentionMonths();
+
+        OffsetDateTime before = OffsetDateTime.now(ZoneOffset.UTC);
+        assertThat(db().purgeCallLog(TestDb.APP)).isEqualTo(new TestDb.Purged(2000, true));
+        OffsetDateTime after = OffsetDateTime.now(ZoneOffset.UTC);
+        assertThat(app().queryForList("select request_id from custody.call_log where request_id like ?", String.class, prefix + "%"))
+            .as("最新的那一筆留到下一次").containsExactly(prefix + 2000);
+
+        Map<String, Object> log = app().queryForMap(db().isSqlServer()
+            ? "select top (1) * from custody.call_log_purge_log order by seq desc"
+            : "select * from custody.call_log_purge_log order by seq desc limit 1");
+        assertThat(((Number) log.get("deleted")).intValue()).isEqualTo(2000);
+        assertThat(((Number) log.get("min_seq")).longValue()).isEqualTo(seqs.get(0));
+        assertThat(((Number) log.get("max_seq")).longValue()).isEqualTo(seqs.get(1999));
+        assertThat(((Number) log.get("months")).intValue()).isEqualTo(months);
+        assertThat(log.get("caller")).isEqualTo(TestDb.APP);
+        assertThat(instant(log.get("min_logged_at"))).isEqualTo(first.toInstant());
+        assertThat(instant(log.get("max_logged_at"))).isEqualTo(first.plusSeconds(1999).toInstant());
+        assertThat(instant(log.get("cutoff"))).isBetween(before.minusMonths(months).toInstant().minusSeconds(1), after.minusMonths(months).toInstant().plusSeconds(1));
+
+        assertThat(db().purgeCallLog(TestDb.APP)).isEqualTo(new TestDb.Purged(1, false));
+        assertThat(callLogExists(prefix + 2000)).isFalse();
     }
 
-    @Test
-    void aMonthIsDroppedOnlyWhenTheArchiveCountMatchesAndOtherMonthsStay() {
-        LocalDate m = thisMonth().minusMonths(9);
-        createPartition(m);
-        createPartition(m.plusMonths(1));
-        db().insertCallLogAt("req_" + hex(14), m.atStartOfDay(TAIPEI).plusDays(1).toOffsetDateTime());
-        db().insertCallLogAt("req_" + hex(14), m.atStartOfDay(TAIPEI).plusDays(2).toOffsetDateTime());
-        db().insertCallLogAt("req_" + hex(14), m.plusMonths(1).atStartOfDay(TAIPEI).plusDays(1).toOffsetDateTime());
-
-        assertThatThrownBy(() -> dropMonth(m, 1)).as("備份筆數不符").isInstanceOf(DataAccessException.class);
-        assertThat(callLogsIn(m)).as("不符就不卸下").isEqualTo(2);
-        assertThat(dropMonth(m, 2)).isEqualTo(2);
-        assertThat(callLogsIn(m)).isZero();
-        assertThat(db().callLogPartitionMonths()).doesNotContain(m);
-        assertThat(callLogsIn(m.plusMonths(1))).as("隔壁月份不動").isEqualTo(1);
-    }
-
-    @Test
-    void theCurrentMonthCannotBeDroppedAndOnlyTheOwnerMaintainsPartitions() {
-        ensurePartitions(TestDb.OWNER, 1);
-        assertThatThrownBy(() -> dropMonth(thisMonth(), 0)).isInstanceOf(DataAccessException.class);
-        assertThatThrownBy(() -> dropMonth(thisMonth().plusMonths(1), 0)).isInstanceOf(DataAccessException.class);
-        for (String user : List.of(TestDb.APP, TestDb.READONLY)) {
-            assertThatThrownBy(() -> ensurePartitions(user, 6)).as(user).isInstanceOf(DataAccessException.class);
+    /** queryForMap 拿到的時間：PostgreSQL 是 Timestamp，SQL Server 是驅動程式自己的 DateTimeOffset（不在編譯期的 classpath，用反射拿）。 */
+    static Instant instant(Object value) {
+        if (value instanceof java.sql.Timestamp t) return t.toInstant();
+        if (value instanceof OffsetDateTime o) return o.toInstant();
+        try {
+            return ((OffsetDateTime) value.getClass().getMethod("getOffsetDateTime").invoke(value)).toInstant();
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("認不得的時間型別：" + value.getClass(), e);
         }
+    }
+
+    @Test
+    void theApplicationCannotDeleteUpdateOrTruncateCallLogDirectlyAndTheReadonlyAccountCannotPurge() {
+        db().purgeAllExpiredCallLogs();
+        String expired = "req_" + hex(14);
+        db().insertCallLogAt(expired, cutoff().minusMonths(1));
+        assertThatThrownBy(() -> app().update("delete from custody.call_log where request_id = ?", expired)).as("過期的也不行").isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> app().update("update custody.call_log set summary = 'x' where request_id = ?", expired)).isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> app().execute("truncate table custody.call_log")).isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> db().purgeCallLog(TestDb.READONLY)).isInstanceOf(DataAccessException.class);
+        assertThat(callLogExists(expired)).isTrue();
+        db().purgeAllExpiredCallLogs();
+    }
+
+    @Test
+    void theOwnerCanDeleteOnlyExpiredRowsAndCannotUpdateAny() {
+        db().purgeAllExpiredCallLogs();
+        String expired = "req_" + hex(14), recent = "req_" + hex(14), withinRetention = "req_" + hex(14);
+        db().insertCallLogAt(expired, cutoff().minusDays(1));
+        db().insertCallLogAt(withinRetention, cutoff().plusDays(1));
+        insertCallLog(recent);
+        JdbcTemplate owner = as(TestDb.OWNER);
+        for (String id : List.of(recent, withinRetention, expired)) {
+            assertThatThrownBy(() -> owner.update("update custody.call_log set summary = 'x' where request_id = ?", id)).as("update " + id).isInstanceOf(DataAccessException.class);
+        }
+        assertThatThrownBy(() -> owner.update("delete from custody.call_log where request_id = ?", recent)).isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> owner.update("delete from custody.call_log where request_id = ?", withinRetention)).isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> owner.update("delete from custody.call_log where request_id in (?, ?)", expired, withinRetention))
+            .as("有一列沒過期就整句不刪").isInstanceOf(DataAccessException.class);
+        assertThat(callLogExists(expired)).isTrue();
+        assertThat(owner.update("delete from custody.call_log where request_id = ?", expired)).as("過期的列擁有者可以直接刪").isEqualTo(1);
+        assertThat(callLogExists(recent)).isTrue();
+        assertThat(callLogExists(withinRetention)).isTrue();
+    }
+
+    @Test
+    void retentionAndPurgeLogAreReadOnlyForTheApplicationAndAppendOnlyForTheOwner() {
+        db().purgeCallLog(TestDb.APP);   // 清理紀錄至少有一列
+        for (String user : List.of(TestDb.APP, TestDb.READONLY)) {
+            JdbcTemplate jdbc = as(user);
+            assertThat(jdbc.queryForObject("select count(*) from custody.call_log_retention", Integer.class)).as(user).isPositive();
+            assertThat(jdbc.queryForObject("select count(*) from custody.call_log_purge_log", Integer.class)).as(user).isPositive();
+            assertThatThrownBy(() -> jdbc.update("insert into custody.call_log_retention (months) values (1200)")).as(user).isInstanceOf(DataAccessException.class);
+            assertThatThrownBy(() -> jdbc.update("update custody.call_log_retention set months = 1")).as(user).isInstanceOf(DataAccessException.class);
+            assertThatThrownBy(() -> jdbc.update("delete from custody.call_log_retention")).as(user).isInstanceOf(DataAccessException.class);
+            assertThatThrownBy(() -> jdbc.update("insert into custody.call_log_purge_log (cutoff, months, deleted, caller) values (?, 24, 0, 'x')", OffsetDateTime.now(ZoneOffset.UTC)))
+                .as(user).isInstanceOf(DataAccessException.class);
+            assertThatThrownBy(() -> jdbc.update("update custody.call_log_purge_log set deleted = 0")).as(user).isInstanceOf(DataAccessException.class);
+            assertThatThrownBy(() -> jdbc.update("delete from custody.call_log_purge_log")).as(user).isInstanceOf(DataAccessException.class);
+            assertThatThrownBy(() -> jdbc.execute("truncate table custody.call_log_retention")).as(user).isInstanceOf(DataAccessException.class);
+            assertThatThrownBy(() -> jdbc.execute("truncate table custody.call_log_purge_log")).as(user).isInstanceOf(DataAccessException.class);
+        }
+        JdbcTemplate owner = as(TestDb.OWNER);
+        assertThatThrownBy(() -> owner.update("update custody.call_log_retention set months = 1")).isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> owner.update("update custody.call_log_retention set note = 'x'")).isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> owner.update("delete from custody.call_log_retention")).isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> owner.update("update custody.call_log_purge_log set deleted = 0")).isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> owner.update("delete from custody.call_log_purge_log")).isInstanceOf(DataAccessException.class);
+        assertThat(owner.queryForObject("select count(*) from custody.call_log_retention", Integer.class)).isPositive();
+    }
+
+    /**
+     * 保存期限的一生：初始 24 個月；只能延長（24 → 12、80 → 60 被拒），上限 1200；延長後下一次清理就照新的期限。
+     * 這是唯一會改期限的測試（改了就改不回來）。
+     */
+    @Test
+    void retentionStartsAt24MonthsCanOnlyBeExtendedUpTo1200AndTheNextPurgeUsesIt() {
+        JdbcTemplate owner = as(TestDb.OWNER);
+        Map<String, Object> initial = owner.queryForMap(db().isSqlServer()
+            ? "select top (1) months, set_by, note from custody.call_log_retention order by seq"
+            : "select months, set_by, note from custody.call_log_retention order by seq limit 1");
+        assertThat(initial).containsEntry("months", 24).containsEntry("set_by", TestDb.OWNER).containsEntry("note", "initial");
+        assertThat(retentionMonths()).isEqualTo(24);
+        String sql = "insert into custody.call_log_retention (months, note) values (?, ?)";
+        assertThatThrownBy(() -> owner.update(sql, 12, "shorter")).as("24 → 12").isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> owner.update(sql, 23, "shorter")).as("24 → 23").isInstanceOf(DataAccessException.class);
+
+        db().purgeAllExpiredCallLogs();
+        String now30 = "req_" + hex(14), now81 = "req_" + hex(14);
+        OffsetDateTime utcNow = OffsetDateTime.now(ZoneOffset.UTC);
+        db().insertCallLogAt(now30, utcNow.minusMonths(30));
+        db().insertCallLogAt(now81, utcNow.minusMonths(81));
+
+        owner.update(sql, 80, "compliance asked for longer");
+        assertThat(retentionMonths()).isEqualTo(80);
+        Map<String, Object> latest = owner.queryForMap(db().isSqlServer()
+            ? "select top (1) set_by, set_at from custody.call_log_retention order by seq desc"
+            : "select set_by, set_at from custody.call_log_retention order by seq desc limit 1");
+        assertThat(latest.get("set_by")).isEqualTo(TestDb.OWNER);
+        assertThat(Duration.between(instant(latest.get("set_at")), Instant.now()).abs()).isLessThan(Duration.ofSeconds(5));
+        assertThatThrownBy(() -> owner.update(sql, 60, "shorter")).as("80 → 60").isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> owner.update(sql, 1201, "too long")).as("超過 1200").isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> owner.update(sql, 0, "zero")).isInstanceOf(DataAccessException.class);
+        assertThat(retentionMonths()).isEqualTo(80);
+
+        assertThat(db().purgeCallLog(TestDb.APP)).isEqualTo(new TestDb.Purged(1, false));
+        assertThat(callLogExists(now81)).isFalse();
+        assertThat(callLogExists(now30)).as("24 個月時會刪，延長到 80 之後留著").isTrue();
+        assertThat(app().queryForObject(db().isSqlServer()
+            ? "select top (1) months from custody.call_log_purge_log order by seq desc"
+            : "select months from custody.call_log_purge_log order by seq desc limit 1", Integer.class)).isEqualTo(80);
+        assertThatThrownBy(() -> owner.update("delete from custody.call_log where request_id = ?", now30)).as("擁有者也照新的期限").isInstanceOf(DataAccessException.class);
+    }
+
+    /** 清理的交易還沒結束時：寫呼叫紀錄不用等；另一個清理拿不到鎖，什麼都不做。 */
+    @Test
+    void writesAreNotBlockedWhileAPurgeIsOpenAndASecondPurgeDoesNothing() throws Exception {
+        db().purgeAllExpiredCallLogs();
+        db().insertCallLogsAt("req_c" + hex(8) + "_", 2001, cutoff().minusDays(5));
+        try (Connection purging = db().dataSource(TestDb.APP).getConnection()) {
+            purging.setAutoCommit(false);
+            assertThat(db().purgeCallLog(new JdbcTemplate(new SingleConnectionDataSource(purging, true)))).isEqualTo(new TestDb.Purged(2000, true));
+
+            JdbcTemplate writer = app();
+            writer.setQueryTimeout(5);
+            long start = System.nanoTime();
+            String requestId = "req_" + hex(14);
+            insertCallLog(writer, requestId);
+            assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(3));
+
+            JdbcTemplate other = app();
+            other.setQueryTimeout(5);
+            assertThat(db().purgeCallLog(other)).as("同時只跑一個").isEqualTo(new TestDb.Purged(0, false));
+            purging.commit();
+        }
+        assertThat(db().purgeCallLog(TestDb.APP)).isEqualTo(new TestDb.Purged(1, false));
     }
 
     static String hex(int length) {
@@ -344,9 +495,17 @@ abstract class AbstractSchemaTest {
     }
 
     void insertCallLog() {
-        app().update("""
+        insertCallLog("req_" + shortId());
+    }
+
+    void insertCallLog(String requestId) {
+        insertCallLog(app(), requestId);
+    }
+
+    static void insertCallLog(JdbcTemplate jdbc, String requestId) {
+        jdbc.update("""
             insert into custody.call_log (request_id, method, path, endpoint, http_status, latency_ms, ip, summary)
-            values (?, 'GET', '/v1/ping', 'ping', 200, 3, '127.0.0.1', 'ping')""", "req_" + shortId());
+            values (?, 'GET', '/v1/ping', 'ping', 200, 3, '127.0.0.1', 'ping')""", requestId);
     }
 
     String newSignRequest() {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 從原始碼建映像檔：後端、後台頁面、migration（call-log-maintenance 用後端的映像檔，不另外建）。
+# 從原始碼建映像檔：後端、後台頁面、migration。
 #   deploy/build.sh                    三個都建
 #   deploy/build.sh backend frontend   只建列出的
 # 用 HSM_CLI（docker 或 podman）建，標籤是 ${HSM_IMAGE_PREFIX}/<名稱>:${HSM_VERSION}，跟 compose.yaml 用的一樣。

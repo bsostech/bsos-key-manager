@@ -72,21 +72,21 @@ class SystemHealthCheckerTest {
     void anItemThatFailsIsCriticalWithItsOwnMessageAndTheOthersStillRun(CapturedOutput out) {
         SystemHealth health = new SystemHealth(CLOCK);
         checker(health, false, Duration.ofHours(24), Duration.ofSeconds(1),
-            new Fixed("call-log-partitions", "呼叫紀錄的分割", "查不到分割", null, new IllegalStateException("連不上資料庫")),
+            new Fixed("call-log-retention", "呼叫紀錄的保存期限", "查不到保存期限", null, new IllegalStateException("連不上資料庫")),
             new Fixed("data-disk", "資料磁碟", "讀不出用量", new Outcome(Level.WARNING, Map.of("usedPercent", 83)), null),
             Fixed.ok("server-ip")).runOnce();
 
         SystemHealth.Result r = health.read();
         assertThat(r.status()).isEqualTo("critical");
         assertThat(r.checkedAt()).isEqualTo(CLOCK.instant());
-        assertThat(r.items()).extracting(Item::key).containsExactly("call-log-partitions", "data-disk", "server-ip");
-        assertThat(r.items().get(0)).isEqualTo(new Item("call-log-partitions", "呼叫紀錄的分割", Level.CRITICAL, Map.of("message", "查不到分割")));
+        assertThat(r.items()).extracting(Item::key).containsExactly("call-log-retention", "data-disk", "server-ip");
+        assertThat(r.items().get(0)).isEqualTo(new Item("call-log-retention", "呼叫紀錄的保存期限", Level.CRITICAL, Map.of("message", "查不到保存期限")));
         assertThat(r.items().get(1)).isEqualTo(new Item("data-disk", "資料磁碟", Level.WARNING, Map.of("usedPercent", 83)));
         // 日誌的開頭沿用原本主機檢查的格式，說明與後台、通知信相同
         assertThat(out.getOut())
-            .contains("hsm-health user.crit 呼叫紀錄的分割：critical，查不到分割")
+            .contains("hsm-health user.crit 呼叫紀錄的保存期限：critical，查不到保存期限")
             .contains("hsm-health user.warning 資料磁碟：warning，用量 83%")
-            .contains("hsm-health 檢查完成：3 項，call-log-partitions=critical、data-disk=warning、server-ip=ok")
+            .contains("hsm-health 檢查完成：3 項，call-log-retention=critical、data-disk=warning、server-ip=ok")
             .doesNotContain("hsm-health user.warning server-ip");
     }
 
@@ -197,5 +197,57 @@ class SystemHealthCheckerTest {
         c.stop();
         assertThat(health.read().checkedAt()).isNull();
         assertThat(out.getOut()).doesNotContain("hsm-health").doesNotContain("出錯");
+    }
+
+    /**
+     * 呼叫紀錄的清理排在同一條執行緒上：啟動時的第一次檢查不清理，過了 purgeFirstDelay 才第一次，之後每隔 interval 一次。
+     * 清理丟出例外只記一行 hsm-call-log，系統檢查照樣跑、結果照樣換上，下一次清理照樣排。
+     */
+    @Test
+    void thePurgeRunsOnTheSameThreadAfterItsFirstDelayAndItsErrorsDoNotTouchTheChecks(CapturedOutput out) throws Exception {
+        AtomicInteger purges = new AtomicInteger();
+        AtomicReference<String> purgeThread = new AtomicReference<>();
+        CountDownLatch threePurges = new CountDownLatch(3);
+        AtomicInteger checks = new AtomicInteger();
+        Runnable purge = () -> {
+            purgeThread.set(Thread.currentThread().getName());
+            purges.incrementAndGet();
+            threePurges.countDown();
+            throw new IllegalStateException("連不上資料庫");
+        };
+        SystemHealth health = new SystemHealth(CLOCK);
+        SystemHealthChecker c = new SystemHealthChecker(health, List.of(new Probe("data-disk", () -> {
+            checks.incrementAndGet();
+            return new Outcome(Level.OK, Map.of("usedPercent", 41));
+        })), CLOCK, true, Duration.ofMillis(200), Duration.ofSeconds(1), purge, Duration.ofMillis(600));
+        try {
+            c.start();
+            assertThat(health.read().checkedAt()).as("啟動時的第一次檢查跑完了").isEqualTo(CLOCK.instant());
+            assertThat(purges.get()).as("第一次檢查不清理").isZero();
+            Thread.sleep(300);
+            assertThat(purges.get()).as("還沒到第一次清理的時間").isZero();
+            assertThat(threePurges.await(3, TimeUnit.SECONDS)).as("之後每隔 interval 清理一次").isTrue();
+            int checksSoFar = checks.get();
+            for (int i = 0; i < 40 && checks.get() <= checksSoFar; i++) Thread.sleep(50);
+            assertThat(checks.get()).as("清理出錯之後系統檢查照常跑").isGreaterThan(checksSoFar);
+        } finally {
+            c.stop();
+        }
+        assertThat(purgeThread.get()).isEqualTo("system-health");
+        assertThat(health.read().items()).extracting(Item::level).containsExactly(Level.OK);
+        assertThat(out.getOut()).contains("hsm-call-log user.warning 清理呼叫紀錄失敗：java.lang.IllegalStateException: 連不上資料庫")
+            .doesNotContain("hsm-health user.crit");
+        assertThat(SystemHealthChecker.PURGE_FIRST_DELAY).isEqualTo(Duration.ofMinutes(5));
+    }
+
+    @Test
+    void withTheScheduleOffThePurgeNeverRuns() throws Exception {
+        AtomicInteger purges = new AtomicInteger();
+        SystemHealthChecker c = new SystemHealthChecker(new SystemHealth(CLOCK), List.of(Fixed.ok("server-ip")), CLOCK, false,
+            Duration.ofMillis(100), Duration.ofSeconds(1), purges::incrementAndGet, Duration.ofMillis(10));
+        c.start();
+        Thread.sleep(300);
+        c.stop();
+        assertThat(purges.get()).isZero();
     }
 }

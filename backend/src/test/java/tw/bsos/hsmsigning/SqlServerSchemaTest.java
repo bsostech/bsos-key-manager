@@ -1,14 +1,15 @@
 package tw.bsos.hsmsigning;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -39,32 +40,24 @@ class SqlServerSchemaTest extends AbstractSchemaTest {
             .isInstanceOf(DataAccessException.class);
     }
 
-    private static LocalDate taipeiDay(OffsetDateTime t) {
-        return t.atZoneSameInstant(TAIPEI).toLocalDate();
+    @Override
+    void assertCallLogIsAPlainTableWithoutPartitionObjects() {
+        JdbcTemplate owner = as(TestDb.OWNER);
+        assertThat(owner.queryForObject("select count(*) from sys.partition_functions", Integer.class)).isZero();
+        assertThat(owner.queryForObject("select count(*) from sys.partition_schemes", Integer.class)).isZero();
+        assertThat(owner.queryForObject("select count(*) from sys.partitions where object_id = object_id('custody.call_log') and index_id in (0, 1)", Integer.class)).isEqualTo(1);
+        assertThat(owner.queryForList("select name from sys.objects where schema_id = schema_id('custody') and name like 'call_log%' and type in ('U', 'P', 'FN')", String.class))
+            .containsExactlyInAnyOrder("call_log", "call_log_retention", "call_log_purge_log", "call_log_cutoff", "call_log_purge");
     }
 
-    @Override
-    void createPartition(LocalDate month) {
-        as(TestDb.OWNER).execute("declare @n int; exec custody.call_log_create_partition '" + month + "', @n output");
-    }
-
-    @Override
-    int ensurePartitions(String user, int monthsAhead) {
-        return as(user).queryForObject("exec custody.call_log_ensure_partitions ?", Integer.class, monthsAhead);
-    }
-
-    @Override
-    long dropMonth(LocalDate month, long expectedRows) {
-        return as(TestDb.OWNER).queryForObject("exec custody.call_log_drop_month ?, ?", Long.class, month, expectedRows);
-    }
-
-    @Override
-    LocalDate partitionMonthOf(String requestId) {
-        OffsetDateTime lower = as(TestDb.OWNER).queryForObject("""
-            select cast(v.value as datetimeoffset(6)) from custody.call_log c
-            join sys.partition_functions f on f.name = 'pf_call_log_month'
-            join sys.partition_range_values v on v.function_id = f.function_id and v.boundary_id = $PARTITION.pf_call_log_month(c.logged_at) - 1
-            where c.request_id = ?""", OffsetDateTime.class, requestId);
-        return taipeiDay(lower);
+    /** 清理的預存程序以擁有者執行（EXECUTE AS OWNER），程式帳號只有 EXECUTE，唯讀帳號沒有。 */
+    @Test
+    void thePurgeProcedureRunsAsTheOwner() {
+        JdbcTemplate owner = as(TestDb.OWNER);
+        assertThat(owner.queryForObject("select execute_as_principal_id from sys.sql_modules where object_id = object_id('custody.call_log_purge')", Integer.class))
+            .as("-2 是 EXECUTE AS OWNER").isEqualTo(-2);
+        assertThat(as(TestDb.APP).queryForObject("select has_perms_by_name('custody.call_log_purge', 'OBJECT', 'EXECUTE')", Integer.class)).isEqualTo(1);
+        assertThat(as(TestDb.APP).queryForObject("select has_perms_by_name('custody.call_log', 'OBJECT', 'DELETE')", Integer.class)).isZero();
+        assertThat(as(TestDb.READONLY).queryForObject("select has_perms_by_name('custody.call_log_purge', 'OBJECT', 'EXECUTE')", Integer.class)).isZero();
     }
 }

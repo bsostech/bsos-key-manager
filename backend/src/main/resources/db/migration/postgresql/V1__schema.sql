@@ -124,9 +124,8 @@ create table sign_request (
 create index ix_sign_request_inst_created   on sign_request (institution_id, created_at);
 create index ix_sign_request_inst_reference on sign_request (institution_id, reference);
 
--- 呼叫紀錄按月分割：每個台北月份一個分割，到期的月份由擁有者先備份、再整個卸下，不必刪資料列。
--- 分割與維護用的函式在 V1_4。分割表的限制：主鍵與唯一限制要包含分割欄位，
--- 請求編號的唯一性只在同一個月份內由資料庫保證（70 bits 隨機碼，實務上不會重複）。
+-- 呼叫紀錄：一般的資料表，只能新增。超過保存期限（call_log_retention）的列由後端每天呼叫擁有者的
+-- call_log_purge()（V1_4）分批刪除；刪除的觸發器只放行過期的列（V1_1）。
 create table call_log (
   seq             bigint generated always as identity,
   request_id      varchar(40)    not null,
@@ -145,13 +144,41 @@ create table call_log (
   summary         varchar(300)   not null,
   request_body    text,
   response_body   text,
-  constraint pk_call_log primary key (seq, logged_at),
-  constraint uq_call_log_request_id unique (request_id, logged_at)
-) partition by range (logged_at);
+  constraint pk_call_log primary key (seq),
+  constraint uq_call_log_request_id unique (request_id)
+);
 create index ix_call_log_logged_at   on call_log (logged_at);
 create index ix_call_log_inst_seq    on call_log (institution_id, seq);     -- 後台依客戶查、依流水號排序
 create index ix_call_log_inst_time   on call_log (institution_id, logged_at);   -- 客戶資料的近 7 天呼叫
 create index ix_call_log_error_seq   on call_log (error_code, seq);         -- 後台依錯誤碼篩選（下拉選單，完全相同比對）
+-- 每天刪掉約一天份：死掉的列累積到全表 1% 就清理，不等預設的 20%
+alter table call_log set (autovacuum_vacuum_scale_factor = 0.01);
+
+-- 呼叫紀錄的保存期限（月）：只能新增，最新的一列生效。只能延長、不能縮短，上限 1200（100 年），由觸發器檢查（V1_1）。
+-- 只有擁有者能新增；set_at、set_by 由觸發器填資料庫時間與連線的帳號。初始的 24 個月在 V1_4 寫入。
+create table call_log_retention (
+  seq     bigint generated always as identity primary key,
+  months  integer       not null,
+  set_at  timestamptz   not null default clock_timestamp(),
+  set_by  varchar(128)  not null default session_user,
+  note    varchar(300),
+  constraint ck_call_log_retention_months check (months between 1 and 1200)
+);
+
+-- 呼叫紀錄的清理紀錄：call_log_purge() 每一批寫一列（筆數 0 也寫，看得出清理有在跑），只能新增。
+-- 期限、流水號與時間範圍、當時的保存月數與呼叫的帳號；沒有刪到列時範圍是 null。
+create table call_log_purge_log (
+  seq             bigint generated always as identity primary key,
+  purged_at       timestamptz   not null default clock_timestamp(),
+  cutoff          timestamptz   not null,
+  months          integer       not null,
+  deleted         integer       not null,
+  min_seq         bigint,
+  max_seq         bigint,
+  min_logged_at   timestamptz,
+  max_logged_at   timestamptz,
+  caller          varchar(128)  not null
+);
 
 create table admin_log (
   seq          bigint generated always as identity primary key,

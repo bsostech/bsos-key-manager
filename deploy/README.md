@@ -1,6 +1,6 @@
 # 部署
 
-BSOS Key Manager 用 compose 起六個容器（用 Let's Encrypt 時多一個），Docker 與 Podman 都能跑。拿到這個資料夾的 compose 檔、備好憑證與祕密，一個 `docker compose up -d` 就照順序啟動；排程也在容器裡，不靠主機的 systemd 或 cron。
+BSOS Key Manager 用 compose 起五個容器（用 Let's Encrypt 時多一個），Docker 與 Podman 都能跑。拿到這個資料夾的 compose 檔、備好憑證與祕密，一個 `docker compose up -d` 就照順序啟動；排程在容器與後端裡，不靠主機的 systemd 或 cron。
 
 部署不綁任何雲端或機房。服務跑起來之後不呼叫任何雲端的 API，但有幾個地方要連外：
 
@@ -13,7 +13,7 @@ BSOS Key Manager 用 compose 起六個容器（用 Let's Encrypt 時多一個）
 | 每日系統檢查看校時（填了 `HSM_NTP_SERVER`） | 那台校時伺服器（後端連出，UDP 123） | 系統檢查的「校時」一項為嚴重 |
 | 開啟寄出通知信（見「9. 寄出通知信」） | 營運單位的 SMTP 伺服器（後端連出） | 信寄不出去，後台頁首提示「通知信寄送」異常，24 小時內恢復的信會補寄 |
 
-所以內網的環境可以部署：只用 IP 連，映像檔由內部的來源提供。只用 IP 連、沒開寄出通知信、沒填 `HSM_NTP_SERVER` 時，後端、資料庫與排程容器都不連外。
+所以內網的環境可以部署：只用 IP 連，映像檔由內部的來源提供。只用 IP 連、沒開寄出通知信、沒填 `HSM_NTP_SERVER` 時，後端與資料庫都不連外。
 
 這份文件的順序：
 
@@ -33,7 +33,7 @@ BSOS Key Manager 用 compose 起六個容器（用 Let's Encrypt 時多一個）
 ```bash
 deploy/local/setup.sh        # 產生本機用的 CA、伺服器與客戶端憑證、祕密，放在 deploy/local/.state/（不進版控）
 
-deploy/local/compose.sh up -d --build           # 從原始碼建映像檔，再依序啟動：資料庫、migration、後端與排程、閘道
+deploy/local/compose.sh up -d --build           # 從原始碼建映像檔，再依序啟動：資料庫、migration、後端、閘道
 deploy/local/seed-test-client.sh                # 直接在資料庫建測試客戶（本機沒有 HSM，後台新增客戶會回 503；要接 SoftHSM 見下面的「本機接 SoftHSM」）
 ```
 
@@ -45,7 +45,7 @@ curl --cacert $S/server-ca.pem --cert $S/clients/test-client.crt --key $S/client
   -H "X-API-Key: $(cat $S/clients/test-client.apikey)" https://127.0.0.1:10443/v1/ping
 ```
 
-閘道驗證（39 項，包含撤銷、過期、SNI 與 Host、限速、後台登記的到期日不擋有效憑證）：先撤銷 `revoked-test` 再跑。
+閘道驗證（45 項，包含撤銷、過期、SNI 與 Host、限速、後台登記的到期日不擋有效憑證）：先撤銷 `revoked-test` 再跑。
 
 ```bash
 S=${HSM_LOCAL_STATE:-deploy/local/.state}
@@ -97,7 +97,7 @@ HSM_NET_PREFIX=172.31 HSM_API_PORT=20443 HSM_ADMIN_PORT=28443 HSM_ACME_PORT=8081
 `setup.sh` 把這些值寫進狀態資料夾的 `env`，之後 `compose.sh`、`softhsm.sh`、`seed-test-client.sh`、`verify.sh` 只要 `HSM_LOCAL_STATE` 就好，用法跟上面一樣（撤銷 `revoked-test`、`curl` 的範例也看 `HSM_LOCAL_STATE`，埠換成這套的）；重跑 `setup.sh` 也沿用，不必再帶一次。
 
 - `HSM_NET_PREFIX` 是容器網段的前兩段，三個網段是 `<前綴>.0.0/24`、`.1.0/24`、`.2.0/24`，預設 `172.30`。兩套的網段重疊時，Docker 建網路會直接失敗。用 `172.16` 到 `172.31` 之間的前綴，本機後台的來源名單不用改；`setup.sh` 也會把換過的網段加進名單。
-- 資料庫的允許來源（`postgres/pg_hba.conf`）跟著網段換：`setup.sh` 產生一份換過前綴的放在狀態資料夾，`HSM_PG_HBA` 指過去，仍然只准後端、migration 與分割維護三個容器的 IP。
+- 資料庫的允許來源（`postgres/pg_hba.conf`）跟著網段換：`setup.sh` 產生一份換過前綴的放在狀態資料夾，`HSM_PG_HBA` 指過去，仍然只准後端與 migration 兩個容器的 IP。
 - `HSM_ACME_PORT` 是網域版給 Let's Encrypt 用的 80 埠，本機不會真的申請憑證，換掉不影響功能；`HSM_MAILPIT_PORT` 是 Mailpit 看信的埠。
 - 兩套各有自己的 SoftHSM token，金鑰代號不會互相沿用。接同一個 Luna 分割區時，`HSM_KEY_LABEL_PREFIX` 一定要不同（見第 7 步）。
 - 不要的時候：`deploy/local/compose.sh down`，再刪掉狀態資料夾（Linux 上要加 sudo）。
@@ -112,7 +112,7 @@ HSM_NET_PREFIX=172.31 HSM_API_PORT=20443 HSM_ADMIN_PORT=28443 HSM_ACME_PORT=8081
   - Podman 用 `podman compose` 下指令，背後交給 Docker Compose（Podman 兩個都裝時優先用它），透過 Podman 的 API 操作容器，所以要開 `podman.socket`。RHEL 從 Docker 的套件庫只裝 Compose 這一個外掛，不裝 Docker Engine：`dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo`、`dnf install docker-compose-plugin`，再 `systemctl enable --now podman.socket`（`host/install.sh` 也會開）。
   - 不用 `podman-compose`（EPEL 的那個）：它只等 migration 結束、不看成敗，migration 失敗時後端照樣啟動，也不支援這裡用到的幾個 compose 寫法。
 - **這個 repo**：clone 到要跑服務的機器上，例如 `/opt/hsm/src`，再把它的 `deploy/` 用符號連結接到 `/opt/hsm/deploy`（`ln -s src/deploy /opt/hsm/deploy`）。下面的指令與參考腳本都用 `/opt/hsm/deploy` 這個位置。compose 檔會掛載同一層的 `gateway/`、`postgres/`、`certbot/`。
-- **三個映像檔**（後端、後台頁面、migration；排程容器 `call-log-maintenance` 用後端的映像檔）。目前沒有公開發布的映像檔，兩種做法擇一：
+- **三個映像檔**（後端、後台頁面、migration）。目前沒有公開發布的映像檔，兩種做法擇一：
   - **從原始碼建**（預設的做法）：`.env` 的 `COMPOSE_FILE` 加上 `compose.build.yaml`、`HSM_SRC` 填 repo 的絕對路徑，啟動時用 `docker compose up -d --build`。Podman 改用 `deploy/build.sh`（照 `.env` 的 `HSM_CLI` 以 `podman build` 建三個映像檔，標籤是 `HSM_VERSION`），再 `podman compose up -d`：Docker Compose 透過 Podman 的 API 建置時用不到 BuildKit，後端與後台頁面的映像檔建不起來。建置要連外，見最上面的表；Docker 要有 buildx（Ubuntu 是 `docker-buildx` 套件）。
   - **自己建好放進內部的映像檔倉庫**：在能連外的電腦建好、推到倉庫，跑服務的機器只要 `deploy/` 這個資料夾，`.env` 的 `HSM_IMAGE_PREFIX` 填倉庫位置、`HSM_VERSION` 填版本，並把 `COMPOSE_FILE` 裡的 `compose.build.yaml` 拿掉。
 - **維運人員的電腦**（發憑證用，不是跑服務的那一台）：easy-rsa 3.2 以上、openssl。CA 的私鑰留在這台，不放到跑服務的機器上。
@@ -124,7 +124,7 @@ HSM_NET_PREFIX=172.31 HSM_API_PORT=20443 HSM_ADMIN_PORT=28443 HSM_ACME_PORT=8081
 | 設定 | 預設 | 放什麼 |
 |---|---|---|
 | `HSM_CONFIG` | `/opt/hsm/config` | 憑證（`tls/`）、伺服器私鑰（`tls-keys/`）、後台來源 IP 名單（`gateway/`） |
-| `HSM_DATA` | `/opt/hsm/data` | 資料庫、呼叫紀錄的備份。**要放在會留下來的儲存上**（見「主機的要求」） |
+| `HSM_DATA` | `/opt/hsm/data` | 資料庫。**要放在會留下來的儲存上**（見「主機的要求」） |
 | `HSM_SECRETS_DIR` | `/opt/hsm/config/secrets` | 祕密，一個一個檔 |
 
 容器不是用 root 執行，各自要寫的資料夾得先建好、擁有者設對：
@@ -132,9 +132,8 @@ HSM_NET_PREFIX=172.31 HSM_API_PORT=20443 HSM_ADMIN_PORT=28443 HSM_ACME_PORT=8081
 ```bash
 install -d -m 755 /opt/hsm/config /opt/hsm/config/tls /opt/hsm/config/gateway /opt/hsm/config/mail   # mail/：寄出通知信用到內部 CA 時放 CA 憑證，平常是空的
 install -d -m 750 -o root -g 101 /opt/hsm/config/tls-keys               # 伺服器私鑰，只有閘道（群組 101）進得去
-install -d -m 755 /opt/hsm/data /opt/hsm/data/postgres /opt/hsm/data/archive
+install -d -m 755 /opt/hsm/data /opt/hsm/data/postgres
 install -d -m 755 /opt/hsm/data/health                                  # 唯讀掛進後端，量資料磁碟的用量；裡面不放東西
-install -d -m 700 -o 10002 -g 10002 /opt/hsm/data/archive/call_log      # 分割維護的容器寫備份
 ```
 
 後台的來源 IP 名單放 `/opt/hsm/config/gateway/admin-allow.conf`，一行一個，最後一行 `deny all;`。跟防火牆開放後台埠的名單相同：
@@ -208,7 +207,7 @@ cd /opt/hsm/deploy
 docker compose up -d --build      # 從倉庫拉映像檔的不用 --build
 ```
 
-啟動的順序由 compose 控制：資料庫回報健康才跑 migration，migration 結束才起後端與排程，後端回報健康才起閘道。migration 失敗時，`up` 會回報失敗，後端、排程、閘道都不會啟動。
+啟動的順序由 compose 控制：資料庫回報健康才跑 migration，migration 結束才起後端，後端回報健康才起閘道。migration 失敗時，`up` 會回報失敗，後端、閘道都不會啟動。
 
 確認：
 
@@ -216,7 +215,6 @@ docker compose up -d --build      # 從倉庫拉映像檔的不用 --build
 docker compose ps -a                              # migrate 是 Exited (0)，其他都 Up，postgres、backend 與 gateway 是 healthy
 curl -sk https://127.0.0.1/v1/ping                # 沒帶憑證，要回 403 CLIENT_CERT_REQUIRED：閘道有在擋
 docker compose logs backend | grep 'hsm-health 檢查完成'          # 每日系統檢查的第一次，後端開始接請求之前就跑完
-docker compose logs --tail 1 call-log-maintenance                  # 有一行「完成」
 ```
 
 **Podman**（實測 Podman 5.8、Docker Compose 5.8，AlmaLinux 9，以 root 執行、SELinux enforcing）：`.env` 的 `HSM_CLI` 改成 `podman`、`HSM_COMPOSE` 改成 `"podman compose"`，先建映像檔再啟動，上面的 `docker compose` 都換成 `podman compose`：
@@ -376,7 +374,7 @@ read -rsp 'SMTP 密碼（不需要認證就直接按 Enter）：' P && printf '%
 - 舊版的映像檔不會自動刪：`docker image ls` 看，留這一版與前一版，更舊的 `docker image rm`。
 - 要留部署紀錄（哪天換成哪一版）的話自己記，compose 不會記。
 
-後端容器的 stderr 啟動時會有一行 `Picked up JAVA_TOOL_OPTIONS: -Xmx768m`：JVM 自己印的，記憶體上限改用環境變數給，不是錯誤（`call-log-maintenance` 也有一行，值是 `-Xmx64m -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError`）。
+後端容器的 stderr 啟動時會有一行 `Picked up JAVA_TOOL_OPTIONS: -Xmx768m`：JVM 自己印的，記憶體上限改用環境變數給，不是錯誤。
 
 **退版**：`HSM_VERSION` 改回前一版，`docker compose up -d`。只適用於資料庫結構沒變的版本：migration 只往前不往回，新版改過資料表之後，舊版的後端不一定能用。這種情況要從升級前的備份還原。
 
@@ -439,22 +437,15 @@ done
 
 ### 排程
 
-排程都在容器裡，不靠主機的 systemd 或 cron。每個容器啟動時先跑一次，之後固定間隔再跑；失敗只記錄，5 分鐘後再試。呼叫紀錄的分割以台北時間（UTC+8）的月份計，目前不能設定。每日系統檢查在後端裡跑，見下一節。
+排程都在容器與後端裡，不靠主機的 systemd 或 cron。每個容器啟動時先跑一次，之後固定間隔再跑；失敗只記錄，5 分鐘後再試。每日系統檢查與呼叫紀錄的清理在後端裡跑，見下面。
 
 | 容器 | 間隔 | 做什麼 |
 |---|---|---|
-| `call-log-maintenance` | 每 24 小時 | 呼叫紀錄的分割：預建到四個月後；超過保存期限（`HSM_CALL_LOG_RETENTION_MONTHS`，預設 60 個月，連同當月共 61 個月份）的月份匯出成 `/opt/hsm/data/archive/call_log/call_log_YYYY_MM.csv.gz`（附 `.sha256`，在那個資料夾可以直接 `sha256sum -c`），依 CSV 的規則逐筆數過（引號裡的換行不算新的一筆）、與資料庫一致，備份檔與資料夾都寫進磁碟（fsync）才卸下；任何一步失敗就不卸下，在容器的日誌記一筆 `hsm-call-log CRIT`，那個月份下一輪重新匯出。用擁有者帳號經資料庫網路連線，每一句都進資料庫稽核紀錄。備份放資料磁碟，要長期保存請搬離主機 |
+| `backend` | 每 24 小時（`HSM_HEALTH_INTERVAL`），啟動後 5 分鐘第一次 | 清理過期的呼叫紀錄：呼叫資料庫擁有者的清理函式，每次刪 2,000 筆最舊的過期資料，到沒有剩為止（每次最多 5 分鐘，剩下的下次再清）。保存期限在資料庫裡（初始 24 個月，只能由擁有者延長），見 `docs/database-setup.md` 第 4 節。出錯只在後端日誌記一行 `hsm-call-log`，不影響 API 與系統檢查 |
 | `gateway` | 每 5 分鐘（`HSM_CERT_WATCH_SECONDS`） | 看 `tls/`、`tls-keys/` 的檔案有沒有換，換了而且 `nginx -t` 通過就 reload，見「閘道」的「換憑證」 |
 | `certbot`（疊 `compose.certbot.yaml` 才有） | 每 12 小時 | Let's Encrypt 申請與續期；換新就把內容寫進 `server-domain.crt`／`.key`，閘道在 5 分鐘內發現並 reload |
 
-`call-log-maintenance` 用後端的映像檔，`command` 給 `call-log-maintenance` 以維護模式啟動：不建立 Spring context、不開 18080 埠，日誌只有 `<時間> hsm-call-log …` 這種行；JVM 自己印的另有兩種，啟動時的 `Picked up JAVA_TOOL_OPTIONS`，與 Java 堆積用完時的 `Terminating due to java.lang.OutOfMemoryError`。以 uid 10002 執行（跟 `migrate` 相同，讀同一個擁有者密碼的祕密檔），`/opt/hsm/data/archive/call_log` 的擁有者要是 10002。指令見「準備資料夾」。它的幾種狀況：
-
-- **設定錯**（例如 `HSM_CALL_LOG_RETENTION_MONTHS` 不是 1 到 1200 的整數）：一啟動就結束，日誌每一行寫明是哪個設定錯，compose 會反覆重啟它，改好設定再 `docker compose up -d call-log-maintenance`。
-- **資料庫連不上**：每 5 秒再試，最多等 5 分鐘；還是連不上就記一筆 `hsm-call-log CRIT`，5 分鐘後再試。容器不會結束，資料庫恢復後下一次就會成功。
-- **備份資料夾有問題**（沒掛上、沒權限）：分割照樣預建（不碰備份資料夾），之後的步驟才失敗，記 `CRIT`，5 分鐘後再試。
-- **預建或卸下時其他連線佔著 `call_log`**（例如還沒結束的大查詢）：兩者都要拿 `call_log` 最強的鎖，每次最多等 5 秒就放棄，客戶 API 寫呼叫紀錄也就最多多等 5 秒；隔 10 秒再試，最多重試 3 次（卸下時不重新匯出）。還是拿不到，這一輪記 `CRIT`，5 分鐘後整輪重來。
-- **記憶體不夠**（Java 堆積用完）：JVM 印一行 `Terminating due to java.lang.OutOfMemoryError` 就結束（結束碼 3），compose 立刻再啟動它並重跑一輪，那個月份重新匯出；卸下已經送出的話同下一項。這時沒有 `hsm-call-log CRIT`（記憶體耗盡時程式連要印的那一行都配置不出來），告警只看 `CRIT` 的話要另外看這一行或容器的結束碼。每次都在同一個月份結束的話，調高 compose 裡的 `-Xmx`。
-- **跑到一半被停掉**（重啟、升級）：留下的暫存檔（`.call_log_` 開頭）下一輪預建完分割就清掉，那個月份還在資料庫，下一輪重新匯出再卸下。卸下已經送出才停掉的話，資料庫可能照樣做完；這樣也安全，備份與 `.sha256` 在送出卸下之前就已經寫進磁碟。
+刪掉的呼叫紀錄不能復原，也沒有自動備份。要保留的資料請在刪除之前從後台的呼叫紀錄匯出 CSV；每一批刪了多少記在資料庫的 `custody.call_log_purge_log`。
 
 `certbot` 以 uid 101 執行（跟閘道相同），只能覆寫那兩個憑證檔的內容，沒有 `tls`、`tls-keys` 資料夾的寫入權限。
 
@@ -471,16 +462,16 @@ done
 | 後台憑證（用 IP 連） | `tls/<HSM_ADMIN_CERT>.crt` 的到期日，跟 `server-ip.crt` 不同檔才看 | 30 天內到期 | 已過期 |
 | 資料磁碟 | `data/health` 所在儲存（跟資料庫同一個）的用量，算法與 `df` 相同 | 80% | 90% |
 | 校時 | 主機的時鐘與 `HSM_NTP_SERVER` 的偏差，填了才看 | 超過 1 秒 | 5 秒內問不到 |
-| 呼叫紀錄的分割 | 這個月之後預建了幾個月 | 不到 2 個月 | 下個月沒有分割（PostgreSQL 月初會寫不進呼叫紀錄）；SQL Server 沒有預建也寫得進去，最高只算警告 |
+| 呼叫紀錄的保存期限 | 保存幾個月、最舊的資料有幾個月（說明寫「保存 24 個月，最舊資料 5 個月」） | 有超過期限 3 天還沒刪掉的資料（清理停了） | 沒有（清理沒跑只會讓資料變多，不影響 API） |
 
 - 憑證或撤銷清單的檔案不存在（「檔案不存在」）、讀不出到期日都是嚴重；資料磁碟的資料夾不存在或量不到用量是「讀不出用量」，也是嚴重。一個檔案放了好幾張憑證時，看最早到期的那張。
-- 某一項出錯，那一項記為嚴重，其他項照常檢查。有逾時的只有校時（送出後 5 秒，不含查伺服器名稱的 DNS）與查分割（查詢 10 秒，不含等連線池給連線），逾時也記為嚴重；其他項目讀的是本機的檔案與磁碟。檢查用後端自己的一條執行緒，就算卡住也不影響寄信與 HSM 檢查。
+- 某一項出錯，那一項記為嚴重，其他項照常檢查。有逾時的只有校時（送出後 5 秒，不含查伺服器名稱的 DNS）與查保存期限（查詢 10 秒，不含等連線池給連線），逾時也記為嚴重；其他項目讀的是本機的檔案與磁碟。檢查用後端自己的一條執行緒，就算卡住也不影響寄信與 HSM 檢查。
 - 後端啟動時先跑完第一次才開始接請求，之後每 24 小時一次（`.env` 的 `HSM_HEALTH_INTERVAL` 可以改短，最長 24 小時，是逾時門檻 48 小時的一半）。第一次超過 60 秒還沒跑完（例如某個掛載卡住），後端照樣開始接請求，跑完才有結果；從啟動算起 48 小時都還沒跑完，會產生一封「系統檢查異常」信。
 - 結果只放在後端的記憶體，後台頁首的提示列與「系統檢查異常」信讀它；最近一次跑完超過 48 小時算逾時。重啟後端就重新檢查一次，換了憑證不必重啟：`tls/` 整個資料夾唯讀掛進後端，每次都重新讀檔，換了檔案（包括用 `mv` 換）下一次檢查就讀到新的。
 - 有警告或嚴重的項目在後端的日誌記一筆 `hsm-health`（預設進 journald），每次跑完再記一行「檢查完成」與每一項的等級，不依賴外部的告警服務：`docker compose logs backend | grep hsm-health`。
 - 校時：後端本來就在連得出去的 `hsm` 網路上，直接問那台校時伺服器（SNTP，UDP 123）；容器用主機的時鐘，量到的就是主機的偏差。主機以外的防火牆要讓主機連得到它。
 - 多個後端各自檢查、各自放結果，各自判斷要不要產生「系統檢查異常」信（上次的等級記在共用的表）：同一個小時裡兩個後端都看到變差時，可能各產生一封。
-- 不用 compose 部署時，路徑與校時伺服器由後端的設定 `custody.health.*` 給（`backend/src/main/resources/application.properties`）：沒給的項目不檢查，什麼都沒給就只查呼叫紀錄的分割。
+- 不用 compose 部署時，路徑與校時伺服器由後端的設定 `custody.health.*` 給（`backend/src/main/resources/application.properties`）：沒給的項目不檢查，什麼都沒給就只查呼叫紀錄的保存期限。
 
 主機稽核規則有沒有生效不在這份檢查裡（後端在容器裡看不到），參考腳本 `host/install.sh` 在執行時檢查並警告，之後用 `sudo auditctl -l` 確認。每家客戶的客戶端憑證到期由後端既有的「客戶端憑證即將到期」信負責，也不在這裡。
 
@@ -541,13 +532,12 @@ done
 |---|---|---|
 | `gateway` | nginx：TLS、客戶端憑證驗證與撤銷檢查、Host 白名單、限速，轉給後端或後台頁面 | 主機 443（客戶 API）、8443（後台）；有網域時另開 80 |
 | `frontend` | 後台頁面與客戶 API 文件的靜態檔 | 無 |
-| `backend` | 後端服務，含每日系統檢查 | 無（開啟寄出通知信時連 SMTP 伺服器；填了 `HSM_NTP_SERVER` 時問校時伺服器） |
+| `backend` | 後端服務，含每日系統檢查與呼叫紀錄的清理 | 無（開啟寄出通知信時連 SMTP 伺服器；填了 `HSM_NTP_SERVER` 時問校時伺服器） |
 | `postgres` | PostgreSQL 18，資料放在 `HSM_DATA` | 無 |
 | `migrate` | 資料庫好了就跑一次 Flyway，結束後後端才啟動 | 無 |
-| `call-log-maintenance` | 排程：呼叫紀錄的分割維護（後端的映像檔，以維護模式啟動） | 無 |
 | `certbot` | 有網域且用 Let's Encrypt 時才有：憑證申請與續期 | 連 Let's Encrypt |
 
-容器用固定 IP，分三個內部網路（下面是預設的網段；跟主機所在的網路衝突，或同一台主機要起第二套時，用 `.env` 的 `HSM_NET_PREFIX` 換前兩段）：`172.30.0.0/24` 放閘道 `.10` 與後端 `.20`；`172.30.1.0/24` 放閘道 `.10` 與後台頁面 `.30`；`172.30.2.0/24` 放後端 `.20`、migration `.30`、資料庫 `.40`、分割維護 `.50`，設成 `internal`（連不出容器網路）。後台頁面只放靜態檔案，連不到後端與資料庫；閘道連不到資料庫。資料庫另外以 `deploy/postgres/pg_hba.conf` 只接受後端、migration 與分割維護容器的 IP，就算容器環境沒有擋住跨網路的連線（例如 OrbStack），其他容器也登不進資料庫。後端只信任閘道 `172.30.0.10` 帶的標頭。
+容器用固定 IP，分三個內部網路（下面是預設的網段；跟主機所在的網路衝突，或同一台主機要起第二套時，用 `.env` 的 `HSM_NET_PREFIX` 換前兩段）：`172.30.0.0/24` 放閘道 `.10` 與後端 `.20`；`172.30.1.0/24` 放閘道 `.10` 與後台頁面 `.30`；`172.30.2.0/24` 放後端 `.20`、migration `.30`、資料庫 `.40`，設成 `internal`（連不出容器網路）。後台頁面只放靜態檔案，連不到後端與資料庫；閘道連不到資料庫。資料庫另外以 `deploy/postgres/pg_hba.conf` 只接受後端與 migration 容器的 IP，就算容器環境沒有擋住跨網路的連線（例如 OrbStack），其他容器也登不進資料庫。後端只信任閘道 `172.30.0.10` 帶的標頭。
 
 #### 兩種連法同時開
 
@@ -567,7 +557,7 @@ done
 /opt/hsm/
   deploy/   這個資料夾：compose 檔、.env、gateway/、postgres/、certbot/、host/
   config/   設定與憑證：tls/、tls-keys/、gateway/、letsencrypt/（用 Let's Encrypt 時）、luna/（接 HSM 時）、mail/（寄出通知信用到 CA 憑證時）；祕密放硬碟時在 secrets/
-  data/     postgres/、health/（後端量資料磁碟用量的位置，空的）、archive/（呼叫紀錄的備份）、acme/（用 Let's Encrypt 時）
+  data/     postgres/、health/（後端量資料磁碟用量的位置，空的）、acme/（用 Let's Encrypt 時）
 ```
 
 參考腳本（`host/install.sh`、`host/luna-install.sh`、`host/hsm-cut`、`pki.sh push <主機>`）、`compose.luna.yaml`，以及 `host/systemd/hsm-block-metadata.service`、`host/audit-hsm.rules`、`host/rsyslog-hsm-forward.conf.example` 寫死 `/opt/hsm`，路徑改了這幾支要跟著改或自己做同樣的事。
@@ -581,7 +571,6 @@ done
 | `/opt/hsm/config/gateway/admin-allow.conf` | 後台的來源 IP 名單：`allow 203.0.113.0/24;` 一行一個，最後一行 `deny all;`，與防火牆的管理員 IP 名單相同 | 644 |
 | `/opt/hsm/data/postgres` | 資料庫 | 資料庫容器自己管理 |
 | `/opt/hsm/data/health` | 空的資料夾，唯讀掛進後端量資料磁碟的用量 | 755，擁有者 root |
-| `/opt/hsm/data/archive/call_log` | 呼叫紀錄的備份 | 擁有者 uid 10002（分割維護容器的使用者） |
 | `/opt/hsm/config/luna/` | 接 Luna HSM 時：`Chrystoki.conf`（HSM 位址與逾時，`/etc/Chrystoki.conf` 指向它）、`client.pem`（客戶端憑證）、`CAFile.pem`（HSM 的憑證）。由 `host/luna-install.sh` 放，客戶端私鑰不在這裡 | 644 |
 | `/usr/safenet/lunaclient/` | Luna 客戶端（`host/luna-install.sh` 裝），唯讀掛進後端容器 | Thales 安裝程式決定，部分檔案只給 `hsmusers` 群組 |
 
@@ -598,7 +587,7 @@ done
 | 檔名 | 給誰 | 群組（容器使用者） | 說明 |
 |---|---|---|---|
 | `POSTGRES_PASSWORD` | postgres | 999 | 資料庫超級使用者，只在初始化時用 |
-| `CUSTODY_OWNER_PASSWORD` | postgres、migrate、call-log-maintenance | 999、10002 | 擁有者帳號（建表、分割維護）；後端不拿 |
+| `CUSTODY_OWNER_PASSWORD` | postgres、migrate | 999、10002 | 擁有者帳號（建表）；後端不拿 |
 | `CUSTODY_APP_PASSWORD` | postgres、backend | 999、10001 | 應用程式帳號 |
 | `CUSTODY_READONLY_PASSWORD` | postgres | 999 | 唯讀帳號（人工查詢、稽核與報表），只在資料庫初始化時建帳號用 |
 | `CUSTODY_ADMIN_TOTP_KEY` | backend | 10001 | 驗證器密鑰的加密鑰匙（Base64 的 32 bytes），**不能換**：換了已綁定的驗證器就解不開 |
@@ -694,7 +683,8 @@ docker compose exec gateway nginx -t && docker compose exec gateway nginx -s rel
 - 全域 `log_statement=ddl`：停用觸發器、`GRANT`／`REVOKE`、`ALTER ROLE`、建立函式都會記。
 - 擁有者（`custody_owner`）與超級使用者的每一句都記（`ALTER ROLE … SET log_statement='all'`，在資料庫初始化時由 `postgres/10-roles.sql` 設定）。擁有者不是超級使用者，關不掉自己的紀錄。
 - 應用程式帳號想改紀錄表會被拒，被拒的語句由預設的 `log_min_error_statement=error` 記下。
-- 三張紀錄表的觸發器是 `ENABLE ALWAYS`。
+- 三張紀錄表的觸發器是 `ENABLE ALWAYS`。呼叫紀錄的修改一律被拒，刪除只放行過期的列，擁有者也一樣。
+- 清理過期的呼叫紀錄（`call_log_purge()`）每一批記一行 `call_log_purge: deleted …`（`user=custody_app`），同樣內容也寫進只能新增的 `custody.call_log_purge_log`。
 
 日誌輸出到容器的 stderr，跟其他容器一樣進 journald：
 

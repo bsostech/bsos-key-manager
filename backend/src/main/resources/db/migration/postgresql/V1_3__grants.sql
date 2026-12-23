@@ -12,6 +12,8 @@ grant select, insert, update on admin_account to custody_app;
 grant select, insert, update, delete on admin_session, admin_rescue_code to custody_app;
 -- 紀錄表：只能新增，且不能指定 seq 與時間戳
 grant select on admin_log, call_log, sign_request to custody_app;
+-- 呼叫紀錄沒有 DELETE：過期的列只能經由擁有者的 call_log_purge() 刪（EXECUTE 在 V1_4 授權）。保存期限與清理紀錄只能讀
+grant select on call_log_retention, call_log_purge_log to custody_app;
 grant insert (admin, admin_name, action, target_id, target_name, detail, ip, result) on admin_log to custody_app;
 grant insert (request_id, institution_id, api_key_id, method, path, endpoint, http_status, error_code,
   error_message, latency_ms, ip, reference, summary, request_body, response_body) on call_log to custody_app;
@@ -32,4 +34,4 @@ grant insert (sign_request_id, lock_address) on sign_request_approval to custody
 grant usage on schema custody to custody_readonly;
 grant select on institution, institution_ip_allowlist, signing_address, sign_request, call_log, admin_log,
   mail_notification, mail_notification_recipient, mail_message, mail_message_recipient, v_api_key, v_activation_code,
-  system_health_level, address_sign_lock, sign_lock_key, sign_request_approval to custody_readonly;
+  system_health_level, address_sign_lock, sign_lock_key, sign_request_approval, call_log_retention, call_log_purge_log to custody_readonly;
