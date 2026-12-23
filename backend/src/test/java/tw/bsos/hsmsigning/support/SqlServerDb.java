@@ -81,14 +81,17 @@ public class SqlServerDb extends TestDb {
     }
 
     @Override
-    public void insertCallLogsAt(String prefix, int count, OffsetDateTime first) {
+    public void insertCallLogsAt(String prefix, int count, OffsetDateTime first, int bodyBytes) {
+        String body = bodyBytes == 0 ? "null" : "replicate(cast('x' as varchar(max)), " + bodyBytes + ")";
+        String response = bodyBytes == 0 ? "null" : "replicate(cast('r' as varchar(max)), " + Math.min(bodyBytes, 4096) + ")";
+        String filled = bodyBytes == 0 ? "'/v1/ping', 'ping', null" : "replicate('p', 3000), replicate('s', 900), replicate('e', 1500)";
         owner().execute("""
             disable trigger custody.trg_call_log_force on custody.call_log;
             with n as (select top (%d) row_number() over (order by (select null)) - 1 as i from sys.all_objects a cross join sys.all_objects b)
-            insert into custody.call_log (request_id, logged_at, method, path, endpoint, http_status, latency_ms, ip, summary)
-              select concat('%s', i), dateadd(second, i, cast('%s' as datetimeoffset(6))), 'GET', '/v1/ping', 'ping', 200, 1, '127.0.0.1', 'ping'
+            insert into custody.call_log (request_id, logged_at, method, path, summary, error_message, endpoint, http_status, latency_ms, ip, request_body, response_body)
+              select concat('%s', i), dateadd(second, i, cast('%s' as datetimeoffset(6))), 'GET', %s, 'ping', 200, 1, '127.0.0.1', %s, %s
               from n order by i;
-            enable trigger custody.trg_call_log_force on custody.call_log;""".formatted(count, prefix, first.format(LITERAL)));
+            enable trigger custody.trg_call_log_force on custody.call_log;""".formatted(count, prefix, first.format(LITERAL), filled, body, response));
     }
 
     /** 以擁有者在交易裡改保存期限表的結構不提交（拿著結構鎖）：讀它要等，資料列版本（READ_COMMITTED_SNAPSHOT）也幫不上。 */

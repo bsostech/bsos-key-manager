@@ -57,7 +57,7 @@ class PostgresqlSchemaTest extends AbstractSchemaTest {
         assertThat(owner.queryForList("""
             select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname = 'custody' and p.proname like 'call_log%'""", String.class))
-            .containsExactlyInAnyOrder("call_log_cutoff", "call_log_delete_expired_only", "call_log_retention_extend_only", "call_log_purge");
+            .containsExactlyInAnyOrder("call_log_cutoff", "call_log_cutoff_for", "call_log_delete_expired_only", "call_log_retention_extend_only", "call_log_purge");
         assertThat(owner.queryForObject("select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'custody' and c.relname like 'call_log\\_2%'", Integer.class))
             .as("沒有月份的分割").isZero();
     }

@@ -60,15 +60,18 @@ public class PostgresDb extends TestDb {
     }
 
     @Override
-    public void insertCallLogsAt(String prefix, int count, OffsetDateTime first) {
+    public void insertCallLogsAt(String prefix, int count, OffsetDateTime first, int bodyBytes) {
+        String body = bodyBytes == 0 ? "null" : "repeat('x', " + bodyBytes + ")";
+        String response = bodyBytes == 0 ? "null" : "repeat('r', " + Math.min(bodyBytes, 4096) + ")";
+        String filled = bodyBytes == 0 ? "'/v1/ping', 'ping', null" : "repeat('p', 1000), repeat('s', 300), repeat('e', 500)";
         owner().execute("""
             begin;
             alter table custody.call_log disable trigger trg_call_log_force;
-            insert into custody.call_log (request_id, logged_at, method, path, endpoint, http_status, latency_ms, ip, summary)
-              select '%s' || i, timestamptz '%s' + make_interval(secs => i), 'GET', '/v1/ping', 'ping', 200, 1, '127.0.0.1', 'ping'
+            insert into custody.call_log (request_id, logged_at, method, path, summary, error_message, endpoint, http_status, latency_ms, ip, request_body, response_body)
+              select '%s' || i, timestamptz '%s' + make_interval(secs => i), 'GET', %s, 'ping', 200, 1, '127.0.0.1', %s, %s
               from generate_series(0, %d) i order by i;
             alter table custody.call_log enable always trigger trg_call_log_force;
-            commit;""".formatted(prefix, first, count - 1));
+            commit;""".formatted(prefix, first, filled, body, response, count - 1));
     }
 
     /** 以擁有者拿保存期限表最強的鎖不放：應用程式帳號讀它要等。 */

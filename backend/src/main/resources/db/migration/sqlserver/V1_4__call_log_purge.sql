@@ -5,7 +5,7 @@ GO
 
 -- 刪一批過期的呼叫紀錄：最舊的先刪，每次最多 2,000 筆（約 5,000 個鎖會升級成表鎖，擋住寫入）；回傳這次刪了幾筆（deleted）、
 -- 還有沒有過期的列（more）。後端每天呼叫（迴圈到沒有剩），以擁有者的權限執行（EXECUTE AS OWNER），程式帳號本身沒有 call_log 的 DELETE。
--- 期限由資料庫的時鐘算（call_log_cutoff），沒有參數，呼叫的人改不了要刪哪些。刪除的觸發器會再檢查一次每一列都過期。
+-- 期限由資料庫的時鐘算（call_log_cutoff_for），沒有參數，呼叫的人改不了要刪哪些。刪除的觸發器會再檢查一次每一列都過期。
 -- 同時只跑一個：拿不到鎖（另一個清理還沒結束）就什麼都不做，回傳 0。每一批在 call_log_purge_log 留一列。
 -- 表上有觸發器，OUTPUT 要寫進表變數（OUTPUT INTO），不能直接回傳。呼叫的帳號用 ORIGINAL_LOGIN()：EXECUTE AS 之後其他函式回的是擁有者。
 CREATE PROCEDURE custody.call_log_purge
@@ -23,8 +23,9 @@ AS BEGIN
       SELECT 0 AS deleted, CAST(0 AS bit) AS more;
       RETURN;
     END;
-    SELECT TOP (1) @months = months FROM custody.call_log_retention ORDER BY seq DESC;
-    SET @cutoff = custody.call_log_cutoff();
+    -- 保存月數只讀一次，期限由同一個值算出來：清理紀錄的 months 與 cutoff 一定對得上
+    SELECT @months = MAX(months) FROM custody.call_log_retention;
+    SET @cutoff = custody.call_log_cutoff_for(@months);
     IF @cutoff IS NULL
     BEGIN
       COMMIT;

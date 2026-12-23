@@ -154,7 +154,7 @@ create index ix_call_log_error_seq   on call_log (error_code, seq);         -- �
 -- 每天刪掉約一天份：死掉的列累積到全表 1% 就清理，不等預設的 20%
 alter table call_log set (autovacuum_vacuum_scale_factor = 0.01);
 
--- 呼叫紀錄的保存期限（月）：只能新增，最新的一列生效。只能延長、不能縮短，上限 1200（100 年），由觸發器檢查（V1_1）。
+-- 呼叫紀錄的保存期限（月）：只能新增，生效的是所有列裡最長的。只能延長、不能縮短，上限 1200（100 年），由觸發器檢查（V1_1）。
 -- 只有擁有者能新增；set_at、set_by 由觸發器填資料庫時間與連線的帳號。初始的 24 個月在 V1_4 寫入。
 create table call_log_retention (
   seq     bigint generated always as identity primary key,

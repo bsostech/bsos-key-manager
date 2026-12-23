@@ -28,6 +28,9 @@ class CallLogPurge {
     /** 一批的結果：刪了幾筆、還有沒有過期的列。拿不到鎖（另一個清理還在跑）時是 0 筆、沒有剩。 */
     record Batch(int deleted, boolean more) { }
 
+    /** 跑一次的結果：總共刪了幾筆，有沒有出錯（出錯時 deleted 是出錯前已經刪掉的）。被中斷時不算出錯。 */
+    record Run(int deleted, boolean failed) { }
+
     interface Database {
         Batch purge() throws Exception;
     }
@@ -59,8 +62,8 @@ class CallLogPurge {
         return () -> jdbc.queryForObject(sql, (rs, n) -> new Batch(rs.getInt("deleted"), rs.getBoolean("more")));
     }
 
-    /** 跑一次：迴圈到沒有剩或時間到。回傳這次總共刪了幾筆；出錯或被中斷時回傳已經刪掉的筆數。 */
-    int run() {
+    /** 跑一次：迴圈到沒有剩或時間到。出錯或被中斷時，deleted 是已經刪掉的筆數。 */
+    Run run() {
         long start = System.nanoTime();
         int total = 0;
         try {
@@ -70,7 +73,7 @@ class CallLogPurge {
                 if (!b.more()) break;
                 if (Duration.ofNanos(System.nanoTime() - start).plus(pause).compareTo(maxRun) >= 0) {
                     LOG.info("hsm-call-log 清理呼叫紀錄跑滿 {} 分鐘，這次刪了 {} 筆，還有過期的資料下次再清", maxRun.toMinutes(), total);
-                    return total;
+                    return new Run(total, false);
                 }
                 sleeper.sleep(pause);
             }
@@ -80,7 +83,8 @@ class CallLogPurge {
         } catch (Exception e) {
             // 只記一行（不印堆疊）：清理失敗不影響服務，下次照常再跑
             LOG.warn("hsm-call-log user.warning 清理呼叫紀錄失敗，這次刪了 {} 筆：{}", total, e.toString().replace('\n', ' '));
+            return new Run(total, true);
         }
-        return total;
+        return new Run(total, false);
     }
 }

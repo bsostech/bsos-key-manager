@@ -22,14 +22,21 @@ begin
   return new;
 end $$;
 
--- 呼叫紀錄的期限：資料庫的時鐘（交易開始的時間）減掉目前的保存月數，以 UTC 算月份；logged_at 早於它的列是過期的。
--- 刪除的觸發器與 call_log_purge()（V1_4）都用它。保存期限沒有任何一列時回 null（什麼都不算過期）。
+-- 保存 months 個月的期限：資料庫的時鐘（交易開始的時間）取 UTC 的日期，減掉 months 個月，那一天的 UTC 00:00；
+-- logged_at 早於它的列是過期的。以天為單位：月底減月份會被夾到較短月份的最後一天（3/29、3/30 減 1 個月都是 2/28），
+-- 先取日期再減，期限只會往後走，不會在跨過午夜時倒退。months 是 null 時回 null（什麼都不算過期）。
+create or replace function call_log_cutoff_for(months integer) returns timestamptz
+language sql stable set search_path = pg_catalog, custody, pg_temp as $$
+  select (date_trunc('day', now() at time zone 'UTC') - make_interval(months => $1)) at time zone 'UTC'
+$$;
+
+-- 目前的期限：生效的保存月數是所有列裡最長的（只能延長，所以也是最新的；同時新增時短的那列不會讓期限變短）。
+-- 刪除的觸發器、call_log_purge()（V1_4）與系統檢查都用它。保存期限沒有任何一列時回 null。
 create or replace function call_log_cutoff() returns timestamptz
 language sql stable set search_path = pg_catalog, custody, pg_temp as $$
-  select (now() at time zone 'UTC' - make_interval(months => r.months)) at time zone 'UTC'
-  from custody.call_log_retention r order by r.seq desc limit 1
+  select custody.call_log_cutoff_for(max(r.months)) from custody.call_log_retention r
 $$;
-revoke execute on function call_log_cutoff() from public;
+revoke execute on function call_log_cutoff_for(integer), call_log_cutoff() from public;
 
 -- 呼叫紀錄只能刪過期的列：擁有者直接下 DELETE 也一樣，保存期限內的列誰都刪不掉。
 create or replace function call_log_delete_expired_only() returns trigger
@@ -43,15 +50,14 @@ begin
   return old;
 end $$;
 
--- 保存期限：只能延長。新的一列不能比目前生效的（最新的一列）短；時間與帳號由資料庫填。
--- 先拿鎖：兩個連線同時新增時，後面那個等前面那個結束，再看得到它（鎖表的話兩邊都已拿著寫入的鎖，會互相死結）
+-- 保存期限：只能延長。新的一列不能比目前生效的（所有列裡最長的）短；時間與帳號由資料庫填。
+-- 不另外加鎖：兩個連線同時新增、短的那列沒被擋下也沒關係，生效的是最長的，期限不會因此變短。
 create or replace function call_log_retention_extend_only() returns trigger
 language plpgsql set search_path = pg_catalog, custody, pg_temp as $$
 declare
   current_months integer;
 begin
-  perform pg_advisory_xact_lock(hashtext('custody.call_log_retention'));
-  select r.months into current_months from custody.call_log_retention r order by r.seq desc limit 1;
+  select max(r.months) into current_months from custody.call_log_retention r;
   if new.months < current_months then
     raise exception 'call_log retention can only be extended: % months is shorter than the current % months', new.months, current_months
       using errcode = 'check_violation';

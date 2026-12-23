@@ -54,26 +54,43 @@ class SystemHealthTest {
         assertThat(SystemHealth.detail(new Item("time-sync", "校時", Level.OK, Map.of("offsetSeconds", 0.0)))).isEqualTo("時間偏差 0 秒");
     }
 
+    static final OffsetDateTime NOW = OffsetDateTime.parse("2026-12-23T04:00:00Z");
+    static final OffsetDateTime CUTOFF = OffsetDateTime.parse("2024-12-23T00:00:00Z");   // 24 個月，資料庫以天為單位算
+    static final OffsetDateTime PURGED = NOW.minusHours(20);
+
+    static Outcome retention(OffsetDateTime oldest, OffsetDateTime lastPurge) {
+        return CallLogRetentionCheck.outcome(24, CUTOFF, oldest, lastPurge, NOW);
+    }
+
     @Test
     void retentionSaysHowManyMonthsAreKeptAndHowOldTheOldestRowIs() {
-        OffsetDateTime now = OffsetDateTime.parse("2026-12-23T04:00:00Z");
-        assertThat(CallLogRetentionCheck.outcome(24, null, now)).isEqualTo(Outcome.message(Level.OK, "保存 24 個月，還沒有資料"));
-        assertThat(CallLogRetentionCheck.outcome(24, now.minusDays(20), now)).isEqualTo(Outcome.message(Level.OK, "保存 24 個月，最舊資料不到 1 個月"));
-        assertThat(CallLogRetentionCheck.outcome(24, now.minusMonths(5).minusDays(1), now)).isEqualTo(Outcome.message(Level.OK, "保存 24 個月，最舊資料 5 個月"));
+        assertThat(retention(null, PURGED)).isEqualTo(Outcome.message(Level.OK, "保存 24 個月，還沒有資料"));
+        assertThat(retention(NOW.minusDays(20), PURGED)).isEqualTo(Outcome.message(Level.OK, "保存 24 個月，最舊資料不到 1 個月"));
+        assertThat(retention(NOW.minusMonths(5).minusDays(1), PURGED)).isEqualTo(Outcome.message(Level.OK, "保存 24 個月，最舊資料 5 個月"));
         // 台北時間寫的也一樣：月份以 UTC 算
-        assertThat(CallLogRetentionCheck.outcome(24, now.minusMonths(5).minusDays(1).withOffsetSameInstant(ZoneOffset.ofHours(8)), now.withOffsetSameInstant(ZoneOffset.ofHours(8))))
-            .isEqualTo(Outcome.message(Level.OK, "保存 24 個月，最舊資料 5 個月"));
+        assertThat(CallLogRetentionCheck.outcome(24, CUTOFF, NOW.minusMonths(5).minusDays(1).withOffsetSameInstant(ZoneOffset.ofHours(8)), PURGED,
+            NOW.withOffsetSameInstant(ZoneOffset.ofHours(8)))).isEqualTo(Outcome.message(Level.OK, "保存 24 個月，最舊資料 5 個月"));
     }
 
     @Test
     void retentionWarnsOnlyWhenTheOldestRowIsMoreThanThreeDaysPastTheCutoffAndIsNeverCritical() {
-        OffsetDateTime now = OffsetDateTime.parse("2026-12-23T04:00:00Z");
-        OffsetDateTime cutoff = now.minusMonths(24);
-        assertThat(CallLogRetentionCheck.outcome(24, cutoff.minusDays(1), now).level()).as("清理隔天才跑也不警告").isEqualTo(Level.OK);
-        assertThat(CallLogRetentionCheck.outcome(24, cutoff.minusDays(3), now).level()).as("剛好 3 天").isEqualTo(Level.OK);
-        assertThat(CallLogRetentionCheck.outcome(24, cutoff.minusDays(3).minusSeconds(1), now))
+        assertThat(CallLogRetentionCheck.GRACE).isEqualTo(Duration.ofDays(3));
+        assertThat(retention(CUTOFF.minusDays(1), PURGED).level()).as("清理隔天才跑也不警告").isEqualTo(Level.OK);
+        assertThat(retention(CUTOFF.minusDays(3), PURGED).level()).as("剛好 3 天").isEqualTo(Level.OK);
+        assertThat(retention(CUTOFF.minusDays(3).minusSeconds(1), PURGED))
             .isEqualTo(Outcome.message(Level.WARNING, "保存 24 個月，最舊資料 24 個月，超過期限 3 天還沒清掉"));
-        assertThat(CallLogRetentionCheck.outcome(24, now.minusYears(10), now).level()).as("再久也只是警告").isEqualTo(Level.WARNING);
-        assertThat(CallLogRetentionCheck.outcome(80, now.minusMonths(30), now).level()).as("延長之後同一筆就不算過期").isEqualTo(Level.OK);
+        assertThat(retention(NOW.minusYears(10), PURGED).level()).as("再久也只是警告").isEqualTo(Level.WARNING);
+        assertThat(CallLogRetentionCheck.outcome(80, NOW.minusMonths(80), NOW.minusMonths(30), PURGED, NOW).level())
+            .as("延長之後同一筆就不算過期").isEqualTo(Level.OK);
+    }
+
+    /** 清理超過 3 天沒有跑完一次也警告：上線頭 24 個月沒有過期的資料，清理每天失敗也要看得出來。 */
+    @Test
+    void retentionWarnsWhenThePurgeHasNotRunForMoreThanThreeDays() {
+        assertThat(retention(null, NOW.minusDays(3)).level()).as("剛好 3 天").isEqualTo(Level.OK);
+        assertThat(retention(null, NOW.minusDays(4)))
+            .isEqualTo(Outcome.message(Level.WARNING, "保存 24 個月，還沒有資料，清理已經 4 天沒有跑"));
+        assertThat(retention(CUTOFF.minusDays(10), NOW.minusDays(5)))
+            .isEqualTo(Outcome.message(Level.WARNING, "保存 24 個月，最舊資料 24 個月，超過期限 3 天還沒清掉，清理已經 5 天沒有跑"));
     }
 }

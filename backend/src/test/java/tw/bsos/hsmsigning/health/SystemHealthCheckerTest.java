@@ -13,6 +13,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -209,7 +210,7 @@ class SystemHealthCheckerTest {
         AtomicReference<String> purgeThread = new AtomicReference<>();
         CountDownLatch threePurges = new CountDownLatch(3);
         AtomicInteger checks = new AtomicInteger();
-        Runnable purge = () -> {
+        Supplier<CallLogPurge.Run> purge = () -> {
             purgeThread.set(Thread.currentThread().getName());
             purges.incrementAndGet();
             threePurges.countDown();
@@ -219,14 +220,14 @@ class SystemHealthCheckerTest {
         SystemHealthChecker c = new SystemHealthChecker(health, List.of(new Probe("data-disk", () -> {
             checks.incrementAndGet();
             return new Outcome(Level.OK, Map.of("usedPercent", 41));
-        })), CLOCK, true, Duration.ofMillis(200), Duration.ofSeconds(1), purge, Duration.ofMillis(600));
+        })), CLOCK, true, Duration.ofMillis(200), Duration.ofSeconds(1), purge, Duration.ofSeconds(2));
         try {
             c.start();
             assertThat(health.read().checkedAt()).as("啟動時的第一次檢查跑完了").isEqualTo(CLOCK.instant());
             assertThat(purges.get()).as("第一次檢查不清理").isZero();
-            Thread.sleep(300);
+            Thread.sleep(500);
             assertThat(purges.get()).as("還沒到第一次清理的時間").isZero();
-            assertThat(threePurges.await(3, TimeUnit.SECONDS)).as("之後每隔 interval 清理一次").isTrue();
+            assertThat(threePurges.await(8, TimeUnit.SECONDS)).as("之後每隔 interval 清理一次").isTrue();
             int checksSoFar = checks.get();
             for (int i = 0; i < 40 && checks.get() <= checksSoFar; i++) Thread.sleep(50);
             assertThat(checks.get()).as("清理出錯之後系統檢查照常跑").isGreaterThan(checksSoFar);
@@ -240,11 +241,46 @@ class SystemHealthCheckerTest {
         assertThat(SystemHealthChecker.PURGE_FIRST_DELAY).isEqualTo(Duration.ofMinutes(5));
     }
 
+    /** 清理刪了資料、或成功跑完而保存期限那一項還是警告時，接著重跑一次系統檢查；沒刪到、保存期限也正常就不重跑。 */
+    @Test
+    void theChecksRunAgainRightAfterAPurgeThatDeletedRowsOrWhileTheRetentionWarns() throws Exception {
+        for (var c : List.of(
+                new Object[] {new CallLogPurge.Run(5, false), Level.OK, true},
+                new Object[] {new CallLogPurge.Run(0, false), Level.WARNING, true},
+                new Object[] {new CallLogPurge.Run(0, true), Level.WARNING, false},
+                new Object[] {new CallLogPurge.Run(0, false), Level.OK, false})) {
+            CallLogPurge.Run run = (CallLogPurge.Run) c[0];
+            Level retention = (Level) c[1];
+            boolean again = (boolean) c[2];
+            AtomicInteger checks = new AtomicInteger();
+            CountDownLatch purged = new CountDownLatch(1);
+            SystemHealthChecker checker = new SystemHealthChecker(new SystemHealth(CLOCK), List.of(new Probe(CallLogRetentionCheck.KEY, () -> {
+                checks.incrementAndGet();
+                return new Outcome(retention, Map.of());
+            })), CLOCK, true, Duration.ofHours(24), Duration.ofSeconds(1), () -> {
+                purged.countDown();
+                return run;
+            }, Duration.ofMillis(100));
+            try {
+                checker.start();
+                assertThat(checks.get()).isEqualTo(1);
+                assertThat(purged.await(3, TimeUnit.SECONDS)).isTrue();
+                Thread.sleep(300);
+            } finally {
+                checker.stop();
+            }
+            assertThat(checks.get()).as(run + "、保存期限 " + retention).isEqualTo(again ? 2 : 1);
+        }
+    }
+
     @Test
     void withTheScheduleOffThePurgeNeverRuns() throws Exception {
         AtomicInteger purges = new AtomicInteger();
         SystemHealthChecker c = new SystemHealthChecker(new SystemHealth(CLOCK), List.of(Fixed.ok("server-ip")), CLOCK, false,
-            Duration.ofMillis(100), Duration.ofSeconds(1), purges::incrementAndGet, Duration.ofMillis(10));
+            Duration.ofMillis(100), Duration.ofSeconds(1), () -> {
+                purges.incrementAndGet();
+                return new CallLogPurge.Run(0, false);
+            }, Duration.ofMillis(10));
         c.start();
         Thread.sleep(300);
         c.stop();

@@ -15,6 +15,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import tw.bsos.hsmsigning.health.CallLogPurge.Batch;
+import tw.bsos.hsmsigning.health.CallLogPurge.Run;
 
 @ExtendWith(OutputCaptureExtension.class)
 class CallLogPurgeTest {
@@ -49,7 +50,7 @@ class CallLogPurgeTest {
     @Test
     void itKeepsCallingUntilNothingIsLeftAndPausesBetweenBatches(CapturedOutput out) {
         Scripted db = new Scripted(null, new Batch(2000, true), new Batch(2000, true), new Batch(1, false));
-        assertThat(purge(db, CallLogPurge.MAX_RUN).run()).isEqualTo(4001);
+        assertThat(purge(db, CallLogPurge.MAX_RUN).run()).isEqualTo(new Run(4001, false));
         assertThat(db.calls).isEqualTo(3);
         assertThat(sleeps).containsExactly(Duration.ofMillis(200), Duration.ofMillis(200));
         assertThat(out.getOut()).contains("hsm-call-log 清理呼叫紀錄：刪了 4001 筆過期的資料");
@@ -58,7 +59,7 @@ class CallLogPurgeTest {
     @Test
     void nothingExpiredOrAnotherPurgeHoldingTheLockIsOneCallAndNoLog(CapturedOutput out) {
         Scripted db = new Scripted(null, new Batch(0, false));
-        assertThat(purge(db, CallLogPurge.MAX_RUN).run()).isZero();
+        assertThat(purge(db, CallLogPurge.MAX_RUN).run()).isEqualTo(new Run(0, false));
         assertThat(db.calls).isEqualTo(1);
         assertThat(sleeps).isEmpty();
         assertThat(out.getOut()).doesNotContain("hsm-call-log");
@@ -68,7 +69,7 @@ class CallLogPurgeTest {
     void itStopsAfterTheMaximumRunTimeAndLeavesTheRestForNextTime(CapturedOutput out) {
         Scripted db = new Scripted(null, new Batch(2000, true), new Batch(2000, true));
         // 上限比一次暫停還短：第一批之後就停
-        assertThat(purge(db, Duration.ofMillis(100)).run()).isEqualTo(2000);
+        assertThat(purge(db, Duration.ofMillis(100)).run()).isEqualTo(new Run(2000, false));
         assertThat(db.calls).isEqualTo(1);
         assertThat(out.getOut()).contains("還有過期的資料下次再清");
         assertThat(CallLogPurge.MAX_RUN).isEqualTo(Duration.ofMinutes(5));
@@ -77,7 +78,7 @@ class CallLogPurgeTest {
     @Test
     void anErrorIsOneLogLineAndNothingIsThrown(CapturedOutput out) {
         Scripted db = new Scripted(new SQLException("permission denied for function call_log_purge\nsecond line"), new Batch(2000, true));
-        assertThat(purge(db, CallLogPurge.MAX_RUN).run()).isEqualTo(2000);
+        assertThat(purge(db, CallLogPurge.MAX_RUN).run()).isEqualTo(new Run(2000, true));
         List<String> lines = out.getOut().lines().filter(l -> l.contains("hsm-call-log")).toList();
         assertThat(lines).hasSize(1);
         assertThat(lines.get(0)).contains("hsm-call-log user.warning 清理呼叫紀錄失敗，這次刪了 2000 筆：java.sql.SQLException: permission denied for function call_log_purge second line");
@@ -89,7 +90,7 @@ class CallLogPurgeTest {
         Scripted db = new Scripted(null, new Batch(5, true), new Batch(5, true));
         CallLogPurge p = new CallLogPurge(db, d -> { throw new InterruptedException(); }, CallLogPurge.PAUSE, CallLogPurge.MAX_RUN);
         try {
-            assertThat(p.run()).isEqualTo(5);
+            assertThat(p.run()).isEqualTo(new Run(5, false));
             assertThat(Thread.currentThread().isInterrupted()).isTrue();
         } finally {
             Thread.interrupted();

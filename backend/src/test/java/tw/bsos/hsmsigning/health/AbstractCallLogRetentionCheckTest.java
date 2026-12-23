@@ -45,8 +45,8 @@ abstract class AbstractCallLogRetentionCheckTest {
         return new CallLogRetentionCheck(db().dataSource(TestDb.APP), vendor, timeout);
     }
 
-    static OffsetDateTime cutoff() {
-        return OffsetDateTime.now(ZoneOffset.UTC).minusMonths(24);
+    OffsetDateTime cutoff() {
+        return db().callLogCutoff();
     }
 
     static String requestId() {
@@ -79,7 +79,7 @@ abstract class AbstractCallLogRetentionCheckTest {
         assertThat(warned.level()).isEqualTo(Level.WARNING);
         assertThat(warned.fields().get("message")).isEqualTo("保存 24 個月，最舊資料 24 個月，超過期限 3 天還沒清掉");
 
-        assertThat(new CallLogPurge(db().dataSource(TestDb.APP), vendor).run()).isEqualTo(2);
+        assertThat(new CallLogPurge(db().dataSource(TestDb.APP), vendor).run()).isEqualTo(new CallLogPurge.Run(2, false));
         assertThat(check.check().level()).isEqualTo(Level.OK);
     }
 
@@ -88,7 +88,7 @@ abstract class AbstractCallLogRetentionCheckTest {
     void theBackendPurgeLoopsInBatchesUntilNothingExpiredIsLeft() {
         db().purgeAllExpiredCallLogs();
         db().insertCallLogsAt("req_p" + Long.toHexString(System.nanoTime()) + "_", 4500, cutoff().minusDays(30));
-        assertThat(new CallLogPurge(db().dataSource(TestDb.APP), vendor).run()).isEqualTo(4500);
+        assertThat(new CallLogPurge(db().dataSource(TestDb.APP), vendor).run()).isEqualTo(new CallLogPurge.Run(4500, false));
         assertThat(db().purgeCallLog(TestDb.APP)).isEqualTo(new TestDb.Purged(0, false));
     }
 

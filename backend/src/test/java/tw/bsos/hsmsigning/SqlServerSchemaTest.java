@@ -5,11 +5,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -47,7 +50,27 @@ class SqlServerSchemaTest extends AbstractSchemaTest {
         assertThat(owner.queryForObject("select count(*) from sys.partition_schemes", Integer.class)).isZero();
         assertThat(owner.queryForObject("select count(*) from sys.partitions where object_id = object_id('custody.call_log') and index_id in (0, 1)", Integer.class)).isEqualTo(1);
         assertThat(owner.queryForList("select name from sys.objects where schema_id = schema_id('custody') and name like 'call_log%' and type in ('U', 'P', 'FN')", String.class))
-            .containsExactlyInAnyOrder("call_log", "call_log_retention", "call_log_purge_log", "call_log_cutoff", "call_log_purge");
+            .containsExactlyInAnyOrder("call_log", "call_log_retention", "call_log_purge_log", "call_log_cutoff", "call_log_cutoff_for", "call_log_purge");
+    }
+
+    @Override
+    void assertNoTableLockOnCallLog(JdbcTemplate purger) {
+        int spid = purger.queryForObject("select @@spid", Integer.class);
+        // 看別的連線拿的鎖要 VIEW SERVER STATE，用管理帳號查
+        SingleConnectionDataSource admin = DB.adminDataSource();
+        try {
+            JdbcTemplate jdbc = new JdbcTemplate(admin);
+            List<Map<String, Object>> locks = jdbc.queryForList("""
+                select resource_type, request_mode, count(*) as n from sys.dm_tran_locks
+                where request_session_id = ? group by resource_type, request_mode""", spid);
+            System.out.println("清理的交易拿著的鎖：" + locks);
+            assertThat(jdbc.queryForObject("""
+                select count(*) from sys.dm_tran_locks where request_session_id = ? and resource_database_id = db_id('custody') and resource_type = 'OBJECT'
+                  and resource_associated_entity_id = object_id('custody.custody.call_log') and request_mode in ('X', 'S', 'SIX')""", Integer.class, spid))
+                .as("call_log 沒有升級成表鎖").isZero();
+        } finally {
+            admin.destroy();
+        }
     }
 
     /** 清理的預存程序以擁有者執行（EXECUTE AS OWNER），程式帳號只有 EXECUTE，唯讀帳號沒有。 */

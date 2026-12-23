@@ -154,8 +154,14 @@ if "$HERE/compose.sh" logs postgres 2>/dev/null | grep -q 'user=custody_app .*LO
 else
   echo "FAIL  資料庫日誌沒有清理的那一行"; fail=1
 fi
-if psql_app "delete from custody.call_log where seq = -1" >/dev/null; then echo "FAIL  程式帳號可以直接刪呼叫紀錄"; fail=1; else echo "ok    程式帳號不能直接刪呼叫紀錄"; fi
-months="$(psql_app "select months from custody.call_log_retention order by seq desc limit 1")"
+# 要是權限不足被拒：連不上資料庫之類的失敗不算數
+denied="$("$HERE/compose.sh" exec -T -e PGPASSWORD="$(cat config/secrets/CUSTODY_APP_PASSWORD)" postgres psql -h 127.0.0.1 -U custody_app -d custody -qtA -v ON_ERROR_STOP=1 -c "delete from custody.call_log where seq = -1" 2>&1)"
+if [[ $? -ne 0 && "$denied" == *"permission denied for table call_log"* ]]; then
+  echo "ok    程式帳號不能直接刪呼叫紀錄（權限不足）"
+else
+  echo "FAIL  程式帳號直接刪呼叫紀錄沒有因為權限不足被拒：${denied:0:120}"; fail=1
+fi
+months="$(psql_app "select max(months) from custody.call_log_retention")"
 if [[ "$months" =~ ^[0-9]+$ ]]; then echo "ok    保存期限 $months 個月"; else echo "FAIL  讀不到保存期限：$months"; fail=1; fi
 
 exit $fail

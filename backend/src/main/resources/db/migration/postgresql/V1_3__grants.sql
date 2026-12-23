@@ -14,6 +14,8 @@ grant select, insert, update, delete on admin_session, admin_rescue_code to cust
 grant select on admin_log, call_log, sign_request to custody_app;
 -- 呼叫紀錄沒有 DELETE：過期的列只能經由擁有者的 call_log_purge() 刪（EXECUTE 在 V1_4 授權）。保存期限與清理紀錄只能讀
 grant select on call_log_retention, call_log_purge_log to custody_app;
+-- 系統檢查讀目前的期限，跟資料庫刪除時用的是同一個算法（兩個函式都只讀）
+grant execute on function call_log_cutoff(), call_log_cutoff_for(integer) to custody_app;
 grant insert (admin, admin_name, action, target_id, target_name, detail, ip, result) on admin_log to custody_app;
 grant insert (request_id, institution_id, api_key_id, method, path, endpoint, http_status, error_code,
   error_message, latency_ms, ip, reference, summary, request_body, response_body) on call_log to custody_app;

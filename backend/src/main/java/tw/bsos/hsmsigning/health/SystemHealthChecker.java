@@ -10,6 +10,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
@@ -27,7 +28,8 @@ import tw.bsos.hsmsigning.health.SystemHealth.Level;
  * 有逾時的只有校時（5 秒）與查保存期限（10 秒），其他項目讀本機的檔案與磁碟。出錯或逾時的那一項記為嚴重，其他項照常跑；跑完整批換進 {@link SystemHealth}。
  * <p>
  * 同一條執行緒也跑呼叫紀錄的清理（{@link CallLogPurge}）：啟動後 {@link #PURGE_FIRST_DELAY} 第一次（不算在啟動時的第一次檢查裡），之後每隔 interval 一次。
- * 清理自己接住所有的錯，不影響系統檢查的結果；兩者在同一條執行緒上輪流跑，不會同時進行。
+ * 清理自己接住所有的錯，不影響系統檢查的結果；兩者在同一條執行緒上輪流跑，不會同時進行。清理刪了資料、或成功跑完而
+ * 「呼叫紀錄的保存期限」還是警告時，接著重跑一次系統檢查：停機很久之後過期資料或清理沒跑的警告，幾分鐘內就消失，不用等下一個間隔。
  * <p>
  * 啟動時，網頁伺服器開始接請求之前先跑完第一次（phase 比網頁伺服器早），之後每隔 interval 跑一次。第一次最多等
  * {@link #FIRST_RUN_WAIT}：一直跑不完（例如某個掛載卡住）時先開始接請求，不讓檢查拖垮整個服務，跑完才有結果。
@@ -49,7 +51,7 @@ public class SystemHealthChecker implements SmartLifecycle {
     private final boolean schedule;
     private final Duration interval;
     private final Duration firstRunWait;
-    private final Runnable purge;
+    private final Supplier<CallLogPurge.Run> purge;
     private final Duration purgeFirstDelay;
 
     private volatile boolean running;
@@ -61,7 +63,7 @@ public class SystemHealthChecker implements SmartLifecycle {
 
     /** purge 是 null 時不清理（測試用）。 */
     SystemHealthChecker(SystemHealth health, List<HealthCheck> checks, Clock clock, boolean schedule, Duration interval, Duration firstRunWait,
-                        Runnable purge, Duration purgeFirstDelay) {
+                        Supplier<CallLogPurge.Run> purge, Duration purgeFirstDelay) {
         if (interval.isZero() || interval.isNegative() || interval.compareTo(MAX_INTERVAL) > 0) {
             throw new IllegalArgumentException("custody.health.interval 要大於 0、不超過 24 小時（超過 48 小時沒跑完算逾時）：" + interval);
         }
@@ -113,11 +115,18 @@ public class SystemHealthChecker implements SmartLifecycle {
     }
 
     private void purgeTick() {
+        // 一定要接住：scheduleWithFixedDelay 的工作丟出例外，之後的清理就不會再排
         try {
-            purge.run();
+            CallLogPurge.Run r = purge.get();
+            if (Thread.currentThread().isInterrupted()) return;
+            if (r.deleted() > 0 || (!r.failed() && retentionNotOk())) tick();
         } catch (RuntimeException e) {
             LOG.warn("hsm-call-log user.warning 清理呼叫紀錄失敗：{}", e.toString().replace('\n', ' '));
         }
+    }
+
+    private boolean retentionNotOk() {
+        return health.read().items().stream().anyMatch(i -> i.key().equals(CallLogRetentionCheck.KEY) && i.level() != Level.OK);
     }
 
     @Override

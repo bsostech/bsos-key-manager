@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.sql.Connection;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -255,15 +256,34 @@ abstract class AbstractSchemaTest {
         assertThatThrownBy(() -> insertCallLog(old)).as("不同月份也不能重複").isInstanceOf(DataAccessException.class);
     }
 
+    /** 生效的保存月數：所有列裡最長的。 */
     int retentionMonths() {
-        return app().queryForObject(db().isSqlServer()
-            ? "select top (1) months from custody.call_log_retention order by seq desc"
-            : "select months from custody.call_log_retention order by seq desc limit 1", Integer.class);
+        return app().queryForObject("select max(months) from custody.call_log_retention", Integer.class);
     }
 
-    /** 保存期限的期限（UTC 的月份），跟資料庫的 call_log_cutoff 一樣算。 */
     OffsetDateTime cutoff() {
-        return OffsetDateTime.now(ZoneOffset.UTC).minusMonths(retentionMonths());
+        return db().callLogCutoff();
+    }
+
+    /** 期限以天為單位：UTC 今天減掉保存月數的那一天 00:00，同一天裡不會動，也不會在月底跨過午夜時倒退。 */
+    @Test
+    void theCutoffIsMidnightUtcOfTodayMinusTheRetentionMonths() {
+        OffsetDateTime cutoff = cutoff();
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        assertThat(cutoff.toInstant()).isIn(
+            today.minusMonths(retentionMonths()).atStartOfDay(ZoneOffset.UTC).toInstant(),
+            LocalDate.now(ZoneOffset.UTC).minusMonths(retentionMonths()).atStartOfDay(ZoneOffset.UTC).toInstant());
+        // 月底：3/29、3/30、3/31 減 1 個月都是 2/28（夾到較短月份的最後一天），先取日期再減，期限只會往後走
+        String sql = db().isSqlServer()
+            ? "select cast(dateadd(month, -1, cast(cast(? as date) as datetime2(6))) as date)"
+            : "select (date_trunc('day', cast(? as timestamp)) - interval '1 month')::date";
+        JdbcTemplate owner = as(TestDb.OWNER);
+        LocalDate prev = null;
+        for (String day : List.of("2027-03-28", "2027-03-29", "2027-03-30", "2027-03-31", "2027-04-01")) {
+            LocalDate c = owner.queryForObject(sql, LocalDate.class, day + (db().isSqlServer() ? "" : " 23:59:59"));
+            if (prev != null) assertThat(c).as(day).isAfterOrEqualTo(prev);
+            prev = c;
+        }
     }
 
     boolean callLogExists(String requestId) {
@@ -289,7 +309,7 @@ abstract class AbstractSchemaTest {
     void oneCallDeletesAtMost2000OldestFirstAndThePurgeLogMatches() {
         db().purgeAllExpiredCallLogs();
         String prefix = "req_b" + hex(8) + "_";
-        OffsetDateTime first = cutoff().minusDays(10);
+        OffsetDateTime first = cutoff().minusDays(10).withOffsetSameInstant(ZoneOffset.UTC);
         db().insertCallLogsAt(prefix, 2001, first);
         List<Long> seqs = app().queryForList("select seq from custody.call_log where request_id like ? order by seq", Long.class, prefix + "%");
         assertThat(seqs).hasSize(2001);
@@ -311,7 +331,10 @@ abstract class AbstractSchemaTest {
         assertThat(log.get("caller")).isEqualTo(TestDb.APP);
         assertThat(instant(log.get("min_logged_at"))).isEqualTo(first.toInstant());
         assertThat(instant(log.get("max_logged_at"))).isEqualTo(first.plusSeconds(1999).toInstant());
-        assertThat(instant(log.get("cutoff"))).isBetween(before.minusMonths(months).toInstant().minusSeconds(1), after.minusMonths(months).toInstant().plusSeconds(1));
+        // 期限跟紀錄的保存月數由同一個值算出來
+        OffsetDateTime cutoffForMonths = as(TestDb.OWNER).queryForObject("select custody.call_log_cutoff_for(?)", OffsetDateTime.class, months);
+        assertThat(instant(log.get("cutoff"))).isEqualTo(cutoffForMonths.toInstant());
+        assertThat(instant(log.get("purged_at"))).isBetween(before.toInstant().minusSeconds(5), after.toInstant().plusSeconds(5));
 
         assertThat(db().purgeCallLog(TestDb.APP)).isEqualTo(new TestDb.Purged(1, false));
         assertThat(callLogExists(prefix + 2000)).isFalse();
@@ -431,14 +454,19 @@ abstract class AbstractSchemaTest {
         assertThatThrownBy(() -> owner.update("delete from custody.call_log where request_id = ?", now30)).as("擁有者也照新的期限").isInstanceOf(DataAccessException.class);
     }
 
-    /** 清理的交易還沒結束時：寫呼叫紀錄不用等；另一個清理拿不到鎖，什麼都不做。 */
+    /**
+     * 清理的交易還沒結束時：寫呼叫紀錄不用等；另一個清理拿不到鎖，什麼都不做。過期的列是實際的大小（請求本文到上限 64 KB、
+     * 路徑與說明填滿）：SQL Server 一句拿到約 5,000 個鎖會升級成表鎖，那時寫入就要等。
+     */
     @Test
     void writesAreNotBlockedWhileAPurgeIsOpenAndASecondPurgeDoesNothing() throws Exception {
         db().purgeAllExpiredCallLogs();
-        db().insertCallLogsAt("req_c" + hex(8) + "_", 2001, cutoff().minusDays(5));
+        db().insertCallLogsAt("req_c" + hex(8) + "_", 2001, cutoff().minusDays(5), 64 * 1024);
         try (Connection purging = db().dataSource(TestDb.APP).getConnection()) {
             purging.setAutoCommit(false);
-            assertThat(db().purgeCallLog(new JdbcTemplate(new SingleConnectionDataSource(purging, true)))).isEqualTo(new TestDb.Purged(2000, true));
+            JdbcTemplate purger = new JdbcTemplate(new SingleConnectionDataSource(purging, true));
+            assertThat(db().purgeCallLog(purger)).isEqualTo(new TestDb.Purged(2000, true));
+            assertNoTableLockOnCallLog(purger);
 
             JdbcTemplate writer = app();
             writer.setQueryTimeout(5);
@@ -453,6 +481,10 @@ abstract class AbstractSchemaTest {
             purging.commit();
         }
         assertThat(db().purgeCallLog(TestDb.APP)).isEqualTo(new TestDb.Purged(1, false));
+    }
+
+    /** 清理的交易還開著時，它在 call_log 上沒有整張表的鎖（SQL Server 的鎖升級）；PostgreSQL 刪除只拿列鎖，不用查。 */
+    void assertNoTableLockOnCallLog(JdbcTemplate purger) {
     }
 
     static String hex(int length) {

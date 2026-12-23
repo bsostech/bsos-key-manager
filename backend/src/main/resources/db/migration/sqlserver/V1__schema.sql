@@ -160,7 +160,7 @@ CREATE INDEX ix_call_log_inst_time   ON custody.call_log (institution_id, logged
 CREATE INDEX ix_call_log_error_seq   ON custody.call_log (error_code, seq);            -- 後台依錯誤碼篩選（下拉選單，完全相同比對）
 GO
 
--- 呼叫紀錄的保存期限（月）：只能新增，最新的一列生效。只能延長、不能縮短，上限 1200（100 年），由觸發器檢查（V1_1）。
+-- 呼叫紀錄的保存期限（月）：只能新增，生效的是所有列裡最長的。只能延長、不能縮短，上限 1200（100 年），由觸發器檢查（V1_1）。
 -- 只有擁有者能新增；set_at、set_by 由預設值填資料庫時間與登入的帳號，觸發器檢查沒被指定成別的。初始的 24 個月在 V1_4 寫入。
 CREATE TABLE custody.call_log_retention (
   seq     bigint IDENTITY(1,1) PRIMARY KEY,

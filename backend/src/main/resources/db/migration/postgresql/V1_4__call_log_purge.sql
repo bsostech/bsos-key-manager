@@ -6,7 +6,7 @@ insert into call_log_retention (months, note) values (24, 'initial');
 
 -- 刪一批過期的呼叫紀錄：最舊的先刪，每次最多 2,000 筆；回傳這次刪了幾筆、還有沒有過期的列。
 -- 後端每天呼叫（迴圈到沒有剩），以擁有者的權限執行（SECURITY DEFINER），程式帳號本身沒有 call_log 的 DELETE。
--- 期限由資料庫的時鐘算（call_log_cutoff），沒有參數，呼叫的人改不了要刪哪些。刪除的觸發器會再檢查一次每一列都過期。
+-- 期限由資料庫的時鐘算（call_log_cutoff_for），沒有參數，呼叫的人改不了要刪哪些。刪除的觸發器會再檢查一次每一列都過期。
 -- 同時只跑一個：拿不到鎖（另一個清理還沒結束）就什麼都不做，回傳 0。
 -- 每一批在 call_log_purge_log 留一列，資料庫日誌也記一行（raise log）。
 create function call_log_purge(out deleted integer, out more boolean)
@@ -24,8 +24,9 @@ begin
   if not pg_try_advisory_xact_lock(hashtext('custody.call_log_purge')) then
     return;
   end if;
-  select r.months into months from custody.call_log_retention r order by r.seq desc limit 1;
-  cutoff := custody.call_log_cutoff();
+  -- 保存月數只讀一次，期限由同一個值算出來：清理紀錄的 months 與 cutoff 一定對得上
+  select max(r.months) into months from custody.call_log_retention r;
+  cutoff := custody.call_log_cutoff_for(months);
   if cutoff is null then
     return;
   end if;
