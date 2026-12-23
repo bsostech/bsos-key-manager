@@ -32,6 +32,7 @@ class SystemHealthConfig {
                                             @Value("${custody.health.client-ca-crl-file:}") String crl,
                                             @Value("${custody.health.client-ca-file:}") String clientCa,
                                             @Value("${custody.health.server-ip-cert-file:}") String serverIp,
+                                            @Value("${custody.health.admin-cert-file:}") String adminCert,
                                             @Value("${custody.health.server-domain-cert-file:}") String serverDomain,
                                             @Value("${custody.health.data-disk-path:}") String dataDisk,
                                             @Value("${custody.health.ntp-server:}") String ntpServer) {
@@ -39,6 +40,8 @@ class SystemHealthConfig {
         if (!crl.isBlank()) checks.add(new CrlExpiryCheck("client-ca-crl", "撤銷清單", Path.of(crl.strip()), clock));
         if (!clientCa.isBlank()) checks.add(new CertificateExpiryCheck("client-ca", "客戶端憑證的 CA 憑證", Path.of(clientCa.strip()), clock));
         if (!serverIp.isBlank()) checks.add(new CertificateExpiryCheck("server-ip", "伺服器憑證（用 IP 連）", Path.of(serverIp.strip()), clock));
+        // 後台預設跟客戶 API 共用 server-ip：同一個檔就不重複列
+        if (separateFile(adminCert, serverIp)) checks.add(new CertificateExpiryCheck("admin-cert", "後台憑證（用 IP 連）", Path.of(adminCert.strip()), clock));
         if (!serverDomain.isBlank()) checks.add(new CertificateExpiryCheck("server-domain", "伺服器憑證（用網域連）", Path.of(serverDomain.strip()), clock));
         if (!dataDisk.isBlank()) checks.add(new DataDiskCheck(Path.of(dataDisk.strip())));
         if (!ntpServer.isBlank()) checks.add(new TimeSyncCheck(ntpServer.strip()));
@@ -47,5 +50,12 @@ class SystemHealthConfig {
             LOG.info("每日系統檢查：{}；間隔 {}", checks.stream().map(HealthCheck::name).collect(Collectors.joining("、")), interval);
         }
         return new SystemHealthChecker(health, checks, clock, schedule, interval, SystemHealthChecker.FIRST_RUN_WAIT);
+    }
+
+    /** 有設 file 而且跟 other 不是同一個路徑（other 沒設也算不同） */
+    static boolean separateFile(String file, String other) {
+        if (file.isBlank()) return false;
+        if (other.isBlank()) return true;
+        return !Path.of(file.strip()).normalize().equals(Path.of(other.strip()).normalize());
     }
 }

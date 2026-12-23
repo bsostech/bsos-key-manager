@@ -19,11 +19,11 @@ server {
     include /etc/nginx/snippets/api.conf;
 }
 
-# 主機 8443：後台
+# 主機 8443：後台。憑證預設跟客戶 API 共用 server-ip，HSM_ADMIN_CERT 可換成另一張（例如銀行 CA 發的）
 server {
     listen 9443 ssl default_server;
-    ssl_certificate /etc/nginx/tls/server-ip.crt;
-    ssl_certificate_key /etc/nginx/tls-keys/server-ip.key;
+    ssl_certificate /etc/nginx/tls/${HSM_ADMIN_CERT}.crt;
+    ssl_certificate_key /etc/nginx/tls-keys/${HSM_ADMIN_CERT}.key;
 
     # Host 白名單：只接受「主機 IP:埠」，其他回 421
     if ($http_host != "${HSM_ADMIN_HOST}") {

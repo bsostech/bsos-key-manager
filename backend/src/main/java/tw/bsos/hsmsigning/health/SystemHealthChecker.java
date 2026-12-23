@@ -21,7 +21,7 @@ import tw.bsos.hsmsigning.health.SystemHealth.Item;
 import tw.bsos.hsmsigning.health.SystemHealth.Level;
 
 /**
- * 每日系統檢查：撤銷清單、客戶端 CA 憑證、兩張伺服器憑證的到期日，資料磁碟用量，校時，呼叫紀錄的分割（哪幾項要查見 {@link SystemHealthConfig}）。
+ * 每日系統檢查：撤銷清單、客戶端 CA 憑證、伺服器憑證（用 IP 連、用網域連、後台另用的）的到期日，資料磁碟用量，校時，呼叫紀錄的分割（哪幾項要查見 {@link SystemHealthConfig}）。
  * <p>
  * 用自己的一條執行緒（system-health），不用 Spring 共用的排程執行緒（只有一條，寄信與 HSM 檢查在上面）：某一項卡住只會拖住這裡。
  * 有逾時的只有校時（5 秒）與查分割（10 秒），其他項目讀本機的檔案與磁碟。出錯或逾時的那一項記為嚴重，其他項照常跑；跑完整批換進 {@link SystemHealth}。

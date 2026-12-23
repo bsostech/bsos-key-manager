@@ -25,8 +25,9 @@ services:
     <<: *hardened
     image: docker.io/nginx/nginx-unprivileged:1.30.7-alpine@sha256:0c53a1f2890c3526bfd201440f0fd3970e5b78f80630f58284aad0d34b5ec7bd
     ports:
-      # 只聽 IPv4：Docker 轉 IPv6 連線時會把來源改成內部閘道的位址，限速、客戶 IP 白名單與日誌的來源 IP 都會錯
-      - "0.0.0.0:${HSM_API_PORT:-443}:8443"
+      # 只聽 IPv4：Docker 轉 IPv6 連線時會把來源改成內部閘道的位址，限速、客戶 IP 白名單與日誌的來源 IP 都會錯。
+      # 客戶 API 埠可只綁特定位址（HSM_API_BIND），例如同機的呼叫者只從主機上連時綁 127.0.0.1
+      - "${HSM_API_BIND:-0.0.0.0}:${HSM_API_PORT:-443}:8443"
       # 後台埠可只綁特定位址（HSM_ADMIN_BIND）：Docker 對外的埠不經過主機的 firewalld／ufw
       - "${HSM_ADMIN_BIND:-0.0.0.0}:${HSM_ADMIN_PORT:-8443}:9443"
     environment:
@@ -38,10 +39,15 @@ services:
       HSM_ADMIN_HOST: ${HSM_ADMIN_HOST:?設定主機 IP:後台埠}
       # upstream 的後端與後台頁面位址（templates/ip.conf.template）跟著容器網段走
       HSM_NET_PREFIX: ${HSM_NET_PREFIX:-172.30}
+      # 用 IP 連時後台用的伺服器憑證：tls/<名稱>.crt 與 tls-keys/<名稱>.key，預設跟客戶 API 共用 server-ip
+      HSM_ADMIN_CERT: ${HSM_ADMIN_CERT:-server-ip}
+      # 隔幾秒看一次 tls/、tls-keys/ 的檔案有沒有換，換了而且 nginx -t 通過就 reload（90-reload-on-cert-change.sh）
+      HSM_CERT_WATCH_SECONDS: ${HSM_CERT_WATCH_SECONDS:-300}
     volumes:
       - ./gateway/nginx.conf:/etc/nginx/nginx.conf:ro,z
       - ./gateway/snippets:/etc/nginx/snippets:ro,z
       - ./gateway/templates/ip.conf.template:/etc/nginx/templates/ip.conf.template:ro,z
+      - ./gateway/90-reload-on-cert-change.sh:/docker-entrypoint.d/90-reload-on-cert-change.sh:ro,z
       - ${HSM_CONFIG:-/opt/hsm/config}/tls:/etc/nginx/tls:ro,z
       - ${HSM_CONFIG:-/opt/hsm/config}/tls-keys:/etc/nginx/tls-keys:ro,z
       - ${HSM_CONFIG:-/opt/hsm/config}/gateway:/etc/nginx/hsm:ro,z
@@ -102,6 +108,8 @@ services:
       CUSTODY_HEALTH_CLIENTCACRLFILE: /opt/hsm/config/tls/client-ca.crl
       CUSTODY_HEALTH_CLIENTCAFILE: /opt/hsm/config/tls/client-ca.pem
       CUSTODY_HEALTH_SERVERIPCERTFILE: /opt/hsm/config/tls/server-ip.crt
+      # 後台另用一張憑證（HSM_ADMIN_CERT）時多看它；跟 server-ip 是同一個檔時後端不重複列
+      CUSTODY_HEALTH_ADMINCERTFILE: /opt/hsm/config/tls/${HSM_ADMIN_CERT:-server-ip}.crt
       CUSTODY_HEALTH_DATADISKPATH: /opt/hsm/data/health
       # 填了才看校時：後端本來就在連得出去的 hsm 網路上，直接問它（UDP 123）
       CUSTODY_HEALTH_NTPSERVER: ${HSM_NTP_SERVER:-}
