@@ -19,6 +19,9 @@ x-hardened: &hardened
   restart: unless-stopped
   logging:
     driver: ${HSM_LOG_DRIVER:-journald}
+    # 日誌的程式名稱（journald 的 SYSLOG_IDENTIFIER）用容器名稱：Docker 預設是容器 ID 的前 12 碼，Podman 本來就是容器名稱
+    options:
+      tag: "{{.Name}}"
 
 services:
   gateway:
@@ -148,6 +151,8 @@ services:
       - no-new-privileges:true
     logging:
       driver: ${HSM_LOG_DRIVER:-journald}
+      options:
+        tag: "{{.Name}}"
     environment:
       POSTGRES_DB: custody
       POSTGRES_PASSWORD_FILE: /run/secrets/POSTGRES_PASSWORD
@@ -192,6 +197,8 @@ services:
       - ALL
     logging:
       driver: ${HSM_LOG_DRIVER:-journald}
+      options:
+        tag: "{{.Name}}"
     environment:
       CUSTODY_DB_URL: jdbc:postgresql://${HSM_NET_PREFIX:-172.30}.2.40:5432/custody
       CUSTODY_OWNER_USER: custody_owner

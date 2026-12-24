@@ -392,7 +392,7 @@ read -rsp 'SMTP 密碼（不需要認證就直接按 Enter）：' P && printf '%
 `HSM_DATA` 放在不會跟著系統碟一起消失的儲存（獨立的磁碟、雲端的持久磁碟、網路儲存都可以），換主機或重灌系統時資料才不受影響。要做到兩件事：
 
 - **儲存沒掛上時，容器不能啟動。** 否則資料庫會在空的資料夾上重新初始化一份，服務看起來正常，原本的資料卻不在裡面，而且從外面看不出來。常見的做法是讓開機在掛載失敗時停下來（例如 `fstab` 不加 `nofail`），或讓容器執行環境的服務相依於這個掛載（例如 systemd 的 `RequiresMountsFor=/opt/hsm/data`），兩個都做更保險。
-- **日誌要留得住。** 容器的日誌預設進主機的 journald；要長期保存，就把 journal 也放到這個儲存上，或轉送到別處（見「日誌」）。
+- **日誌要留得住。** 容器的日誌預設進主機的 journald；要長期保存，就把 journal 也放到這個儲存上，或外拋到日誌伺服器（見「日誌」的「外拋到日誌伺服器」）。
 
 ### 對外只開兩個埠
 
@@ -484,7 +484,37 @@ done
 **容器的日誌**預設進 journald（`HSM_LOG_DRIVER`）。參考做法 `host/install.sh` 把 journald 設成 `Storage=persistent`、保存 1 年、壓縮（`host/journald-hsm.conf`）；journal 要不要放到資料的儲存上由你決定。
 
 - journald 用預設上限（檔案系統 10%、最多 4G），滿了先刪舊的。要依日誌量調大 `SystemMaxUse` 與磁碟，否則不到一年就會刪掉舊日誌。
-- 轉送到 SIEM 的範本在 `host/rsyslog-hsm-forward.conf.example`，預設不啟用。
+- 日誌外拋的範本在 `host/rsyslog-hsm-forward.conf.example`，預設不啟用，做法見下面的「外拋到日誌伺服器」。
+
+#### 外拋到日誌伺服器
+
+把 journald 的日誌即時送到營運單位的日誌伺服器（syslog 伺服器或 SIEM）：主機上的 rsyslog 從 journald 讀，以 TLS（RFC 5425，埠 6514）送出，雙方都驗憑證。送的是 journald 裡的全部日誌，包含閘道、後端、資料庫三個容器（程式名稱是容器名稱，例如 `hsm-signing-postgres-1`）、`host/install.sh` 的警告（`hsm-deploy`）與主機本身的系統日誌。rsyslog 已經在跑時（RHEL 預設裝好並啟動），只送打開之後的日誌，打開以前的不補送；rsyslog 是新裝、還沒啟動過的（沒有 `/var/lib/rsyslog/imjournal.state`），第一次啟動會從 journal 裡最舊的一筆開始送，不想補送就先不放外拋的設定啟動一次。
+
+日誌伺服器要先準備：收 TLS 6514 的位址（RFC 5425，單筆上限至少 64 KB）、它的伺服器憑證（名稱填進下面的設定）、簽它的 CA，以及發給這台主機的客戶端憑證。
+
+```bash
+dnf install rsyslog-gnutls                    # TLS 的模組，RHEL 預設沒有裝
+install -d -m 700 /opt/hsm/config/log-forward
+# 放三個檔：ca.pem（簽日誌伺服器憑證的 CA）、client.crt、client.key（這台主機的客戶端憑證與私鑰，私鑰 600）
+cp /opt/hsm/config/rsyslog-hsm-forward.conf.example /etc/rsyslog.d/60-hsm-forward.conf
+# 把裡面兩處 logs.bank.example 換成日誌伺服器憑證上的名稱（target 也可以填 IP，但 StreamDriverPermittedPeers 一定要是憑證上的名稱）
+rsyslogd -N1                                  # 檢查設定，要看到 End of config validation run，沒有 error
+systemctl restart rsyslog
+```
+
+- 範本沿用系統 `/etc/rsyslog.conf` 讀 journald 的設定（imjournal）與工作資料夾（`/var/lib/rsyslog`），RHEL 預設就有。
+- 日誌伺服器連不上時，日誌先排進本機的佇列，記憶體放不下的部分寫進 `/var/lib/rsyslog/hsm-forward.*`（上限 1 GB），rsyslog 定期重試，連上後照順序補送；這段期間重啟 rsyslog，佇列會存到同一個位置，啟動後接著送。佇列滿了以後新的日誌不再排進去（本機 journald 仍有），所以建議在日誌伺服器設「這台主機超過 N 分鐘沒有日誌」的告警。
+- 讀 journald 有速率上限，超過的不送，`journalctl -u rsyslog` 會出現 `begin to drop messages due to rate-limiting`：imjournal 預設 10 分鐘 20,000 筆（全部日誌合計，閘道每個請求一筆，平均每秒約 33 個請求就會超過），在 `/etc/rsyslog.conf` 的 `module(load="imjournal" …)` 加 `Ratelimit.Interval`、`Ratelimit.Burst` 調大（`Ratelimit.Interval="0"` 是不限）。journald 本身另有每個服務的上限（預設 30 秒 10,000 筆，依剩餘磁碟空間再放大幾倍；`RateLimitIntervalSec`、`RateLimitBurst`，`/etc/systemd/journald.conf.d/`），超過的連本機都不會存，`journalctl -u systemd-journald` 會出現 `Suppressed … messages`。
+- 本機的 journald 照原本的設定保存，跟外拋無關；本機的日誌被刪掉或輪替掉，已經送到日誌伺服器的那一份不受影響。
+
+確認有送到：
+
+```bash
+logger -t hsm-forward-test "外拋測試 $(hostname) $(date +%s)"   # 到日誌伺服器找這一行
+journalctl -u rsyslog --since -10min          # 不應該有 cannot connect、suspended、TLS 或憑證的錯誤
+```
+
+接著在日誌伺服器確認三個容器的日誌都有：閘道的每一個請求（`hsm-signing-gateway-1`，一行 JSON）、後端（`hsm-signing-backend-1`）、資料庫（`hsm-signing-postgres-1`，擁有者帳號的每一句是 `user=custody_owner`，清理呼叫紀錄是 `call_log_purge: deleted`）。容器日誌裡跨多行的內容（例如 migration 的 SQL、Java 的例外）每一行各是一筆。資料庫稽核要看哪些字樣、建議設哪些告警，見 `docs/database-setup.md` 第 4 節的「擁有者帳號與稽核」。
 
 #### 主機上的稽核
 
@@ -513,14 +543,14 @@ done
 
 ## 依環境調整的地方
 
-預設假設環境是最小化的：沒有全碟加密、祕密管理工具、PKI、監控系統或 SIEM。環境裡有這些時可以換上：
+預設假設環境是最小化的：沒有全碟加密、祕密管理工具、PKI、監控系統或日誌伺服器。環境裡有這些時可以換上：
 
 | 環節 | 預設 | 可以換成 |
 |---|---|---|
 | 祕密 | 維運人員依這份文件放進 `HSM_SECRETS_DIR`（硬碟） | 祕密管理工具（例如 Vault 的 Agent）寫進記憶體資料夾，`HSM_SECRETS_DIR` 改成那個資料夾 |
 | 憑證 | 自建 CA（`pki.sh`）、Let's Encrypt | 自有 CA 發的放進 `tls/`，私鑰放 `tls-keys/` |
 | 閘道 | nginx | 自己的 API proxy（照下方「閘道介接規格」） |
-| 日誌 | journald 本機保存 | 有 SIEM 時打開轉送 |
+| 日誌 | journald 本機保存 | 有日誌伺服器時打開外拋 |
 | 備份 | `HSM_DATA` 所在儲存的快照或主機備份 | 同左，要包含 `HSM_DATA` |
 | 主機設定 | 參考腳本 `host/install.sh`（一台 Linux 主機） | 平台自己的做法，照「主機的要求」 |
 
@@ -683,7 +713,7 @@ docker compose exec gateway nginx -t && docker compose exec gateway nginx -s rel
 - 全域 `log_statement=ddl`：停用觸發器、`GRANT`／`REVOKE`、`ALTER ROLE`、建立函式都會記。
 - 擁有者（`custody_owner`）與超級使用者的每一句都記（`ALTER ROLE … SET log_statement='all'`，在資料庫初始化時由 `postgres/10-roles.sql` 設定）。擁有者不是超級使用者，關不掉自己的紀錄。
 - 應用程式帳號想改紀錄表會被拒，被拒的語句由預設的 `log_min_error_statement=error` 記下。
-- 三張紀錄表的觸發器是 `ENABLE ALWAYS`。呼叫紀錄的修改一律被拒，刪除只放行過期的列，擁有者也一樣。
+- 六張紀錄表的觸發器是 `ENABLE ALWAYS`。呼叫紀錄的修改一律被拒，刪除只放行過期的列，擁有者也一樣。
 - 清理過期的呼叫紀錄（`call_log_purge()`）每一批記一行 `call_log_purge: deleted …`（`user=custody_app`），同樣內容也寫進只能新增的 `custody.call_log_purge_log`。
 
 日誌輸出到容器的 stderr，跟其他容器一樣進 journald：
@@ -692,6 +722,6 @@ docker compose exec gateway nginx -t && docker compose exec gateway nginx -s rel
 journalctl CONTAINER_NAME=hsm-signing-postgres-1 --since today | grep -E 'user=custody_owner|statement:'
 ```
 
-擁有者帳號還能做哪些事、建議的告警規則與怎麼對帳，見 `docs/database-setup.md` 第 4 節的「擁有者帳號與稽核」。
+要把這些紀錄送到主機以外，照「日誌」的「外拋到日誌伺服器」打開外拋。擁有者帳號還能做哪些事、建議的告警規則、SQL Server Audit 的範例與怎麼對帳，見 `docs/database-setup.md` 第 4 節的「擁有者帳號與稽核」。
 
 已知落差：擁有者把「停用觸發器、改資料、再開觸發器」包進自己建的函式再呼叫，只記得到建立函式（含完整內容）與呼叫兩行，要從函式內容回推。環境裡若有 pgAudit，建議對擁有者開 `pgaudit.log='ddl,role,write'`。
