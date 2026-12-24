@@ -35,11 +35,23 @@ deploy/pki/pki.sh push hsm-vm                   # 放上主機並 reload 閘道�
 deploy/pki/pki.sh push --out ./to-operator          # 只整理檔案，交給有主機權限的維運人員放（自己沒有主機權限時）
 ```
 
+`push <主機>`（以及 `revoke <名稱> <主機>`）先讀主機上 `/opt/hsm/deploy/.env` 的 `HSM_CONFIG`，把檔案放進那個資料夾底下的 `tls/`、`tls-keys/`；`.env` 沒填 `HSM_CONFIG` 時跟 compose 一樣用 `/opt/hsm/config`。部署資料夾不在 `/opt/hsm/deploy` 時用環境變數 `HSM_DEPLOY_DIR` 指定。確認畫面會列出實際的路徑。主機上的 `sudo` 要不必輸入密碼；要密碼（或讀不到 `.env`、ssh 連不上）時在改任何東西之前就停，`revoke <名稱> <主機>` 也不會先在本機撤銷。
+
+放好之後照 `.env` 的 `HSM_COMPOSE` 進閘道容器，`nginx -t` 通過才 reload，再比對閘道容器裡讀到的 `client-ca.crl` 跟剛放上的是不是同一份。結束碼：
+
+| 結束碼 | 情況 |
+|---|---|
+| 0 | 閘道已 reload，讀到的撤銷清單跟剛放上的相同。或主機上還沒有 `.env`（還沒部署）：檔案放在預設位置 `/opt/hsm/config`，不 reload、不比對，印出原因，閘道第一次啟動時讀到 |
+| 2 | 有 `.env`，但閘道沒有在執行（compose 列不出 `gateway` 容器）：檔案已放好，閘道啟動時讀到。改了 `HSM_CONFIG`、第一次啟動之前 push 就是這個情況 |
+| 1 | 失敗，不印「已放上」：照 `HSM_COMPOSE` 跑不了 compose（`HSM_COMPOSE` 填錯、compose 檔有問題）或進不了 `gateway` 容器；`nginx -t` 沒過（已把換掉的檔案換回 `.bak` 的那一份，閘道照舊用已經載入的那一份）；閘道讀到的撤銷清單跟剛放上的不同（多半是改了 `.env` 的 `HSM_CONFIG` 之後閘道沒有重建，還掛著舊的資料夾，`compose up -d` 重建後再 push 一次） |
+
+不管結果如何，只要動到主機就在 `audit.log` 記一筆（含結果與撤銷清單的 SHA-256）；主機上舊私鑰的備份 `server-ip.key.bak` 都用覆寫刪除，不留在主機上。
+
 `issue-client` 會先檢查 CSR：簽名正確、金鑰是 EC P-256 或 RSA 2048 以上、沒有要求 CA 權限。客戶自己產生私鑰，私鑰不經營運單位的手；測試程式（`tools/example-client/`）用的私鑰自己產生。
 
 ## 撤銷要做兩件事
 
-1. `pki.sh revoke <名稱> <主機>`：閘道之後就擋下這張憑證，客戶收到 `403 CLIENT_CERT_MISMATCH`。
+1. `pki.sh revoke <名稱> <主機>`：閘道 reload 之後的新連線就擋下這張憑證，客戶收到 `403 CLIENT_CERT_MISMATCH`。reload 之前已經連上、還沒關掉的連線由舊的 worker 照舊的撤銷清單處理，連線關掉、重新連線時才被擋。
 2. 後台「更換憑證」登記新指紋：冷卻期（預設 24 小時）過後後端只認新指紋，舊憑證在後端也失效（第二道防線）；冷卻期內靠第 1 步的撤銷擋下舊憑證。
 
 ## 撤銷清單過期等於全部斷線
@@ -69,9 +81,9 @@ E="easyrsa --pki=$HOME/hsm-pki/client-ca --vars=deploy/pki/client-ca/vars"
 | 重簽撤銷清單 | `$E gen-crl` |
 | 查撤銷清單到期 | `openssl crl -in ~/hsm-pki/client-ca/crl.pem -noout -nextupdate` |
 
-放上主機（固定檔名，閘道設定不用改）：
+放上主機（固定檔名，閘道設定不用改）。位置是主機設定資料夾底下，也就是 `/opt/hsm/deploy/.env` 的 `HSM_CONFIG`（預設 `/opt/hsm/config`），下面的指令用預設值：
 
-| 來源 | 主機上的位置（`/opt/hsm/config/` 底下） | 權限 |
+| 來源 | 主機上的位置（設定資料夾底下） | 權限 |
 |---|---|---|
 | `client-ca/ca.crt` | `tls/client-ca.pem` | 644 |
 | `client-ca/crl.pem` | `tls/client-ca.crl` | 644 |
@@ -83,7 +95,7 @@ E="easyrsa --pki=$HOME/hsm-pki/client-ca --vars=deploy/pki/client-ca/vars"
 ```bash
 scp client-ca.pem client-ca.crl hsm-vm:
 ssh hsm-vm
-cd /opt/hsm/config/tls
+cd /opt/hsm/config/tls                              # 改過 HSM_CONFIG 的換成 <HSM_CONFIG>/tls
 sudo cp -p client-ca.pem client-ca.pem.bak; sudo cp -p client-ca.crl client-ca.crl.bak   # 留一份舊的，出錯可以換回
 sudo install -m 644 ~/client-ca.crl client-ca.crl
 sudo install -m 644 ~/client-ca.pem client-ca.pem
@@ -92,6 +104,7 @@ cd /opt/hsm/deploy                                  # 放 compose 檔與 .env �
 sudo docker compose exec gateway nginx -t           # 設定與檔案都正確才 reload
 sudo docker compose exec gateway nginx -s reload
 openssl crl -in /opt/hsm/config/tls/client-ca.crl -noout -nextupdate
+sudo docker compose exec -T gateway cat /etc/nginx/tls/client-ca.crl | sha256sum; sha256sum ~/client-ca.crl   # 兩個要相同，不同就是閘道掛的不是這個資料夾
 ```
 
 ## 客戶自帶憑證

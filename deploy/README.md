@@ -178,10 +178,10 @@ printf 'proxy_set_header X-Gateway-Secret "%s";\n' "$(cat "$D/CUSTODY_GATEWAY_SH
 deploy/pki/pki.sh init
 deploy/pki/pki.sh issue-server-ip <主機 IP>
 deploy/pki/pki.sh push <主機>            # 用 ssh 放上去，主機名稱是 ~/.ssh/config 裡取的
-# 或：deploy/pki/pki.sh push --out <資料夾>，自己把裡面 tls/、tls-keys/ 的檔案放進 /opt/hsm/config/ 底下同名的資料夾
+# 或：deploy/pki/pki.sh push --out <資料夾>，自己把裡面 tls/、tls-keys/ 的檔案放進 HSM_CONFIG（預設 /opt/hsm/config）底下同名的資料夾
 ```
 
-`push <主機>` 假設憑證放 `/opt/hsm/config/`；放別處就用 `--out` 再自己搬。放好之後 `tls/` 有三個檔：`client-ca.pem`、`client-ca.crl`、`server-ip.crt`（644）；`tls-keys/` 有私鑰 `server-ip.key`（600，擁有者 uid 101）。為什麼分兩個資料夾見「檔案放哪」。`push` 只放 `server-ip`，後台要另用一張憑證的見「閘道」的「後台另用一張憑證」。
+`push <主機>` 照主機上 `/opt/hsm/deploy/.env` 的 `HSM_CONFIG` 決定放哪裡；還沒有 `.env`（這一步通常在第 5 步之前）就放預設的 `/opt/hsm/config`。所以改了 `HSM_CONFIG` 的話，填好 `.env` 之後再 push 一次：檔案會放進 `HSM_CONFIG`，閘道還沒啟動，push 印出「閘道沒有在執行」、結束碼 2，第一次啟動前這是正常的。已經部署的主機，push 會 reload 閘道並確認閘道讀到新的撤銷清單，找不到閘道或沒生效就報錯、結束碼 1（見 `deploy/pki/README.md`）。放好之後 `tls/` 有三個檔：`client-ca.pem`、`client-ca.crl`、`server-ip.crt`（644）；`tls-keys/` 有私鑰 `server-ip.key`（600，擁有者 uid 101）。為什麼分兩個資料夾見「檔案放哪」。`push` 只放 `server-ip`，後台要另用一張憑證的見「閘道」的「後台另用一張憑證」。
 
 ### 5. 填 `.env`
 
@@ -224,7 +224,7 @@ deploy/build.sh                   # 從倉庫拉映像檔的不用
 podman compose up -d              # 不加 --build
 ```
 
-`host/install.sh` 看 `HSM_CLI` 決定要不要開 `podman.socket` 與 `podman-restart`（沒有後者，重開機後容器不會自己起來）；`pki.sh push`、`pki.sh revoke <名稱> <主機>` 用 `HSM_COMPOSE` 找閘道，沒改的話只會印「主機上的閘道還沒啟動，略過 reload」，新的撤銷清單不會生效。
+`host/install.sh` 看 `HSM_CLI` 決定要不要開 `podman.socket` 與 `podman-restart`（沒有後者，重開機後容器不會自己起來）；`pki.sh push`、`pki.sh revoke <名稱> <主機>` 用 `HSM_COMPOSE` 找閘道，沒改的話跑不了 compose、找不到閘道，會報錯結束。
 
 #### 用網域連
 
@@ -603,7 +603,7 @@ journalctl -u rsyslog --since -10min          # 不應該有 cannot connect、su
   data/     postgres/、health/（後端量資料磁碟用量的位置，空的）、acme/（用 Let's Encrypt 時）
 ```
 
-參考腳本（`host/install.sh`、`host/luna-install.sh`、`host/hsm-cut`、`pki.sh push <主機>`）、`compose.luna.yaml`，以及 `host/systemd/hsm-block-metadata.service`、`host/audit-hsm.rules`、`host/hsm-signing.cil`、`host/rsyslog-hsm-forward.conf.example` 寫死 `/opt/hsm`，路徑改了這幾支要跟著改或自己做同樣的事。
+參考腳本（`host/install.sh`、`host/luna-install.sh`、`host/hsm-cut`）、`compose.luna.yaml`，以及 `host/systemd/hsm-block-metadata.service`、`host/audit-hsm.rules`、`host/hsm-signing.cil`、`host/rsyslog-hsm-forward.conf.example` 寫死 `/opt/hsm`，路徑改了這幾支要跟著改或自己做同樣的事。
 
 | 位置 | 內容 | 權限 |
 |---|---|---|

@@ -11,11 +11,21 @@ ROOT="${HSM_PKI_DIR:-$HOME/hsm-pki}"
 # CA 的名稱寫進 CA 憑證，管理員與客戶匯入、檢視憑證時會看到；建立後不能改，要改只能整套重建
 CA_NAME="${HSM_PKI_CA_NAME:-BSOS Key Manager}"
 AUDIT="$ROOT/audit.log"
+# 主機上放 compose 檔與 .env 的資料夾；設定資料夾（HSM_CONFIG）照那裡的 .env
+DEPLOY_DIR="${HSM_DEPLOY_DIR:-/opt/hsm/deploy}"
 
 die() { echo "pki.sh: $*" >&2; exit 1; }
 audit() { mkdir -p "$ROOT"; printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${USER:-?}" "$*" >> "$AUDIT"; }
 ers() { local ca="$1"; shift; easyrsa --batch --pki="$ROOT/$ca" --vars="$HERE/$ca/vars" "$@"; }
 need_ca() { [[ -f "$ROOT/$1/ca.crt" ]] || die "$1 還沒建立，先跑 pki.sh init"; }
+
+# 結束時收拾：暫存資料夾、共用的 ssh 連線。確認時回答不是 yes、ssh 失敗都是直接結束，所以掛在 EXIT
+CLEANUP=() SSH_HOST="" SSH_CM="" SO=()
+cleanup() {
+  if [[ -n "$SSH_CM" ]]; then ssh -o ControlPath="$SSH_CM/cm" -O exit "$SSH_HOST" >/dev/null 2>&1 || true; rm -rf "$SSH_CM"; fi
+  if (( ${#CLEANUP[@]} )); then rm -rf "${CLEANUP[@]}"; fi
+}
+trap cleanup EXIT
 
 # 會改東西的指令先列出要做什麼、之後要記得做什麼，輸入 yes 才執行。
 # 腳本裡自動呼叫（本機測試的 setup.sh）設 HSM_PKI_YES=1 略過
@@ -127,9 +137,16 @@ cmd_revoke() {
   need_ca client-ca
   local crt="$ROOT/client-ca/issued/$name.crt"
   [[ -f "$crt" ]] || die "找不到名稱 $name 的有效憑證（pki.sh status 看名稱）"
-  local after="跑 pki.sh push <主機> 才會生效"; [[ -n "$host" ]] && after="接著放上 ${host} 並 reload 閘道，立即生效"
+  local after="跑 pki.sh push <主機> 才會生效" where=()
+  if [[ -n "$host" ]]; then
+    # 先問主機的設定資料夾、確認 sudo 不用密碼，確認畫面列出實際要寫的位置；有任何問題就什麼都不改
+    remote_target "$host"
+    after="接著放上 ${host} 的 ${REMOTE_CONFIG}/tls/，$(remote_reload_note)"
+    where=("$(remote_config_line)")
+  fi
   confirm "撤銷客戶端憑證 ${name}：$(cert_line "$crt")" \
     "重產撤銷清單（會要 client-ca 的私鑰密碼），${after}" \
+    ${where[@]+"${where[@]}"} \
     "撤銷之後這張憑證就連不進來，不能復原；客戶要重新交 CSR 發新的，後台也要更換憑證指紋"
   # revoke 而不是 revoke-issued：easy-rsa 3.2.1（RHEL 9 的 EPEL）只有 revoke，新版兩個都有、作用相同
   ers client-ca revoke "$name" keyCompromise
@@ -160,82 +177,168 @@ cmd_status() {
   [[ -f "$ROOT/client-ca/crl.pem" ]] && echo "撤銷清單下次更新：$(crl_next_update)"
 }
 
-# 整理成主機 /opt/hsm/config/ 底下的固定檔名：公開的憑證檔放 tls/，伺服器私鑰放 tls-keys/（為什麼分開見 deploy/README.md「檔案放哪」）。
-# --out 只整理到資料夾（交給有主機權限的維運人員），否則 scp 到主機並 reload 閘道
+# ssh 只用一般的設定，連線方式由 ~/.ssh/config 決定；共用一條連線，金鑰有密碼的話只問一次
+ssh_open() {
+  [[ -z "$SSH_CM" ]] || return 0
+  SSH_HOST="$1"; SSH_CM="$(mktemp -d)"
+  SO=(-o ControlMaster=auto -o ControlPath="$SSH_CM/cm" -o ControlPersist=60)
+}
+
+# 在主機的部署資料夾載入 .env 再執行後面的指令。只在主機上跑：兩段遠端腳本都用 declare -f 把它帶過去
+denv() { sudo -n sh -c 'cd "$1" && set -a && . ./.env >/dev/null && set +a && shift && exec "$@"' sh "$HSM_DEPLOY_DIR" "$@" </dev/null; }
+
+# 問主機要寫到哪裡：有 .env 就照它的 HSM_CONFIG（沒填跟 compose 一樣用 /opt/hsm/config），還沒有 .env 時用預設位置。
+# 也先確認 sudo 不用密碼：要密碼時 sudo test 會失敗，不能當成「還沒有 .env」。有任何問題就停，什麼都不改。
+# 設定 REMOTE_CONFIG（設定資料夾）與 REMOTE_ENV（1＝已有 .env）
+REMOTE_CONFIG="" REMOTE_ENV=""
+remote_target() {
+  [[ -z "$REMOTE_CONFIG" ]] || return 0
+  ssh_open "$1"
+  local out kind path
+  out="$({ declare -f denv; cat <<'REMOTE'; } | ssh "${SO[@]}" "$1" "HSM_DEPLOY_DIR='${DEPLOY_DIR}' bash -s"
+    sudo -n true 2>/dev/null </dev/null || { echo nosudo; exit 0; }
+    if sudo -n test -f "$HSM_DEPLOY_DIR/.env" </dev/null; then
+      c="$(denv sh -c 'printf %s "${HSM_CONFIG:-/opt/hsm/config}"')" || { echo badenv; exit 0; }
+      printf 'env %s\n' "$c"
+    else
+      echo "none /opt/hsm/config"
+    fi
+REMOTE
+)" || die "連不上 ${1}（ssh 失敗），什麼都沒有改"
+  read -r kind path <<<"$out"
+  case "$kind" in
+    env|none) ;;
+    nosudo) die "${1} 上的 sudo 要密碼（或這個帳號不能用 sudo）：放檔案、進閘道都要用不必輸入密碼的 sudo。什麼都沒有改" ;;
+    badenv) die "${1} 上的 ${DEPLOY_DIR}/.env 載入失敗（內容寫錯），什麼都沒有改" ;;
+    *) die "看不懂 ${1} 的回應：${out}" ;;
+  esac
+  # 路徑會放進遠端指令，只收單純的絕對路徑
+  [[ "$path" =~ ^/[A-Za-z0-9._/-]*$ ]] || die "${1} 的 ${DEPLOY_DIR}/.env 裡 HSM_CONFIG 要是絕對路徑，而且只能有英數與 . _ - /：${path}"
+  REMOTE_CONFIG="$path"
+  if [[ "$kind" == env ]]; then REMOTE_ENV=1; else REMOTE_ENV=0; fi
+}
+remote_config_line() {
+  if [[ "$REMOTE_ENV" == 1 ]]; then echo "主機的設定資料夾：${REMOTE_CONFIG}（${DEPLOY_DIR}/.env 的 HSM_CONFIG）"
+  else echo "主機的設定資料夾：${REMOTE_CONFIG}（主機上還沒有 ${DEPLOY_DIR}/.env，還沒部署，用預設位置）"; fi
+}
+remote_reload_note() {
+  if [[ "$REMOTE_ENV" == 1 ]]; then echo "reload 閘道並確認閘道讀到新的撤銷清單；之後的新連線照新的撤銷清單檢查"
+  else echo "還沒部署所以不 reload，閘道第一次啟動時讀到"; fi
+}
+
+# 把幾個 PEM 檔接成一個；前一個檔最後沒有換行時補一個，不然下一個檔的 BEGIN 會黏在 END 那一行，那份就讀不到
+cat_pem() { local f; for f in "$@"; do cat "$f"; [[ -z "$(tail -c 1 "$f")" ]] || echo; done; }
+
+# 整理成主機設定資料夾（.env 的 HSM_CONFIG，預設 /opt/hsm/config）底下的固定檔名：公開的憑證檔放 tls/，伺服器私鑰放 tls-keys/
+# （為什麼分開見 deploy/README.md「檔案放哪」）。--out 只整理到資料夾（交給有主機權限的維運人員），否則 scp 到主機並 reload 閘道。
+# 結束碼：0＝完成（或主機還沒部署，只放檔案）；2＝檔案已放上，但閘道沒有在執行；1＝失敗
 cmd_push() {
   need_ca client-ca
   local out="" host=""
   if [[ "${1:-}" == --out ]]; then out="${2:?用法：pki.sh push --out <資料夾>}"; else host="${1:?用法：pki.sh push <主機>|--out <資料夾>}"; fi
-  local stage; stage="$(mktemp -d)"
-  # 掛在腳本結束時：確認時回答不是 yes、ssh 失敗都是直接結束，不會走到函式返回。路徑現在就展開（結束時 stage 這個區域變數已經不在）
-  # shellcheck disable=SC2064
-  trap "rm -rf '$stage'" EXIT
+  local stage; stage="$(mktemp -d)"; CLEANUP+=("$stage")
   mkdir "$stage/tls" "$stage/tls-keys"
-  cp "$ROOT/client-ca/ca.crt" "$stage/tls/client-ca.pem"
-  cp "$ROOT/client-ca/crl.pem" "$stage/tls/client-ca.crl"
+  # 客戶自帶憑證：它們的 CA 憑證與撤銷清單放 ~/hsm-pki/extra/，一起併進信任清單
+  local pems=() crls=()
+  if compgen -G "$ROOT/extra/*.pem" >/dev/null; then pems=("$ROOT"/extra/*.pem); fi
+  if compgen -G "$ROOT/extra/*.crl" >/dev/null; then crls=("$ROOT"/extra/*.crl); fi
+  cat_pem "$ROOT/client-ca/ca.crt" ${pems[@]+"${pems[@]}"} > "$stage/tls/client-ca.pem"
+  cat_pem "$ROOT/client-ca/crl.pem" ${crls[@]+"${crls[@]}"} > "$stage/tls/client-ca.crl"
   local has_key=0
   if [[ -f "$ROOT/server-ca/issued/server-ip.crt" ]]; then
     cat "$ROOT/server-ca/issued/server-ip.crt" > "$stage/tls/server-ip.crt"
     install -m 600 "$ROOT/server-ca/private/server-ip.key" "$stage/tls-keys/server-ip.key"
     has_key=1
   fi
-  # 客戶自帶憑證：它們的 CA 憑證與撤銷清單放 ~/hsm-pki/extra/，一起併進信任清單
-  if compgen -G "$ROOT/extra/*.pem" >/dev/null; then cat "$ROOT"/extra/*.pem >> "$stage/tls/client-ca.pem"; fi
-  if compgen -G "$ROOT/extra/*.crl" >/dev/null; then cat "$ROOT"/extra/*.crl >> "$stage/tls/client-ca.crl"; fi
   chmod 644 "$stage"/tls/*
 
   if [[ -n "$out" ]]; then
     mkdir -p "$out/tls" "$out/tls-keys"; cp -p "$stage"/tls/* "$out/tls/"
     if (( has_key )); then cp -p "$stage"/tls-keys/* "$out/tls-keys/"; fi
     audit "push --out $out"
-    echo "已整理到 ${out}/tls 與 ${out}/tls-keys，交給有主機權限的維運人員放進主機的 /opt/hsm/config/ 底下同名的資料夾（步驟見 deploy/pki/README.md）"
+    echo "已整理到 ${out}/tls 與 ${out}/tls-keys，交給有主機權限的維運人員放進主機設定資料夾（.env 的 HSM_CONFIG，預設 /opt/hsm/config）底下同名的資料夾（步驟見 deploy/pki/README.md）"
     return
   fi
+  remote_target "$host"
+  local C="$REMOTE_CONFIG"
   if [[ $CONFIRMED == 0 ]]; then
     local srv="（沒有）"; [[ -f "$stage/tls/server-ip.crt" ]] && srv="$(cert_line "$stage/tls/server-ip.crt")"
-    confirm "放上 ${host} 的 /opt/hsm/config/tls/：$(cd "$stage/tls" && echo *)" \
-      "放上 ${host} 的 /opt/hsm/config/tls-keys/：$( (( has_key )) && echo server-ip.key || echo （沒有）)" \
+    confirm "$(remote_config_line)" \
+      "放上 ${host} 的 ${C}/tls/：$(cd "$stage/tls" && echo *)" \
+      "放上 ${host} 的 ${C}/tls-keys/：$( (( has_key )) && echo server-ip.key || echo （沒有）)" \
       "伺服器憑證：${srv}" \
       "撤銷清單下次更新：$(crl_next_update)" \
-      "主機上原本的檔案留一份 .bak；閘道設定檢查通過才 reload，現有連線不中斷"
+      "主機上原本的檔案留一份 .bak；閘道設定檢查通過才 reload，現有連線不中斷" \
+      "之後：$(remote_reload_note)"
   fi
-  # 只用一般 ssh，連線方式由 ~/.ssh/config 決定；共用一條連線，金鑰有密碼的話只問一次
-  local cm; cm="$(mktemp -d)"
-  local so=(-o ControlMaster=auto -o ControlPath="$cm/cm" -o ControlPersist=60)
-  ssh "${so[@]}" "$host" 'rm -rf ~/hsm-tls-incoming && mkdir -p ~/hsm-tls-incoming'
-  scp -q -r "${so[@]}" "$stage"/tls "$stage"/tls-keys "$host":hsm-tls-incoming/
-  # 部署資料夾由本機帶過去（heredoc 裡的變數在遠端展開）；Docker 或 Podman、要疊哪些 compose 檔都看那裡的 .env
-  ssh "${so[@]}" "$host" "HSM_DEPLOY_DIR='${HSM_DEPLOY_DIR:-/opt/hsm/deploy}' bash -s" <<'REMOTE'
+  ssh "${SO[@]}" "$host" 'rm -rf ~/hsm-tls-incoming && mkdir -p ~/hsm-tls-incoming'
+  scp -q -r "${SO[@]}" "$stage"/tls "$stage"/tls-keys "$host":hsm-tls-incoming/
+  # 剛放上的撤銷清單的 SHA-256，reload 後跟閘道容器裡讀到的比對
+  local crl_sha; crl_sha="$(openssl dgst -sha256 -r "$stage/tls/client-ca.crl" | cut -d' ' -f1)"
+  # 變數由本機帶過去（heredoc 裡的變數在遠端展開）；Docker 或 Podman、要疊哪些 compose 檔都看那裡的 .env
+  local rc=0
+  { declare -f denv; cat <<'REMOTE'; } | ssh "${SO[@]}" "$host" "HSM_DEPLOY_DIR='${DEPLOY_DIR}' C='${C}' HAS_ENV='${REMOTE_ENV}' CRL_SHA='${crl_sha}' bash -s" || rc=$?
     set -e
-    C=/opt/hsm/config
+    # 舊私鑰的備份不留在主機上：不管結果如何，結束時都用覆寫刪除（下面要換回舊檔時，先換回再刪）
+    trap 'sudo find "$C/tls-keys" -maxdepth 1 -name "*.key.bak" -exec shred -u {} + 2>/dev/null || true' EXIT
     # 已存在就不建，免得主機稽核留 success=no。tls-keys/ 只有 root 與閘道的群組（101）進得去，下面看它裡面的檔都要 sudo
-    [ -d $C/tls ] || sudo install -d -m 755 $C/tls
-    [ -d $C/tls-keys ] || sudo install -d -m 750 -o root -g 101 $C/tls-keys
+    [ -d "$C/tls" ] || sudo install -d -m 755 "$C/tls"
+    [ -d "$C/tls-keys" ] || sudo install -d -m 750 -o root -g 101 "$C/tls-keys"
+    backed=""
     for d in tls tls-keys; do
       for f in ~/hsm-tls-incoming/$d/*; do
         if [ ! -f "$f" ]; then continue; fi
         b="$C/$d/$(basename "$f")"
-        if sudo test -f "$b"; then sudo cp -p "$b" "$b.bak"; fi
+        if sudo test -f "$b"; then sudo cp -p "$b" "$b.bak"; backed="$backed $b"; fi
         if [ $d = tls-keys ]; then sudo install -m 600 -o 101 -g 101 "$f" "$b"; else sudo install -m 644 "$f" "$b"; fi
       done
     done
-    # 暫放的私鑰跟下面舊私鑰的備份一樣用覆寫刪除
+    # 暫放的私鑰跟舊私鑰的備份一樣用覆寫刪除
     for k in ~/hsm-tls-incoming/tls-keys/*; do if [ -f "$k" ]; then shred -u "$k"; fi; done
     rm -rf ~/hsm-tls-incoming
-    # 第一次啟動前還沒有閘道，檔案放好就好，閘道起來時會讀到
-    gw() { sudo sh -c 'cd "$1" && set -a && . ./.env && set +a && shift && exec ${HSM_COMPOSE:-docker compose} exec -T gateway "$@"' sh "$HSM_DEPLOY_DIR" "$@" </dev/null; }
-    if [ -f "$HSM_DEPLOY_DIR/.env" ] && gw true 2>/dev/null; then
-      gw nginx -t
-      gw nginx -s reload
-    else
-      echo "主機上的閘道還沒啟動，略過 reload"
+    if [ "$HAS_ENV" != 1 ]; then
+      # 還沒部署：檔案放好就好，閘道第一次啟動時會讀到
+      echo "主機上還沒有 $HSM_DEPLOY_DIR/.env（還沒部署），檔案已放在 ${C}，閘道第一次啟動時會讀到；這次不 reload、不比對撤銷清單"
+      exit 0
     fi
-    # 換上新的才刪舊私鑰的備份（檢查失敗時上面就停了，備份還在）；舊私鑰不留在主機上
-    sudo find $C/tls-keys -maxdepth 1 -name '*.key.bak' -exec shred -u {} +
+    compose() { denv sh -c 'exec ${HSM_COMPOSE:-docker compose} "$@"' sh "$@"; }
+    # 先分清楚「閘道沒有在執行」與「compose 本身跑不起來」：前者 ps 成功但沒有閘道容器
+    if ! ids="$(compose ps -q gateway)"; then
+      echo "pki.sh：檔案已放在 ${C}，但照 $HSM_DEPLOY_DIR/.env 的 HSM_COMPOSE 跑不了 compose（HSM_COMPOSE 填錯，或 compose 檔有問題），找不到閘道。新的撤銷清單還沒生效" >&2
+      exit 1
+    fi
+    if [ -z "$ids" ]; then
+      echo "pki.sh：檔案已放在 ${C}，閘道沒有在執行，啟動時會讀到；這次沒有 reload、沒有比對撤銷清單" >&2
+      exit 2
+    fi
+    gw() { compose exec -T gateway "$@"; }
+    if ! gw true >/dev/null; then
+      echo "pki.sh：檔案已放在 ${C}，但進不了 gateway 容器，新的撤銷清單還沒生效" >&2
+      exit 1
+    fi
+    if ! gw nginx -t; then
+      # 換回原本的檔案，閘道重啟或自動 reload 時才不會讀到壞掉的檔案；原本沒有的檔案留著
+      for b in $backed; do sudo cp -p "$b.bak" "$b"; done
+      echo "pki.sh：閘道設定檢查（nginx -t）沒過，沒有 reload，已把 ${C} 裡換掉的檔案換回原本的；閘道照舊用已經載入的那一份" >&2
+      exit 1
+    fi
+    gw nginx -s reload
+    got="$(gw cat /etc/nginx/tls/client-ca.crl | sha256sum | cut -d' ' -f1)"
+    if [ "$got" != "$CRL_SHA" ]; then
+      echo "pki.sh：閘道讀到的撤銷清單跟剛放上 $C/tls/ 的不同，新的撤銷清單沒有生效、被撤銷的憑證可能還連得進來。多半是閘道掛的不是這個資料夾：改過 .env 的 HSM_CONFIG 之後閘道沒有重建（compose up -d 重建後再 push 一次）" >&2
+      exit 1
+    fi
+    echo "閘道已 reload，讀到的撤銷清單跟剛放上的相同"
 REMOTE
-  ssh "${so[@]}" -O exit "$host" >/dev/null 2>&1 || true; rm -rf "$cm"
-  audit "push $host crl-next-update=$(crl_next_update)"
-  echo "已放上 ${host}；撤銷清單下次更新：$(crl_next_update)"
+  # 主機上的檔案可能已經換了，不管結果如何都記一筆
+  local result
+  case $rc in 0) result=ok ;; 2) result=gateway-not-running ;; *) result="failed(exit $rc)" ;; esac
+  audit "push $host config=$C result=$result crl-sha256=$crl_sha crl-next-update=$(crl_next_update)"
+  case $rc in
+    0) echo "已放上 ${host} 的 ${C}；撤銷清單下次更新：$(crl_next_update)" ;;
+    2) echo "pki.sh：已放上 ${host} 的 ${C}，但閘道沒有在執行，還沒 reload；閘道啟動時會讀到（結束碼 2）" >&2; exit 2 ;;
+    *) die "放上 ${host} 沒有完成（原因見上面），新的撤銷清單沒有生效" ;;
+  esac
 }
 
 fingerprint() { openssl x509 -in "$1" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d :; }
@@ -258,9 +361,11 @@ case "${1:-}" in
   revoke <名稱> [主機]            撤銷客戶端憑證並重產撤銷清單；給了主機就順便放上去並 reload
   crl                             重簽撤銷清單（有效 1 年，每年一次）
   status                          列出發過的憑證、到期日、撤銷清單下次更新
-  push <主機> | --out <資料夾>    放上主機並 reload 閘道（HSM_DEPLOY_DIR 可改主機上的部署資料夾）；或只整理檔案交給有主機權限的維運人員
+  push <主機> | --out <資料夾>    放上主機設定資料夾（照主機 .env 的 HSM_CONFIG）並 reload 閘道、確認閘道讀到新的撤銷清單；
+                                  或只整理檔案交給有主機權限的維運人員。結束碼 2：檔案已放上但閘道沒有在執行
 CA 資料夾：$HSM_PKI_DIR（預設 ~/hsm-pki）；每次操作記在其中的 audit.log
 CA 名稱：$HSM_PKI_CA_NAME（預設 BSOS Key Manager），init 時寫進 CA 憑證，之後不能改
+主機上的部署資料夾：$HSM_DEPLOY_DIR（預設 /opt/hsm/deploy），push 讀那裡的 .env
 會改東西的指令先列出要做什麼，輸入 yes 才執行；腳本自動呼叫時設 HSM_PKI_YES=1 略過
 EOF
   [[ -z "${1:-}" ]] || exit 1 ;;
