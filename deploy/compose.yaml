@@ -57,6 +57,8 @@ services:
       # mode 不生效，閘道（uid 101）寫不進去。映像檔裡沒有的路徑才吃得到 mode；要寫明 1777：Podman 不寫時新建的容器是 1777，
       # 容器重啟（當掉自動重啟、重開機）後卻變成 1755，閘道寫不進去就沒有聽任何埠
       - /etc/nginx/rendered:mode=1777
+      # 祕密掛在 /run/secrets/ 底下，原因見後端那段
+      - /run/secrets:mode=0755
     secrets:
       - gateway_secret.conf
     # 客戶 API 與後台的埠都在聽：設定代入失敗時 nginx 照樣起得來，只是沒有站台，容器看起來仍是 running
@@ -115,11 +117,18 @@ services:
       CUSTODY_HEALTH_NTPSERVER: ${HSM_NTP_SERVER:-}
     tmpfs:
       - /tmp
+      # compose 把每個祕密單檔掛到 /run/secrets/<名稱>。RHEL 系的 Podman 自己也會在 /run/secrets 掛一份（containers-common 的
+      # mounts.conf，放訂閱用的檔案），容器唯讀時那一份也是唯讀，建不出掛載點，容器起不來。
+      # 自己掛一個 tmpfs，Podman 就不掛它的；0755 讓容器的使用者不能在這裡多放檔案。Docker 一樣能用
+      - /run/secrets:mode=0755
     volumes:
       # 公開的憑證檔，整個資料夾唯讀掛進來（私鑰在 tls-keys/，不給後端）：換了檔案下一次檢查就讀到新的
       - ${HSM_CONFIG:-/opt/hsm/config}/tls:/opt/hsm/config/tls:ro,z
       # 量資料磁碟用量的位置，跟資料庫在同一個儲存上；裡面不放東西
       - ${HSM_DATA:-/opt/hsm/data}/health:/opt/hsm/data/health:ro,z
+    # CUSTODY_APP_PASSWORD 資料庫也要讀：檔案的群組是資料庫的 999（見 deploy/README.md「祕密」），後端加入這個群組才讀得到
+    group_add:
+      - "999"
     secrets:
       - CUSTODY_APP_PASSWORD
       - CUSTODY_ADMIN_TOTP_KEY
@@ -142,6 +151,7 @@ services:
         ipv4_address: ${HSM_NET_PREFIX:-172.30}.2.20
 
   postgres:
+    # 這個映像檔的資料庫使用者與群組是 999：祕密檔的群組（deploy/README.md「祕密」）與後端、migrate 的 group_add: "999" 都靠它，換映像檔時要確認
     image: docker.io/library/postgres:18@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
     restart: unless-stopped
     security_opt:
@@ -195,6 +205,9 @@ services:
     environment:
       CUSTODY_DB_URL: jdbc:postgresql://${HSM_NET_PREFIX:-172.30}.2.40:5432/custody
       CUSTODY_OWNER_USER: custody_owner
+    # CUSTODY_OWNER_PASSWORD 資料庫也要讀，原因同後端的 group_add
+    group_add:
+      - "999"
     secrets:
       - CUSTODY_OWNER_PASSWORD
     depends_on:

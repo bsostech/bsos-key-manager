@@ -44,3 +44,16 @@ Nothing has been released yet. The first release will be 0.0.1.
 - Demo mode: the admin console with the backend, the HSM and the customer API simulated in the browser.
 - Customer API documentation, an OpenAPI 3.1 specification and an example client.
 - `GET /v1/ping` also returns the service version (`version`) and where the keys are stored (`keyStore`: the manufacturer, model and firmware version the HSM reported at the last health check), so a connected system can show what it is talking to.
+
+### Changed
+
+- Host setup needs fewer packages. `acl`, `policycoreutils-python-utils` and `chrony` are no longer needed. Secret files use ownership and mode only (`root:<group>`, 0440). The two passwords that the database shares with the backend and with migrate belong to group 999, and those two containers join it through `group_add`. SELinux labels come from a CIL module loaded with `semodule` (`host/hsm-signing.cil`).
+- `host/install.sh` runs all of its checks that stop it before it changes the host: a container runtime and compose, `HSM_BLOCK_METADATA` and `HSM_HOST_AUDIT` set to `on` or `off`, `nft` when metadata blocking is on, the host audit tools when host audit is on, and the private key when a domain certificate is present. When the clock is not synchronised, the SELinux module fails to load, the audit rules do not take effect or an in-memory secrets directory is outside `/run/hsm`, it warns and goes on, and lists all warnings again at the end. Other unexpected command failures still stop it.
+- The host audit packages (`audit-rules` on RHEL 10, `auditd` on Ubuntu) are still required by default. Hosts whose baseline already audits the configuration and secrets can set `HSM_HOST_AUDIT=off`; `host/install.sh` then skips the audit rules, removes rules it installed before, and shows a note at the end.
+- Hosts outside a cloud can set `HSM_BLOCK_METADATA=off` to skip blocking the metadata address. `host/install.sh` then removes a block it installed before.
+- Hosts deployed before this change keep working with their ACLs and `semanage` rules; `deploy/README.md` describes how to tidy them up.
+
+### Fixed
+
+- On RHEL-family Podman (seen on AlmaLinux 10), the backend and the gateway did not start with a read-only root filesystem. Podman mounts its own read-only `/run/secrets` from `mounts.conf`, so the per-secret mount points could not be created. Both containers now mount a tmpfs at `/run/secrets`.
+- `deploy/local/verify.sh` reported false failures on long database logs: `compose logs | grep -q` under `pipefail` got SIGPIPE. It now reads the logs into a variable first.
