@@ -14,13 +14,14 @@ Issues and pull requests can be written in English or Traditional Chinese.
 
 ## Development setup
 
-You need JDK 25, Node.js 24 and Docker. The backend tests use Testcontainers to start PostgreSQL and SQL Server, and run once on each.
+You need JDK 25, Node.js 24 and Docker. The backend tests use Testcontainers to start PostgreSQL and SQL Server, and run once on each. `deploy/pki/test.sh` (offline test of `pki.sh`) needs easy-rsa 3.2 or later and openssl.
 
 ```bash
 # Build and test
 (cd backend && ./mvnw test)
 (cd frontend && npm install && npm run build && npm run build:demo && npm run check:phone)
 (cd tools/example-client && npm install && npm test)
+deploy/pki/test.sh
 tools/check-version.sh
 
 # Admin console in demo mode, no backend needed: http://localhost:5187
@@ -65,7 +66,7 @@ You may use AI tools to write code and documentation. Whoever submits the change
 
 ## How pull requests are merged
 
-Continuous integration runs the backend tests, the frontend builds, the example client's tests and the version check on every pull request. A maintainer reviews the pull request and may ask for changes, then merges it once it is approved and the checks pass.
+Continuous integration runs the backend tests, the frontend builds, the example client's tests, `deploy/pki/test.sh` (offline test of `pki.sh`) and the version check on every pull request. A maintainer reviews the pull request and may ask for changes, then merges it once it is approved and the checks pass.
 
 ## License
 

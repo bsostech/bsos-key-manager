@@ -1,6 +1,6 @@
 name: ci
 
-# 每個 PR 與 main 的每次 push 都跑：後端測試、前端建置、範例程式的測試、版本號對不對得上。
+# 每個 PR 與 main 的每次 push 都跑：後端測試、前端建置、範例程式的測試、deploy/pki/test.sh（pki.sh 的離線測試）、版本號對不對得上。
 # 這個 repo 收外部的 PR，所以 token 只給讀取權限，action 都釘在 commit SHA（tag 可以被改指到別的 commit）。
 # 每個 job 都只在公開的 repo 跑；repo 還是私有的時候不跑，檢查在本機做（指令見 CONTRIBUTING.md）。
 
@@ -63,6 +63,24 @@ jobs:
           cache-dependency-path: tools/example-client/package-lock.json
       - run: npm ci
       - run: npm test
+
+  pki:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    env:
+      # 兩個一起改：檢查碼是這個版本的 EasyRSA-<版本>.tgz 的 SHA-256
+      EASYRSA_VERSION: 3.2.7
+      EASYRSA_SHA256: 308743bc9fe871b902d47dbe98d749daff3a05b27531684f02625ce7208d4598
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # pki.sh 要 easy-rsa 3.2 以上，Ubuntu 的 apt 只有 3.1：從官方 release 下載固定版本，核對檢查碼才用
+      - run: |
+          curl -fsSLo "$RUNNER_TEMP/easyrsa.tgz" "https://github.com/OpenVPN/easy-rsa/releases/download/v${EASYRSA_VERSION}/EasyRSA-${EASYRSA_VERSION}.tgz"
+          echo "${EASYRSA_SHA256}  $RUNNER_TEMP/easyrsa.tgz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/easyrsa"
+          tar -xzf "$RUNNER_TEMP/easyrsa.tgz" -C "$RUNNER_TEMP/easyrsa" --strip-components=1
+          echo "$RUNNER_TEMP/easyrsa" >> "$GITHUB_PATH"
+      - run: deploy/pki/test.sh
 
   version:
     if: ${{ !github.event.repository.private }}
