@@ -128,13 +128,24 @@ else
   echo "ok    閘道的 tls/ 裡沒有私鑰"
 fi
 
+echo "== 資料庫與後端、migrate 共用的密碼靠群組 999（本機的祕密檔是 644，這裡只驗 group_add 的前提，不驗檔案權限）"
+# 資料庫的程序（PID 1，映像檔以 root 啟動後用 gosu 換成 postgres）
+pgid="$("$HERE/compose.sh" exec -T postgres stat -c %u:%g /proc/1 2>&1)"
+if [[ "$pgid" == 999:999 ]]; then echo "ok    資料庫以 uid 999、gid 999 執行"; else echo "FAIL  資料庫不是以 999:999 執行：${pgid:0:120}"; fail=1; fi
+bgroups="$("$HERE/compose.sh" exec -T backend id -G 2>&1)"
+if [[ " $bgroups " == *" 999 "* ]]; then echo "ok    後端的群組有 999（${bgroups}）"; else echo "FAIL  後端的群組沒有 999：${bgroups:0:120}"; fail=1; fi
+# migrate 跑完就結束了，另起一個同設定的容器看群組（compose run 的進度訊息在 stderr，不收）
+mgroups="$("$HERE/compose.sh" run --rm --no-deps -T --entrypoint id migrate -G 2>/dev/null)"
+if [[ " $mgroups " == *" 999 "* ]]; then echo "ok    migrate 的群組有 999（${mgroups}）"; else echo "FAIL  migrate 的群組沒有 999：${mgroups:-compose run 沒有輸出}"; fail=1; fi
+
 echo "== 資料庫稽核：擁有者停用觸發器再改一筆（交易最後撤銷，不動到資料）"
 mark="verify-$(date +%s)"
 "$HERE/compose.sh" exec -T -e PGPASSWORD="$(cat config/secrets/CUSTODY_OWNER_PASSWORD)" postgres psql -h 127.0.0.1 -U custody_owner -d custody -q \
   -c "begin" -c "alter table custody.call_log disable trigger trg_call_log_no_update" \
   -c "update custody.call_log set summary = '$mark' where seq = -1" -c "rollback" >/dev/null 2>&1
-pglog="$("$HERE/compose.sh" logs postgres 2>/dev/null | grep 'user=custody_owner')"
-if grep -q "disable trigger trg_call_log_no_update" <<<"$pglog" && grep -q "summary = '$mark'" <<<"$pglog"; then
+# 日誌先整段存起來再找：pipefail 下接 grep -q 時，grep 找到就結束，日誌長的話 compose logs 會被 SIGPIPE 中斷，整條算失敗
+pglog="$("$HERE/compose.sh" logs postgres 2>/dev/null)"
+if grep -q "user=custody_owner .*disable trigger trg_call_log_no_update" <<<"$pglog" && grep -q "user=custody_owner .*summary = '$mark'" <<<"$pglog"; then
   echo "ok    稽核紀錄有停用觸發器與修改兩句"
 else
   echo "FAIL  稽核紀錄缺停用觸發器或修改"; fail=1
@@ -149,7 +160,8 @@ if [[ "$(psql_app "select caller from custody.call_log_purge_log order by seq de
 else
   echo "FAIL  清理紀錄沒有這一次"; fail=1
 fi
-if "$HERE/compose.sh" logs postgres 2>/dev/null | grep -q 'user=custody_app .*LOG:  call_log_purge: deleted'; then
+pglog="$("$HERE/compose.sh" logs postgres 2>/dev/null)"
+if grep -q 'user=custody_app .*LOG:  call_log_purge: deleted' <<<"$pglog"; then
   echo "ok    資料庫日誌有清理的那一行"
 else
   echo "FAIL  資料庫日誌沒有清理的那一行"; fail=1

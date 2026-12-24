@@ -1,0 +1,10 @@
+; SELinux 檔案標籤：host/install.sh 以 semodule -i 載入（模組名稱 hsm-signing），取代 semanage fcontext，不必裝 policycoreutils-python-utils。
+; 載入後 restorecon 與整台重新標籤（autorelabel）都會標成 container_file_t。為什麼是這三個位置見 deploy/README.md「SELinux」：
+;   /opt/hsm/config  certbot 寫網域憑證與 letsencrypt/：只靠 compose 的 :z 的話，restorecon 之後要等容器重啟才寫得進去
+;   /opt/hsm/data    資料庫寫入，原因同上
+;   /run/hsm         祕密放記憶體（HSM_SECRETS_DIR=/run/hsm/secrets）時：/run 底下預設是 var_run_t，容器讀不到
+; /run 與 /var/run 是同一個位置，不同版本的規則只認其中一種寫法（AlmaLinux 10 只認 /run），兩種都寫
+(filecon "/opt/hsm/config(/.*)?" any (system_u object_r container_file_t ((s0) (s0))))
+(filecon "/opt/hsm/data(/.*)?" any (system_u object_r container_file_t ((s0) (s0))))
+(filecon "/run/hsm(/.*)?" any (system_u object_r container_file_t ((s0) (s0))))
+(filecon "/var/run/hsm(/.*)?" any (system_u object_r container_file_t ((s0) (s0))))

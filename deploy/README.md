@@ -148,27 +148,27 @@ ALLOW
 
 ### 3. 放祕密
 
-每個祕密一個檔，放進 `HSM_SECRETS_DIR`。值自己產生，不要經過聊天或文件。檔名、給哪個容器使用者讀，對照「參考」的「祕密」表：
+每個祕密一個檔，放進 `HSM_SECRETS_DIR`。值自己產生，不要經過聊天或文件。檔名、檔案的群組（讀它的容器），對照「參考」的「祕密」表：
 
 ```bash
 D=/opt/hsm/config/secrets
 install -d -m 700 "$D"; umask 077
-put() { cat > "$D/$1"; chown root:root "$D/$1"; chmod 0440 "$D/$1"; setfacl -m "$2" "$D/$1"; }   # 名稱、讀它的容器使用者
-openssl rand -hex 24 | tr -d '\n' | put POSTGRES_PASSWORD g:999:r
-openssl rand -hex 24 | tr -d '\n' | put CUSTODY_OWNER_PASSWORD g:999:r,g:10002:r
-openssl rand -hex 24 | tr -d '\n' | put CUSTODY_APP_PASSWORD g:999:r,g:10001:r
-openssl rand -hex 24 | tr -d '\n' | put CUSTODY_READONLY_PASSWORD g:999:r
-openssl rand -base64 32 | tr -d '\n' | put CUSTODY_ADMIN_TOTP_KEY g:10001:r
-openssl rand -hex 32 | tr -d '\n' | put CUSTODY_GATEWAY_SHARED_SECRET g:10001:r
-openssl rand -hex 12 | tr -d '\n' | put CUSTODY_ADMIN_INITIAL_PASSWORD g:10001:r   # 第一次登入後清空（見第 8 步）；自己設的話至少 12 碼、同時有英文字母與數字，不合規則後端不會啟動
+put() { cat > "$D/$1"; chown "root:$2" "$D/$1"; chmod 0440 "$D/$1"; }   # 名稱、檔案的群組
+openssl rand -hex 24 | tr -d '\n' | put POSTGRES_PASSWORD 999
+openssl rand -hex 24 | tr -d '\n' | put CUSTODY_OWNER_PASSWORD 999      # 資料庫與 migration 都讀：migration 容器加入了群組 999
+openssl rand -hex 24 | tr -d '\n' | put CUSTODY_APP_PASSWORD 999        # 資料庫與後端都讀：後端容器加入了群組 999
+openssl rand -hex 24 | tr -d '\n' | put CUSTODY_READONLY_PASSWORD 999
+openssl rand -base64 32 | tr -d '\n' | put CUSTODY_ADMIN_TOTP_KEY 10001
+openssl rand -hex 32 | tr -d '\n' | put CUSTODY_GATEWAY_SHARED_SECRET 10001
+openssl rand -hex 12 | tr -d '\n' | put CUSTODY_ADMIN_INITIAL_PASSWORD 10001   # 第一次登入後清空（見第 8 步）；自己設的話至少 12 碼、同時有英文字母與數字，不合規則後端不會啟動
 # 閘道讀的是同一個共用祕密寫成的一行 nginx 設定
-printf 'proxy_set_header X-Gateway-Secret "%s";\n' "$(cat "$D/CUSTODY_GATEWAY_SHARED_SECRET")" | put gateway_secret.conf g:101:r
+printf 'proxy_set_header X-Gateway-Secret "%s";\n' "$(cat "$D/CUSTODY_GATEWAY_SHARED_SECRET")" | put gateway_secret.conf 101
 # 接 Luna HSM 才會用到的兩個（疊 compose.luna.yaml 時才掛進後端容器）。現在先放空檔把權限設好，第 7 步再覆寫內容
-: | put CUSTODY_HSM_PIN g:10001:r
-: | put HSM_LUNA_CLIENT_KEY g:10001:r
+: | put CUSTODY_HSM_PIN 10001
+: | put HSM_LUNA_CLIENT_KEY 10001
 ```
 
-`setfacl` 在 `acl` 套件裡。資料庫的四個密碼只在資料庫**第一次初始化**時用；之後要換，照「參考」的「換祕密」先在資料庫改再換檔案。`CUSTODY_ADMIN_TOTP_KEY` 不能換。
+只用擁有者與權限，不用 ACL（不必裝 `acl`）。資料夾 700，主機上 root 以外的帳號讀不到裡面的檔案。資料庫的四個密碼只在資料庫**第一次初始化**時用；之後要換，照「參考」的「換祕密」先在資料庫改再換檔案。`CUSTODY_ADMIN_TOTP_KEY` 不能換。
 
 ### 4. 放憑證
 
@@ -217,7 +217,7 @@ curl -sk https://127.0.0.1/v1/ping                # 沒帶憑證，要回 403 CL
 docker compose logs backend | grep 'hsm-health 檢查完成'          # 每日系統檢查的第一次，後端開始接請求之前就跑完
 ```
 
-**Podman**（實測 Podman 5.8、Docker Compose 5.8，AlmaLinux 9，以 root 執行、SELinux enforcing）：`.env` 的 `HSM_CLI` 改成 `podman`、`HSM_COMPOSE` 改成 `"podman compose"`，先建映像檔再啟動，上面的 `docker compose` 都換成 `podman compose`：
+**Podman**（實測 Podman 5.8、Docker Compose 5.8，AlmaLinux 9；Podman 6.1、Docker Compose 5.8，AlmaLinux 10.3；都以 root 執行、SELinux enforcing）：`.env` 的 `HSM_CLI` 改成 `podman`、`HSM_COMPOSE` 改成 `"podman compose"`，先建映像檔再啟動，上面的 `docker compose` 都換成 `podman compose`：
 
 ```bash
 deploy/build.sh                   # 從倉庫拉映像檔的不用
@@ -304,7 +304,7 @@ docker compose up -d --force-recreate --no-deps backend
 ```bash
 D=/opt/hsm/config/secrets        # 祕密放別處時換成 HSM_SECRETS_DIR 的值
 umask 077; openssl rand -hex 12 | tr -d '\n' > "$D/CUSTODY_BACKUP_ADMIN_INITIAL_PASSWORD"
-chown root:root "$D/CUSTODY_BACKUP_ADMIN_INITIAL_PASSWORD"; chmod 0440 "$D/CUSTODY_BACKUP_ADMIN_INITIAL_PASSWORD"; setfacl -m g:10001:r "$D/CUSTODY_BACKUP_ADMIN_INITIAL_PASSWORD"
+chown root:10001 "$D/CUSTODY_BACKUP_ADMIN_INITIAL_PASSWORD"; chmod 0440 "$D/CUSTODY_BACKUP_ADMIN_INITIAL_PASSWORD"
 docker compose up -d --force-recreate --no-deps backend
 ```
 
@@ -331,8 +331,8 @@ docker compose up -d --force-recreate --no-deps backend
 
 ```bash
 D=/opt/hsm/config/secrets        # 祕密放別處時換成 HSM_SECRETS_DIR 的值
-put() { cat > "$D/$1"; chown root:root "$D/$1"; chmod 0440 "$D/$1"; setfacl -m "$2" "$D/$1"; }
-read -rsp 'SMTP 密碼（不需要認證就直接按 Enter）：' P && printf '%s' "$P" | put CUSTODY_MAIL_SMTP_PASSWORD g:10001:r; unset P
+put() { cat > "$D/$1"; chown "root:$2" "$D/$1"; chmod 0440 "$D/$1"; }
+read -rsp 'SMTP 密碼（不需要認證就直接按 Enter）：' P && printf '%s' "$P" | put CUSTODY_MAIL_SMTP_PASSWORD 10001; unset P
 ```
 
 ④ `.env` 的 `COMPOSE_FILE` 加上 `compose.mail.yaml`，並填 `HSM_MAIL_SMTP_*`：
@@ -382,10 +382,17 @@ read -rsp 'SMTP 密碼（不需要認證就直接按 Enter）：' P && printf '%
 
 下面是容器管不到、要由你的環境做到的事。一台 Linux 主機的參考做法集中在 `host/install.sh`，在第 5 步填好 `.env` 之後、第 6 步啟動之前跑一次，之後改了 `.env` 或升版再跑：它假設部署檔在 `/opt/hsm/deploy`、設定與資料在 `/opt/hsm` 底下，以 root 跑、讀 `/opt/hsm/deploy/.env`，重跑結果相同。用 Kubernetes 或其他平台時照要求用平台自己的方式做。
 
-參考做法需要的套件：
+參考做法要另外裝的套件（實測 Ubuntu 24.04.5 與 AlmaLinux 10.3 的雲端映像檔）：
 
-- Ubuntu 24.04：`docker.io docker-compose-v2 docker-buildx auditd acl nftables chrony`（`docker-buildx` 是從原始碼建映像檔才需要）。
-- RHEL 10：`podman audit audit-rules acl policycoreutils-python-utils nftables chrony`，加上 Docker 套件庫的 `docker-compose-plugin`（見第 1 步）。
+- Ubuntu 24.04：`docker.io docker-compose-v2`，從原始碼建映像檔再加 `docker-buildx`。`nftables` 映像檔已經有，沒有的話也要裝。
+- RHEL 10：`podman`，加上 Docker 套件庫的 `docker-compose-plugin`（見第 1 步）。`nftables` 與 `container-selinux` 會跟著 `podman` 裝。
+- 主機稽核：Ubuntu 的 `auditd`、RHEL 10 的 `audit-rules`（`audit` 映像檔已經有，`augenrules`、`auditctl` 在 `audit-rules` 裡）。銀行主機的基準設定已經做到「設定與祕密的異動要留紀錄」、`.env` 設了 `HSM_HOST_AUDIT=off` 時不用裝。
+
+不用裝 `acl`（祕密只用擁有者與權限，見第 3 步）、`policycoreutils-python-utils`（SELinux 標籤用 `semodule` 載入，見「SELinux」）、`chrony`（用主機原本的校時服務，見「校時」）。
+
+`host/install.sh` 在改主機之前先檢查，不過就中止：找不到 `HSM_CLI` 的容器執行環境或 `HSM_COMPOSE` 不能用、`HSM_BLOCK_METADATA` 或 `HSM_HOST_AUDIT` 不是 `on`／`off`、要擋中繼資料卻沒有 `/usr/sbin/nft`、要留主機稽核（`HSM_HOST_AUDIT` 預設 `on`）卻沒有稽核工具、有網域憑證卻沒有私鑰。其他的（時鐘沒同步、SELinux 標籤模組載入失敗、稽核規則沒生效、記憶體裡的祕密資料夾不在 `/run/hsm` 底下）印警告、繼續做完，最後再把所有警告與注意事項（例如 `HSM_HOST_AUDIT=off`）列一次；也都進 journald（`journalctl -t hsm-deploy`）。預期外的指令失敗照樣中止。
+
+**這次改版之前部署的主機**：舊的設定照樣能用，不整理也可以。要整理成新的做法：祕密檔照「祕密」表 `chown root:<群組>`，有 `setfacl` 的話再 `setfacl -b` 拿掉舊的 ACL；之前用 `semanage fcontext` 加的標籤規則留著無妨，要拿掉的話（有裝 `semanage` 才需要）`semanage fcontext -d '/opt/hsm/config(/.*)?'`、`semanage fcontext -d '/opt/hsm/data(/.*)?'`。
 
 ### 資料要放在會留下來的儲存上
 
@@ -409,7 +416,7 @@ Docker 對外開的埠不經過主機的 firewalld／ufw，所以要靠主機以
 
 ### 校時
 
-主機要校時，來源用環境裡的 NTP（雲端主機通常已預設好，機房指向內部的 NTP）。資料庫容器和後端都用主機的時鐘，紀錄表的時間戳由資料庫產生，所以對準的是同一個來源。參考做法：chrony，用 `chronyc tracking` 確認。
+主機要校時，來源用環境裡的 NTP（雲端主機通常已預設好，機房指向內部的 NTP）。資料庫容器和後端都用主機的時鐘，紀錄表的時間戳由資料庫產生，所以對準的是同一個來源。用哪個校時服務都可以：RHEL 預設的 chrony、Ubuntu 預設的 systemd-timesyncd 都行，不必另外裝。`host/install.sh` 看 `timedatectl show -p NTPSynchronized --value`，不是 `yes` 就警告。
 
 HSM 也指向同一個來源；HSM 不是自己管的時候，它的時間由對方的設備決定，簽名紀錄與呼叫紀錄的時間一律以資料庫為準，不用 HSM 的時間。
 
@@ -419,19 +426,25 @@ HSM 也指向同一個來源；HSM 不是自己管的時候，它的時間由對
 
 誰在什麼時候改了設定、憑證、祕密與部署檔，要查得到。參考做法：`host/install.sh` 載入 auditd 規則（`host/audit-hsm.rules`），細節見「日誌」的「主機上的稽核」。
 
+主機沒有稽核規則的工具（`/etc/audit/rules.d`、`augenrules`、`auditctl`；Ubuntu 沒裝 `auditd`、RHEL 10 沒裝 `audit-rules`）時，`host/install.sh` 在改主機之前就中止。銀行主機的基準設定（自己的稽核或 EDR 工具）已經做到同樣的監看範圍時，`.env` 設 `HSM_HOST_AUDIT=off`：`host/install.sh` 不裝規則、之前裝過的（`/etc/audit/rules.d/hsm.rules`）拿掉，結束時列一行注意事項。這項要求不會因此消失，只是改由基準設定做到。
+
 ### 雲端主機：容器不能連到平台的中繼資料位址
 
-在雲端主機上，中繼資料位址（`169.254.169.254`）拿得到主機的身分權杖；容器被攻破時不該拿得到。參考做法：`host/install.sh` 用 nftables 擋下容器往這個位址的連線（`host/block-metadata.nft`），並讓容器執行環境在規則載入後才啟動。不在雲端就不需要。
+在雲端主機上，中繼資料位址（`169.254.169.254`）拿得到主機的身分權杖；容器被攻破時不該拿得到。參考做法：`host/install.sh` 用 nftables 擋下容器往這個位址的連線（`host/block-metadata.nft`），並讓容器執行環境在規則載入後才啟動（規則沒載入，Docker／`podman-restart` 就不啟動）。找不到 `/usr/sbin/nft` 時 `host/install.sh` 直接中止。
+
+不在雲端就不需要：`.env` 設 `HSM_BLOCK_METADATA=off`，`host/install.sh` 就不裝這段，之前裝過的（`hsm-block-metadata.service`、容器執行環境的 `hsm-metadata.conf`、nftables 的 `hsm_metadata` 表）也一起拿掉，也不需要 nftables。
 
 ### SELinux
 
-開著 SELinux 時，掛進容器的設定、資料與祕密資料夾要標成容器可讀。compose 檔裡 `HSM_CONFIG` 與 `HSM_DATA` 底下的掛載都加了 `:z`，但祕密檔走 compose 的 `secrets`，沒有標籤選項。`compose.luna.yaml` 的掛載沒有加，`/usr/safenet/lunaclient` 也不在下面這段的範圍內：開著 SELinux 接 Luna 沒有實測過，後端讀不到 Luna 的函式庫時先查這裡。參考做法在 `host/install.sh` 最後一段：
+開著 SELinux 時，掛進容器的設定、資料與祕密資料夾要標成容器可用。compose 檔裡 `HSM_CONFIG` 與 `HSM_DATA` 底下的掛載都加了 `:z`，容器每次啟動時重新標，但祕密檔走 compose 的 `secrets`，沒有標籤選項。實測（AlmaLinux 10.3、Podman 6.1）：
 
-```bash
-for d in /opt/hsm/config /opt/hsm/data; do
-  semanage fcontext -a -t container_file_t "$d(/.*)?"; restorecon -R "$d"
-done
-```
+- 硬碟上的祕密（`/opt/hsm/config/secrets`，預設標籤 `usr_t`）容器讀得到，不另外標也可以；從家目錄 `mv` 進來的檔案帶著 `admin_home_t`，讀不到，`restorecon -R` 之後就好。
+- 記憶體裡的祕密（`/run/hsm/secrets`）預設是 `var_run_t`，容器讀不到，一定要標。
+- `restorecon -RF /opt`（或整台重新標籤）會把 `:z` 標好的資料夾改回 `usr_t`，執行中的資料庫就寫不進去，要等容器重啟才恢復；certbot 寫憑證也一樣。
+
+參考做法：`host/install.sh` 用 `semodule -i` 載入 `host/hsm-signing.cil`，把 `/opt/hsm/config`、`/opt/hsm/data`、`/run/hsm` 標成 `container_file_t`，再 `restorecon -R`。祕密放記憶體時要放在 `/run/hsm` 底下（例如 `/run/hsm/secrets`）：`/run` 的其他位置沒有標，`host/install.sh` 會警告。只用到 `policycoreutils`（映像檔已經有），不用 `semanage`。載入失敗時只警告：容器碰到沒標好的檔案會以權限不足失敗，不會在沒保護的狀態下跑。不要用 `setenforce 0` 或 `label=disable` 繞過。
+
+`compose.luna.yaml` 的掛載沒有加 `:z`，`/usr/safenet/lunaclient` 也不在上面的範圍內：開著 SELinux 接 Luna 沒有實測過，後端讀不到 Luna 的函式庫時先查這裡。
 
 ## 日常維運
 
@@ -535,7 +548,7 @@ journalctl -u rsyslog --since -10min          # 不應該有 cannot connect、su
 - **升級時的 `success=no`**：`hsm-deploy`（覆蓋舊的部署檔）與 `hsm-secrets`（換掉祕密檔）可能有一批，是遇到已存在的檔案或資料夾時的正常重試。`hsm-config` 在升級時不會有，出現了要查是誰、做了什麼。
 - **`pki.sh push` 改到 `tls/client-ca.pem`**：每次 push 都會重寫信任清單（本服務的 client-ca 加上客戶自帶的 CA），時間跟 push 對得上就是正常的。要確認的是檔案內容：列出裡面每一張 CA 的指紋並核對張數（指令見 `pki/README.md`「客戶自帶憑證」），除了本服務自己的 client-ca，每一張都要對得上一筆核准紀錄。
 
-稽核規則在跑 `host/install.sh` 時載入。載入失敗（例如主機稽核設定已鎖定 `-e 2`，要重開機才生效）腳本不中止，輸出與 journald（`-t hsm-deploy`）會有警告；之後用 `sudo auditctl -l` 確認四條規則都在（每日系統檢查在容器裡，看不到主機的稽核規則）。
+稽核規則在跑 `host/install.sh` 時載入；`HSM_HOST_AUDIT=off` 時不載入（見「設定與祕密的異動要留紀錄」）。載入失敗（例如主機稽核設定已鎖定 `-e 2`，要重開機才生效）腳本不中止，輸出與 journald（`-t hsm-deploy`）會有警告；之後用 `sudo auditctl -l` 確認四條規則都在（每日系統檢查在容器裡，看不到主機的稽核規則）。
 
 ### 每月重建映像檔
 
@@ -590,13 +603,13 @@ journalctl -u rsyslog --since -10min          # 不應該有 cannot connect、su
   data/     postgres/、health/（後端量資料磁碟用量的位置，空的）、acme/（用 Let's Encrypt 時）
 ```
 
-參考腳本（`host/install.sh`、`host/luna-install.sh`、`host/hsm-cut`、`pki.sh push <主機>`）、`compose.luna.yaml`，以及 `host/systemd/hsm-block-metadata.service`、`host/audit-hsm.rules`、`host/rsyslog-hsm-forward.conf.example` 寫死 `/opt/hsm`，路徑改了這幾支要跟著改或自己做同樣的事。
+參考腳本（`host/install.sh`、`host/luna-install.sh`、`host/hsm-cut`、`pki.sh push <主機>`）、`compose.luna.yaml`，以及 `host/systemd/hsm-block-metadata.service`、`host/audit-hsm.rules`、`host/hsm-signing.cil`、`host/rsyslog-hsm-forward.conf.example` 寫死 `/opt/hsm`，路徑改了這幾支要跟著改或自己做同樣的事。
 
 | 位置 | 內容 | 權限 |
 |---|---|---|
 | `/opt/hsm/config/tls/` | `server-ip.crt`、`server-domain.crt`、後台另用的憑證（`HSM_ADMIN_CERT`）、`client-ca.pem`（信任的客戶端 CA）、`client-ca.crl`（撤銷清單），只放公開的憑證檔 | 644 |
 | `/opt/hsm/config/tls-keys/` | 伺服器憑證的私鑰 `server-ip.key`、`server-domain.key`、後台另用的私鑰。跟 `tls/` 分開放：整個資料夾只掛給閘道（certbot 另外單檔掛 `server-domain.key`），要讀憑證的容器可以掛整個 `tls/`，換檔後也讀得到新的，又碰不到私鑰 | 資料夾 750、root:101；私鑰 600，擁有者 uid 101（閘道容器的使用者） |
-| `HSM_SECRETS_DIR` | 一個祕密一個檔（見下表），由維運人員或祕密管理工具放。預設 `/opt/hsm/config/secrets`（硬碟）；有祕密管理工具在每次開機時寫回來，可以改成記憶體裡的資料夾（例如 `/run/hsm/secrets`），不寫硬碟、不進備份。改了之後跑 `host/install.sh`，硬碟上原本的祕密要等新資料夾裡每一個都有了才會刪，缺的話只會警告 | 擁有者 root，資料夾 700，檔案 440，用 ACL 只給讀它的容器使用者 |
+| `HSM_SECRETS_DIR` | 一個祕密一個檔（見下表），由維運人員或祕密管理工具放。預設 `/opt/hsm/config/secrets`（硬碟）；有祕密管理工具在每次開機時寫回來，可以改成記憶體裡的資料夾（例如 `/run/hsm/secrets`），不寫硬碟、不進備份。改了之後跑 `host/install.sh`，硬碟上原本的祕密要等新資料夾裡每一個都有了才會刪，缺的話只會警告 | 擁有者 root，群組是讀它的容器的群組（見下表），資料夾 700，檔案 440 |
 | `/opt/hsm/config/mail/` | 開啟寄出通知信時：SMTP 伺服器的 CA 憑證（選用），唯讀掛進後端 | 644 |
 | `/opt/hsm/config/gateway/admin-allow.conf` | 後台的來源 IP 名單：`allow 203.0.113.0/24;` 一行一個，最後一行 `deny all;`，與防火牆的管理員 IP 名單相同 | 644 |
 | `/opt/hsm/data/postgres` | 資料庫 | 資料庫容器自己管理 |
@@ -617,8 +630,8 @@ journalctl -u rsyslog --since -10min          # 不應該有 cannot connect、su
 | 檔名 | 給誰 | 群組（容器使用者） | 說明 |
 |---|---|---|---|
 | `POSTGRES_PASSWORD` | postgres | 999 | 資料庫超級使用者，只在初始化時用 |
-| `CUSTODY_OWNER_PASSWORD` | postgres、migrate | 999、10002 | 擁有者帳號（建表）；後端不拿 |
-| `CUSTODY_APP_PASSWORD` | postgres、backend | 999、10001 | 應用程式帳號 |
+| `CUSTODY_OWNER_PASSWORD` | postgres、migrate | 999 | 擁有者帳號（建表）；後端不拿 |
+| `CUSTODY_APP_PASSWORD` | postgres、backend | 999 | 應用程式帳號 |
 | `CUSTODY_READONLY_PASSWORD` | postgres | 999 | 唯讀帳號（人工查詢、稽核與報表），只在資料庫初始化時建帳號用 |
 | `CUSTODY_ADMIN_TOTP_KEY` | backend | 10001 | 驗證器密鑰的加密鑰匙（Base64 的 32 bytes），**不能換**：換了已綁定的驗證器就解不開 |
 | `CUSTODY_ADMIN_INITIAL_PASSWORD` | backend | 10001 | 管理員初始密碼，綁定驗證器後把內容清空 |
@@ -629,7 +642,7 @@ journalctl -u rsyslog --since -10min          # 不應該有 cannot connect、su
 | `HSM_LUNA_CLIENT_KEY` | backend | 10001 | 接 Luna 時：連 HSM 的客戶端私鑰（NTLS）。後端容器把它掛在主機上同一個路徑，`Chrystoki.conf` 指向這裡 |
 | `gateway_secret.conf` | gateway | 101 | 同一個共用祕密，寫成 `proxy_set_header X-Gateway-Secret "…";` 一行。共用祕密只用十六進位字元（例如 `openssl rand -hex 32`）：`$`、`"` 會被 nginx 當成變數或弄壞設定 |
 
-同一個檔案給兩個不同使用者的容器時（例如 `CUSTODY_APP_PASSWORD`），權限設 444 或用 ACL。祕密不進映像檔、compose 檔、repo。
+檔案都是 `root:<群組>`、440。資料庫與 migration、資料庫與後端共用的兩個密碼，群組設成資料庫的 999，migration 與後端在 `compose.yaml` 以 `group_add` 加入群組 999。反過來讓資料庫加入 10001、10002 不行：資料庫的映像檔以 root 啟動後用 gosu 換成 999，換的時候只保留映像檔裡登記的群組，`group_add` 加的會掉。每個容器只掛得到自己用的祕密，加入 999 不會多讀到別的檔案。祕密不進映像檔、compose 檔、repo。
 
 不放在這裡的：自建 CA 的私鑰（維運人員的電腦）、伺服器憑證私鑰（`/opt/hsm/config/tls-keys/`）、簽名私鑰（永遠在 HSM 裡）。
 
