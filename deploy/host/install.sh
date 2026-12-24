@@ -23,7 +23,7 @@ SECRETS_DIR="${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}"
 # postgres 掛在容器的 /var/lib/postgresql，資料目錄在它底下由容器建立並改成 999 擁有；掛載點本身要能穿過
 install -d -m 755 /opt/hsm/data/acme /opt/hsm/data/postgres
 
-# 日誌：本機保存 1 年；轉送到 SIEM 的範本放著，預設不啟用
+# 日誌：本機保存 1 年；外拋到日誌伺服器的範本放著，預設不啟用
 install -D -m 644 "$HERE/journald-hsm.conf" /etc/systemd/journald.conf.d/hsm.conf
 systemctl restart systemd-journald
 install -m 644 "$HERE/rsyslog-hsm-forward.conf.example" /opt/hsm/config/rsyslog-hsm-forward.conf.example

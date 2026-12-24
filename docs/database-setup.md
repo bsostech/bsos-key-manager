@@ -94,9 +94,95 @@ SQL Server 的寫法相同（`INSERT INTO custody.call_log_retention (months, no
 
 觸發器擋得住應用程式帳號，擋不住擁有者：擁有者可以停用或刪掉觸發器、自己寫 `call_log_purge_log` 的列、直接刪過期的呼叫紀錄。這在資料庫層做不到完全禁止，觸發器的作用是讓這些事一定要多一個看得見的步驟（停用觸發器、改函式），再由稽核查出來：
 
-- **留下紀錄**：PostgreSQL 的擁有者設了 `log_statement='all'`，而且不是超級使用者，關不掉自己的紀錄（`deploy/postgres/10-roles.sql`，做法見 `deploy/README.md`「資料庫稽核」）。SQL Server 要由資料庫管理員設 SQL Server Audit，記下擁有者帳號的登入與每一句。紀錄要轉送到主機以外，例如營運單位的 SIEM（範本 `deploy/host/rsyslog-hsm-forward.conf.example`，預設不啟用），不然有主機權限的人可以一起改掉。
-- **建議的告警**：擁有者帳號在部署、migration 以外的時間登入；`DISABLE TRIGGER`、`DROP TRIGGER`，改寫或取代觸發器用的函式（`CREATE OR REPLACE FUNCTION`、`ALTER FUNCTION`、`ALTER PROCEDURE`）；對紀錄表下 `TRUNCATE`。
+- **留下紀錄**：PostgreSQL 的擁有者設了 `log_statement='all'`，而且不是超級使用者，關不掉自己的紀錄（`deploy/postgres/10-roles.sql`，做法見 `deploy/README.md`「資料庫稽核」）。SQL Server 由資料庫管理員設 SQL Server Audit，記下登入、結構異動與紀錄表的刪除、修改（範例見下面的「SQL Server Audit 的範例」）。紀錄要外拋到主機以外，例如營運單位的日誌伺服器（syslog 伺服器或 SIEM），做法見 `deploy/README.md`「外拋到日誌伺服器」；本機的紀錄之後被改或刪掉時，日誌伺服器上還有一份。
+- **建議的告警**：在日誌伺服器設下面的規則（見下表）。
 - **怎麼對帳**：`call_log_purge_log` 證明的是後端清了什麼（呼叫者是應用程式帳號）；擁有者自己做的事要看資料庫的稽核紀錄，不能只看這張表。
+
+建議在日誌伺服器設的告警。PostgreSQL 的那一欄是外拋出去的資料庫日誌裡找得到的字樣（`log_line_prefix` 帶 `user=`），SQL Server 的那一欄是下面範例的稽核紀錄（`action_id`、`object_name`、`statement`）。語句照輸入的原樣記下，比對要不分大小寫（例如 `disable trigger`）。PostgreSQL 跨多行的語句每一行各是一筆，只有第一行帶 `user=`，關鍵字落在後面幾行時那一筆沒有帳號名稱，所以第一列（擁有者帳號連線）是一定抓得到的那一條，其他列是輔助：
+
+| 告警 | PostgreSQL | SQL Server |
+|---|---|---|
+| 擁有者帳號在部署、migration 以外的時間連線 | `connection authorized: user=custody_owner` | `LGIS`，`server_principal_name` 是 `custody_owner` |
+| 停用或刪除觸發器 | `DISABLE TRIGGER`、`DROP TRIGGER` | `AL`、`DR`，`statement` 有 `DISABLE TRIGGER`、`DROP TRIGGER` |
+| 改寫、取代或刪除觸發器用的函式 | `CREATE OR REPLACE FUNCTION`、`ALTER FUNCTION`、`DROP FUNCTION`（加 `CASCADE` 會連觸發器一起刪） | `AL`，`statement` 有 `ALTER FUNCTION`、`ALTER PROCEDURE`、`ALTER TRIGGER` |
+| 刪除或改名紀錄表 | `DROP TABLE`、`ALTER TABLE` … `RENAME` | `DR`；改名（`sp_rename`）是 `AL`，`object_name` 是原本的表名 |
+| 對紀錄表下 `TRUNCATE` | `TRUNCATE`（PostgreSQL 的觸發器會擋下，留下 `ERROR` 與語句） | `statement` 有 `TRUNCATE`（會同時有一筆 `AL` 與一筆 `DL`；SQL Server 的觸發器不會攔下 `TRUNCATE`） |
+| 擁有者刪除、修改或自己寫入紀錄表 | `user=custody_owner` 的 `DELETE`、`UPDATE`、`INSERT` | `DL`、`UP`，`server_principal_name` 不是 `custody_app`；`IN`，`server_principal_name` 是 `custody_owner` |
+| 停用、修改或刪除稽核設定 | 超級使用者的 `ALTER ROLE` … `log_statement`、`ALTER SYSTEM`（擁有者改不了自己的紀錄設定） | `AL`、`DR`，`object_name` 是 `hsm_audit`、`hsm_audit_login` 或 `hsm_audit_custody` |
+
+後端每次清理也會留下紀錄，不用告警：PostgreSQL 是 `user=custody_app` 的 `call_log_purge: deleted …`，SQL Server 是 `custody_app` 對 `call_log` 的 `DL`（語句是 `custody.call_log_purge` 裡的 `WITH batch AS …`）。
+
+#### SQL Server Audit 的範例
+
+記錄所有登入（成功與失敗）、稽核設定本身的異動（停用、修改、刪除稽核或稽核規格）、`custody` 資料庫的結構與權限異動（含停用觸發器、`ALTER PROCEDURE`、`TRUNCATE`）、擁有者對 schema `custody` 的 `INSERT`、`UPDATE`、`DELETE`、`EXECUTE`，以及任何帳號對六張紀錄表的 `DELETE`、`UPDATE`。以 sysadmin 執行，在 SQL Server 2019（Linux 容器）測過：
+
+```sql
+-- 稽核檔放的資料夾要先建好、屬於 mssql（Linux：install -d -m 700 -o mssql /var/opt/mssql/audit）
+use master;
+create server audit hsm_audit
+  to file (filepath = '/var/opt/mssql/audit/', maxsize = 100 mb, max_rollover_files = 100);
+create server audit specification hsm_audit_login for server audit hsm_audit
+  add (successful_login_group), add (failed_login_group),
+  add (audit_change_group)                     -- 稽核與稽核規格的建立、修改、停用、刪除，含資料庫層的 hsm_audit_custody
+  with (state = on);
+alter server audit hsm_audit with (state = on);
+go
+use custody;
+create database audit specification hsm_audit_custody for server audit hsm_audit
+  add (schema_object_change_group),            -- CREATE、ALTER、DROP，含 DISABLE TRIGGER 與 TRUNCATE
+  add (database_object_change_group),
+  add (schema_object_permission_change_group),
+  add (database_permission_change_group),
+  add (database_principal_change_group),
+  add (database_role_member_change_group),
+  add (insert, update, delete, execute on schema::custody by custody_owner),   -- 擁有者自己寫紀錄表（例如 call_log_purge_log）；應用程式帳號的正常寫入不記
+  add (delete, update on custody.call_log by public),
+  add (delete, update on custody.call_log_retention by public),
+  add (delete, update on custody.call_log_purge_log by public),
+  add (delete, update on custody.admin_log by public),
+  add (delete, update on custody.sign_request by public),
+  add (delete, update on custody.sign_request_approval by public)
+  with (state = on);
+go
+```
+
+- `succeeded` 看的是權限檢查：擁有者的 `UPDATE` 被觸發器拒絕時，紀錄仍是 `1`，要看資料庫的錯誤才知道有沒有改到。應用程式帳號被拒的 `DELETE` 是 `0`。
+- 應用程式帳號每次建立連線也會留一筆 `LGIS`。
+- 稽核檔滿 100 個（每個 100 MB）會刪最舊的；寫不進稽核檔時預設照常服務（`on_failure = continue`）。
+
+查稽核紀錄：
+
+```sql
+select event_time, action_id, succeeded, server_principal_name, client_ip, object_name, statement
+from sys.fn_get_audit_file('/var/opt/mssql/audit/hsm_audit_*.sqlaudit', default, default)
+order by event_time;
+```
+
+**外拋**：SQL Server on Linux 的稽核只能寫到檔案（`TO APPLICATION_LOG`、`TO SECURITY_LOG` 建得起來，但一啟動就因為寫不進事件記錄而停止）。稽核檔是二進位格式，rsyslog 不能直接讀，所以定時用上面的查詢取出新的紀錄、一筆一行寫進 journald，再由外拋的設定送出。例如在有 `sqlcmd` 與外拋設定的主機上，用 systemd timer 或 cron 每分鐘跑一次：
+
+```bash
+#!/bin/bash
+# 讀稽核檔的帳號：SQL Server 2019 要 CONTROL SERVER，2022 起 VIEW SERVER SECURITY AUDIT 就夠；密碼放 SQLCMDPASSWORD
+set -euo pipefail
+state=/var/lib/hsm-mssql-audit/last; mkdir -p "${state%/*}"
+exec 9> "$state.lock"; flock -n 9 || exit 0        # 上一次還沒跑完就跳過
+last=$(cat "$state" 2>/dev/null || echo 2000-01-01)
+# 時間是 UTC。只取 5 秒以前的：SQL Server 寫進稽核檔有延遲，太新的可能還沒寫完
+# -b：查詢出錯時結束碼不是 0（錯誤訊息印在標準輸出，不加會被當成稽核紀錄送出）
+sqlcmd -b -C -S <SQL Server> -U <帳號> -h -1 -W -s '|' -Q "set nocount on;
+  select convert(varchar(27), event_time, 121), action_id, succeeded, server_principal_name, client_ip,
+         database_name, object_name, replace(replace(statement, char(13), ' '), char(10), ' ')
+  from sys.fn_get_audit_file('/var/opt/mssql/audit/hsm_audit_*.sqlaudit', default, default)
+  where event_time > '$last' and event_time < dateadd(second, -5, sysutcdatetime())
+  order by event_time" > "$state.new"
+[[ -s "$state.new" ]] || exit 0
+next=$(tail -n 1 "$state.new" | cut -d'|' -f1)
+[[ $next =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7}$ ]] || { echo "unexpected sqlcmd output: $next" >&2; exit 1; }
+logger -t mssql-audit --size 65536 < "$state.new"  # logger 預設一行最多 1 KiB，長的語句會被截斷
+echo "$next" > "$state.tmp" && mv "$state.tmp" "$state"
+```
+
+日誌伺服器上每一筆是一行 `mssql-audit: <時間（UTC）>|<action_id>|<succeeded>|<帳號>|<來源 IP>|<資料庫>|<物件>|<語句>`。這個帳號每次查詢的登入也會被記下，下一次一起送出。查詢失敗（密碼錯、權限被拿掉、連不上）時腳本以非 0 結束、不送也不前進，修好後從上次送到的地方接著送。`-C` 是不驗 SQL Server 的憑證，SQL Server 用的是主機信任的 CA 發的憑證時拿掉。SQL Server 裝在 Windows 上時，稽核可以改寫到 Windows 的事件記錄（`TO APPLICATION_LOG` 或 `TO SECURITY_LOG`），由營運單位既有的事件轉送送出。
 
 ### 還原到另一台資料庫
 
