@@ -380,7 +380,7 @@ read -rsp 'SMTP 密碼（不需要認證就直接按 Enter）：' P && printf '%
 
 ## 主機的要求
 
-下面是容器管不到、要由你的環境做到的事。一台 Linux 主機的參考做法集中在 `host/install.sh`，在第 5 步填好 `.env` 之後、第 6 步啟動之前跑一次，之後改了 `.env` 或升版再跑：它假設部署檔在 `/opt/hsm/deploy`、設定與資料在 `/opt/hsm` 底下，以 root 跑、讀 `/opt/hsm/deploy/.env`，重跑結果相同。用 Kubernetes 或其他平台時照要求用平台自己的方式做。
+下面是容器管不到、要由你的環境做到的事。一台 Linux 主機的參考做法集中在 `host/install.sh`，在第 5 步填好 `.env` 之後、第 6 步啟動之前跑一次，之後改了 `.env` 或升版再跑：它假設部署檔在 `/opt/hsm/deploy`，以 root 跑、讀 `/opt/hsm/deploy/.env`，設定與資料的資料夾照 `.env` 的 `HSM_CONFIG`、`HSM_DATA`（跟 compose 一樣，沒填時是 `/opt/hsm/config`、`/opt/hsm/data`），重跑結果相同。用 Kubernetes 或其他平台時照要求用平台自己的方式做。
 
 參考做法要另外裝的套件（實測 Ubuntu 24.04.5 與 AlmaLinux 10.3 的雲端映像檔）：
 
@@ -390,7 +390,7 @@ read -rsp 'SMTP 密碼（不需要認證就直接按 Enter）：' P && printf '%
 
 不用裝 `acl`（祕密只用擁有者與權限，見第 3 步）、`policycoreutils-python-utils`（SELinux 標籤用 `semodule` 載入，見「SELinux」）、`chrony`（用主機原本的校時服務，見「校時」）。
 
-`host/install.sh` 在改主機之前先檢查，不過就中止：找不到 `HSM_CLI` 的容器執行環境或 `HSM_COMPOSE` 不能用、`HSM_BLOCK_METADATA` 或 `HSM_HOST_AUDIT` 不是 `on`／`off`、要擋中繼資料卻沒有 `/usr/sbin/nft`、要留主機稽核（`HSM_HOST_AUDIT` 預設 `on`）卻沒有稽核工具、有網域憑證卻沒有私鑰。其他的（時鐘沒同步、SELinux 標籤模組載入失敗、稽核規則沒生效、記憶體裡的祕密資料夾不在 `/run/hsm` 底下）印警告、繼續做完，最後再把所有警告與注意事項（例如 `HSM_HOST_AUDIT=off`）列一次；也都進 journald（`journalctl -t hsm-deploy`）。預期外的指令失敗照樣中止。
+`host/install.sh` 在改主機之前先檢查，不過就中止：找不到 `HSM_CLI` 的容器執行環境或 `HSM_COMPOSE` 不能用、`HSM_BLOCK_METADATA` 或 `HSM_HOST_AUDIT` 不是 `on`／`off`、`HSM_CONFIG`、`HSM_DATA` 或 `HSM_SECRETS_DIR` 不是絕對路徑、用了英數字與 `.` `_` `-` `/` 以外的字、不到兩層（例如 `/var`），或 `HSM_CONFIG` 與 `HSM_DATA` 是同一個資料夾、一個在另一個裡面（稽核規則與 SELinux 標籤直接寫這些路徑）、要擋中繼資料卻沒有 `/usr/sbin/nft`、要留主機稽核（`HSM_HOST_AUDIT` 預設 `on`）卻沒有稽核工具、有網域憑證卻沒有私鑰。其他的（時鐘沒同步、SELinux 標籤模組載入失敗、稽核規則沒生效、記憶體裡的祕密資料夾不在 `/run/hsm` 底下）印警告、繼續做完，最後再把所有警告與注意事項（例如 `HSM_HOST_AUDIT=off`）列一次；也都進 journald（`journalctl -t hsm-deploy`）。預期外的指令失敗照樣中止。
 
 **這次改版之前部署的主機**：舊的設定照樣能用，不整理也可以。要整理成新的做法：祕密檔照「祕密」表 `chown root:<群組>`，有 `setfacl` 的話再 `setfacl -b` 拿掉舊的 ACL；之前用 `semanage fcontext` 加的標籤規則留著無妨，要拿掉的話（有裝 `semanage` 才需要）`semanage fcontext -d '/opt/hsm/config(/.*)?'`、`semanage fcontext -d '/opt/hsm/data(/.*)?'`。
 
@@ -442,7 +442,7 @@ HSM 也指向同一個來源；HSM 不是自己管的時候，它的時間由對
 - 記憶體裡的祕密（`/run/hsm/secrets`）預設是 `var_run_t`，容器讀不到，一定要標。
 - `restorecon -RF /opt`（或整台重新標籤）會把 `:z` 標好的資料夾改回 `usr_t`，執行中的資料庫就寫不進去，要等容器重啟才恢復；certbot 寫憑證也一樣。
 
-參考做法：`host/install.sh` 用 `semodule -i` 載入 `host/hsm-signing.cil`，把 `/opt/hsm/config`、`/opt/hsm/data`、`/run/hsm` 標成 `container_file_t`，再 `restorecon -R`。祕密放記憶體時要放在 `/run/hsm` 底下（例如 `/run/hsm/secrets`）：`/run` 的其他位置沒有標，`host/install.sh` 會警告。只用到 `policycoreutils`（映像檔已經有），不用 `semanage`。載入失敗時只警告：容器碰到沒標好的檔案會以權限不足失敗，不會在沒保護的狀態下跑。不要用 `setenforce 0` 或 `label=disable` 繞過。
+參考做法：`host/install.sh` 用 `semodule -i` 載入 `host/hsm-signing.cil`，把 `HSM_CONFIG`、`HSM_DATA`（預設 `/opt/hsm/config`、`/opt/hsm/data`；是符號連結時標它指到的實際資料夾）與 `/run/hsm` 標成 `container_file_t`，祕密資料夾不在這幾個位置、也不在 `/run` 底下時（例如 `/srv/hsm/secrets`）一起標，再 `restorecon -R`。模組裡的兩個路徑在載入前換成實際的值；模組名稱固定是 `hsm-signing`，改了路徑重跑時整個換掉，舊位置不再由它標（舊位置現有的檔案留著原本的標籤，`restorecon` 之後才變回預設）。祕密放記憶體時要放在 `/run/hsm` 底下（例如 `/run/hsm/secrets`）：`/run` 的其他位置沒有標，`host/install.sh` 會警告。只用到 `policycoreutils`（映像檔已經有），不用 `semanage`。載入失敗時只警告：容器碰到沒標好的檔案會以權限不足失敗，不會在沒保護的狀態下跑。不要用 `setenforce 0` 或 `label=disable` 繞過。
 
 `compose.luna.yaml` 的掛載沒有加 `:z`，`/usr/safenet/lunaclient` 也不在上面的範圍內：開著 SELinux 接 Luna 沒有實測過，後端讀不到 Luna 的函式庫時先查這裡。
 
@@ -535,7 +535,7 @@ journalctl -u rsyslog --since -10min          # 不應該有 cannot connect、su
 
 | 位置 | 記錄什麼 | 稽核規則的標籤 |
 |---|---|---|
-| `/opt/hsm/config`（設定與憑證，含閘道的信任清單 `tls/client-ca.pem`：加入客戶自帶的 CA 要有人核准，見 `pki/README.md`「客戶自帶憑證」） | 寫入、改屬性 | `hsm-config` |
+| `HSM_CONFIG`（預設 `/opt/hsm/config`；是符號連結時監看它指到的實際資料夾。設定與憑證，含閘道的信任清單 `tls/client-ca.pem`：加入客戶自帶的 CA 要有人核准，見 `pki/README.md`「客戶自帶憑證」） | 寫入、改屬性 | `hsm-config` |
 | 祕密資料夾 | 讀取、寫入、改屬性 | `hsm-secrets` |
 | `/opt/hsm/deploy`（compose 檔、腳本與 `.env`；是符號連結時監看它指到的實際資料夾） | 寫入、改屬性 | `hsm-deploy` |
 | `/etc/systemd/system`（服務設定） | 寫入、改屬性 | `hsm-systemd` |
@@ -603,7 +603,7 @@ journalctl -u rsyslog --since -10min          # 不應該有 cannot connect、su
   data/     postgres/、health/（後端量資料磁碟用量的位置，空的）、acme/（用 Let's Encrypt 時）
 ```
 
-參考腳本（`host/install.sh`、`host/luna-install.sh`、`host/hsm-cut`）、`compose.luna.yaml`，以及 `host/systemd/hsm-block-metadata.service`、`host/audit-hsm.rules`、`host/hsm-signing.cil`、`host/rsyslog-hsm-forward.conf.example` 寫死 `/opt/hsm`，路徑改了這幾支要跟著改或自己做同樣的事。
+參考腳本（`host/luna-install.sh`、`host/hsm-cut`）、`compose.luna.yaml`，以及 `host/systemd/hsm-block-metadata.service`、`host/rsyslog-hsm-forward.conf.example` 寫死 `/opt/hsm`，路徑改了這幾支要跟著改或自己做同樣的事。`host/install.sh` 的資料夾、稽核規則與 SELinux 標籤照 `HSM_CONFIG`、`HSM_DATA`，只有部署檔假設在 `/opt/hsm/deploy`。`HSM_SECRETS_DIR` 沒填時 compose 與 `host/install.sh` 都用 `/opt/hsm/config/secrets`，不會跟著 `HSM_CONFIG`，改了 `HSM_CONFIG` 就一起填。
 
 | 位置 | 內容 | 權限 |
 |---|---|---|
