@@ -45,6 +45,10 @@ Nothing has been released yet. The first release will be 0.0.1.
 - Demo mode: the admin console with the backend, the HSM and the customer API simulated in the browser.
 - Customer API documentation, an OpenAPI 3.1 specification and an example client.
 - `GET /v1/ping` also returns the service version (`version`) and where the keys are stored (`keyStore`: the manufacturer, model and firmware version the HSM reported at the last health check), so a connected system can show what it is talking to.
+- `pki.sh self-ca off` makes the gateway trust only the CAs in `extra/` (for a bank that trusts only its own CA). The setting is stored in the PKI folder. `push` then checks `extra/` first and refuses when there is no CA, a `.pem` is not exactly one CA certificate, a `.pem` has no matching `.crl`, a `.crl` is not signed by its `.pem` or has expired, or a `.crl` has no `.pem`. `issue-client`, `revoke` and `crl` refuse with an explanation. `pki.sh self-ca on` switches back. The default is unchanged.
+- `pki.sh issue-server-ip` accepts several addresses, IPs and DNS names, and writes all of them into the certificate's SAN. One address works as before. Addresses are checked strictly (IPv4 octets 0-255, IPv6, no all-numeric DNS names), and the old certificate is only retired after the new one is issued, so a bad address or a wrong CA password leaves the current `server-ip` in place.
+- `pki.sh` validity periods can be set per CA: `HSM_PKI_CLIENT_CA_DAYS`, `HSM_PKI_CLIENT_CERT_DAYS`, `HSM_PKI_CLIENT_CRL_DAYS`, `HSM_PKI_SERVER_CA_DAYS`, `HSM_PKI_SERVER_CERT_DAYS`. Unset, they keep the current values (1825, 365, 365, 1825, 730 days). The prompts show the values in use.
+- `deploy/pki/test.sh`, an offline test for `pki.sh` that needs only easy-rsa and openssl. CI runs it with a pinned easy-rsa release whose SHA-256 is checked.
 
 ### Changed
 

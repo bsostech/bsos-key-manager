@@ -13,11 +13,38 @@ CA_NAME="${HSM_PKI_CA_NAME:-BSOS Key Manager}"
 AUDIT="$ROOT/audit.log"
 # 主機上放 compose 檔與 .env 的資料夾；設定資料夾（HSM_CONFIG）照那裡的 .env
 DEPLOY_DIR="${HSM_DEPLOY_DIR:-/opt/hsm/deploy}"
+# 有這個檔就是「不信任自建 client-ca」：信任清單只放 extra/ 的 CA（pki.sh self-ca off／on 切換）
+SELF_CA_OFF="$ROOT/self-ca-off"
 
 die() { echo "pki.sh: $*" >&2; exit 1; }
 audit() { mkdir -p "$ROOT"; printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${USER:-?}" "$*" >> "$AUDIT"; }
-ers() { local ca="$1"; shift; easyrsa --batch --pki="$ROOT/$ca" --vars="$HERE/$ca/vars" "$@"; }
+
+# 效期（天）：兩個 CA 各自設定，不設就是下面的預設（跟 client-ca/vars、server-ca/vars 一樣，手動操作用那兩個檔）
+days() { local v="${!1:-$2}"; [[ "$v" =~ ^[1-9][0-9]{0,5}$ ]] || die "${1} 要填正整數的天數（現在是 ${v}）"; printf '%s' "$v"; }
+CLIENT_CA_DAYS="$(days HSM_PKI_CLIENT_CA_DAYS 1825)"
+CLIENT_CERT_DAYS="$(days HSM_PKI_CLIENT_CERT_DAYS 365)"
+CLIENT_CRL_DAYS="$(days HSM_PKI_CLIENT_CRL_DAYS 365)"
+SERVER_CA_DAYS="$(days HSM_PKI_SERVER_CA_DAYS 1825)"
+SERVER_CERT_DAYS="$(days HSM_PKI_SERVER_CERT_DAYS 730)"
+
+# 效期用環境變數交給 easy-rsa：vars 檔的 set_var 只在變數沒設時才設，所以這裡的值優先。
+# server-ca 的撤銷清單沒有放上主機，不設，照 vars 檔
+ers() {
+  local ca="$1" days=(); shift
+  if [[ "$ca" == client-ca ]]; then
+    days=(EASYRSA_CA_EXPIRE="$CLIENT_CA_DAYS" EASYRSA_CERT_EXPIRE="$CLIENT_CERT_DAYS" EASYRSA_CRL_DAYS="$CLIENT_CRL_DAYS")
+  else
+    days=(EASYRSA_CA_EXPIRE="$SERVER_CA_DAYS" EASYRSA_CERT_EXPIRE="$SERVER_CERT_DAYS")
+  fi
+  env "${days[@]}" easyrsa --batch --pki="$ROOT/$ca" --vars="$HERE/$ca/vars" "$@"
+}
 need_ca() { [[ -f "$ROOT/$1/ca.crt" ]] || die "$1 還沒建立，先跑 pki.sh init"; }
+self_ca_off() { [[ -f "$SELF_CA_OFF" ]]; }
+# 不信任自建 client-ca 時，發證、撤銷、重簽撤銷清單都沒有意義：發出去的憑證連不進來，撤銷清單也不會放上主機
+need_self_ca() {
+  self_ca_off || return 0
+  die "已設定不信任自建 client-ca（pki.sh self-ca off），${1}沒有作用：信任清單只有 extra/ 的 CA。客戶端憑證由那些 CA 發、撤銷也由它們做，拿到新的撤銷清單放進 extra/ 再 push。要改回信任自建 client-ca：pki.sh self-ca on"
+}
 
 # 結束時收拾：暫存資料夾、共用的 ssh 連線。確認時回答不是 yes、ssh 失敗都是直接結束，所以掛在 EXIT
 CLEANUP=() SSH_HOST="" SSH_CM="" SO=()
@@ -67,15 +94,25 @@ check_csr() {
 }
 
 cmd_init() {
-  confirm "在 $ROOT 建立兩個 CA（已經有的會略過）：" \
-    "  client-ca：發客戶的客戶端憑證，閘道只信任它" \
-    "  server-ca：發用 IP 連時的伺服器憑證" \
-    "CA 名稱是「$CA_NAME client-ca」「$CA_NAME server-ca」，寫進 CA 憑證、建立後不能改（HSM_PKI_CA_NAME 可改）" \
-    "每個 CA 會要你設一組私鑰密碼（輸入兩次），再用它簽出第一份撤銷清單（輸入一次）" \
-    "之後：兩組密碼存進密碼管理工具，接著 issue-server-ip"
+  local cas=(client-ca server-ca)
+  if self_ca_off; then
+    cas=(server-ca)
+    confirm "在 $ROOT 建立 server-ca（已經有的會略過），發用 IP 連時的伺服器憑證，CA 有效 ${SERVER_CA_DAYS} 天" \
+      "已設定不信任自建 client-ca（pki.sh self-ca off），不建 client-ca" \
+      "CA 名稱是「${CA_NAME} server-ca」，寫進 CA 憑證、建立後不能改（HSM_PKI_CA_NAME 可改）" \
+      "會要你設一組私鑰密碼（輸入兩次），再用它簽出第一份撤銷清單（輸入一次）" \
+      "之後：密碼存進密碼管理工具，接著 issue-server-ip"
+  else
+    confirm "在 $ROOT 建立兩個 CA（已經有的會略過）：" \
+      "  client-ca：發客戶的客戶端憑證，閘道只信任它；CA 有效 ${CLIENT_CA_DAYS} 天" \
+      "  server-ca：發用 IP 連時的伺服器憑證；CA 有效 ${SERVER_CA_DAYS} 天" \
+      "CA 名稱是「${CA_NAME} client-ca」「${CA_NAME} server-ca」，寫進 CA 憑證、建立後不能改（HSM_PKI_CA_NAME 可改）" \
+      "每個 CA 會要你設一組私鑰密碼（輸入兩次），再用它簽出第一份撤銷清單（輸入一次）" \
+      "之後：兩組密碼存進密碼管理工具，接著 issue-server-ip"
+  fi
   # easy-rsa 3.2.1（RHEL 9 的 EPEL）建 PKI 資料夾時不會連上層一起建
   [[ -d "$ROOT" ]] || install -d -m 700 "$ROOT"
-  for ca in client-ca server-ca; do
+  for ca in "${cas[@]}"; do
     [[ -f "$ROOT/$ca/ca.crt" ]] && { echo "$ca 已存在，略過"; continue; }
     ers "$ca" init-pki
     # 正式操作會要求輸入 CA 私鑰密碼；本機測試可設 HSM_PKI_NOPASS=1
@@ -91,11 +128,12 @@ cmd_init() {
 
 cmd_issue_client() {
   local csr="${1:?用法：pki.sh issue-client <csr 檔> <名稱>}" name="${2:?用法：pki.sh issue-client <csr 檔> <名稱>}"
+  need_self_ca "發客戶端憑證"
   need_ca client-ca
   [[ "$name" =~ ^[A-Za-z0-9_.-]+$ ]] || die "名稱只能用英數與 _ . -"
   check_csr "$csr"
   [[ ! -f "$ROOT/client-ca/issued/$name.crt" ]] || die "已經有名稱 $name 的憑證；續發請先 revoke 舊的或換一個名稱"
-  confirm "用 client-ca 發一張客戶端憑證，名稱 ${name}，有效 1 年" \
+  confirm "用 client-ca 發一張客戶端憑證，名稱 ${name}，有效 ${CLIENT_CERT_DAYS} 天" \
     "CSR 的主體：$(openssl req -in "$csr" -noout -subject | sed 's/^subject=//')" \
     "會要 client-ca 的私鑰密碼" \
     "之後：把印出的指紋登記到後台這家客戶，憑證交給客戶"
@@ -109,31 +147,81 @@ cmd_issue_client() {
   echo "到期日：$(openssl x509 -in "$crt" -noout -enddate | cut -d= -f2)"
 }
 
+# 嚴格的 IPv4（每段 0-255，不收前導 0）與 IPv6（十六進位，最多一個 ::，不收內嵌 IPv4 的寫法）
+is_ipv4() {
+  local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  [[ "$1" =~ ^$o\.$o\.$o\.$o$ ]]
+}
+is_ipv6() {
+  local a="$1" n g groups=()
+  [[ "$a" == *:* && "$a" =~ ^[0-9A-Fa-f:]+$ && "$a" != *:::* ]] || return 1
+  n="${a//[^:]/}"
+  if [[ "$a" == *::* ]]; then
+    # :: 在頭尾時冒號會多算一個
+    [[ "${a#*::}" != *::* ]] || return 1
+    if [[ "$a" == ::* || "$a" == *:: ]]; then (( ${#n} <= 8 )) || return 1; else (( ${#n} <= 7 )) || return 1; fi
+  else
+    (( ${#n} == 7 )) || return 1
+  fi
+  [[ "$a" != :[!:]* && "$a" != *[!:]: ]] || return 1
+  IFS=: read -r -a groups <<<"$a"
+  for g in "${groups[@]}"; do [[ -z "$g" || ${#g} -le 4 ]] || return 1; done
+}
+
 cmd_issue_server_ip() {
-  local ip="${1:?用法：pki.sh issue-server-ip <主機 IP>}" name="server-ip"
+  (( $# )) || die "用法：pki.sh issue-server-ip <位址> [位址…]（IP 或 DNS 名稱，可以填好幾個）"
+  local name="server-ip" a sans=()
+  # 每個位址都寫進 SAN：IP 寫成 IP:，其他當 DNS 名稱；第一個也當 CN
+  for a in "$@"; do
+    if is_ipv4 "$a" || is_ipv6 "$a"; then
+      sans+=("IP:${a}")
+    elif [[ "$a" =~ ^[0-9.]+$ || "$a" == *:* ]]; then
+      die "不是合法的 IP：${a}"
+    elif [[ "$a" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$ ]]; then
+      sans+=("DNS:${a}")
+    else
+      die "不是 IP 也不是 DNS 名稱：${a}"
+    fi
+  done
+  local list; list="$(IFS=,; echo "${sans[*]}")"
+  local url="$1"; [[ "$1" == *:* ]] && url="[$1]"
   need_ca server-ca
-  # 重發（換 IP、到期前）：舊憑證改名成 server-ip-<序號>.crt 存進 expired 留紀錄（easy-rsa 的 expire 只能存一份，
-  # 第二次重發會撞名）；舊的申請檔、私鑰、合併檔不再用，刪掉才能用同一個名稱再發。發證紀錄（index.txt）不動
+  # 重發（換位址、到期前）：舊憑證改名成 server-ip-<序號>.crt 存進 expired 留紀錄（easy-rsa 的 expire 只能存一份，
+  # 第二次重發會撞名）；舊的申請檔、私鑰、合併檔不再用。發證紀錄（index.txt）不動
   local old="$ROOT/server-ca/issued/$name.crt"
   local now="（目前沒有）"; [[ -f "$old" ]] && now="$(cert_line "$old")"
-  confirm "用 server-ca 發「用 IP 連」的伺服器憑證，寫上 ${ip}，有效 2 年，產生新的私鑰" \
-    "目前的：${now}；重發後舊的改存 expired、不再使用" \
+  confirm "用 server-ca 發「用 IP 連」的伺服器憑證，寫上 ${list}，有效 ${SERVER_CERT_DAYS} 天，產生新的私鑰" \
+    "目前的：${now}；發好之後舊的改存 expired、不再使用（沒發成就留著原本的）" \
     "會要 server-ca 的私鑰密碼" \
-    "之後：push <主機> 放上去才會生效；連線網址要用 https://${ip}"
-  if [[ -f "$old" ]]; then
-    mkdir -p "$ROOT/server-ca/expired"
-    mv "$old" "$ROOT/server-ca/expired/$name-$(openssl x509 -in "$old" -noout -serial | cut -d= -f2).crt"
-    rm -f "$ROOT/server-ca/reqs/$name.req" "$ROOT/server-ca/private/$name.key" "$ROOT/server-ca/inline/$name.inline" \
-      "$ROOT/server-ca/inline/private/$name.inline"
+    "之後：push <主機> 放上去才會生效；連線網址的主機要是上面其中一個（例如 https://${url}）"
+  # 同一個名稱已有檔案時 easy-rsa 不肯發，先把舊的移到一旁；沒發成就搬回去。
+  # 中途被中斷時舊的留在 reissue.* 裡，不自動刪
+  local f files=("issued/$name.crt" "reqs/$name.req" "private/$name.key" "inline/$name.inline" "inline/private/$name.inline")
+  local aside; aside="$(mktemp -d "$ROOT/server-ca/reissue.XXXXXX")"
+  for f in "${files[@]}"; do
+    if [[ -f "$ROOT/server-ca/$f" ]]; then mkdir -p "$aside/$(dirname "$f")"; mv "$ROOT/server-ca/$f" "$aside/$f"; fi
+  done
+  if ! ers server-ca --nopass --req-cn="$1" --san="$list" build-server-full "$name"; then
+    for f in "${files[@]}"; do
+      rm -f "$ROOT/server-ca/$f"
+      if [[ -f "$aside/$f" ]]; then mv "$aside/$f" "$ROOT/server-ca/$f"; fi
+    done
+    rm -rf "$aside"
+    die "沒有發證（server-ca 私鑰密碼錯了？），原本的 server-ip 沒有動，再跑一次即可"
   fi
-  ers server-ca --nopass --req-cn="$ip" --san="IP:$ip" build-server-full "$name"
-  audit "issue-server-ip $ip serial=$(openssl x509 -in "$ROOT/server-ca/issued/$name.crt" -noout -serial | cut -d= -f2)"
+  if [[ -f "$aside/issued/$name.crt" ]]; then
+    mkdir -p "$ROOT/server-ca/expired"
+    mv "$aside/issued/$name.crt" "$ROOT/server-ca/expired/$name-$(openssl x509 -in "$aside/issued/$name.crt" -noout -serial | cut -d= -f2).crt"
+  fi
+  rm -rf "$aside"
+  audit "issue-server-ip ${list} serial=$(openssl x509 -in "$ROOT/server-ca/issued/$name.crt" -noout -serial | cut -d= -f2)"
   echo "已發證：$ROOT/server-ca/issued/$name.crt（私鑰 $ROOT/server-ca/private/$name.key）"
 }
 
 # 給了主機就一次做完「撤銷、重產撤銷清單、放上主機、reload」；沒給只重產，之後自己 push
 cmd_revoke() {
   local name="${1:?用法：pki.sh revoke <名稱> [主機]}" host="${2:-}"
+  need_self_ca "撤銷"
   need_ca client-ca
   local crt="$ROOT/client-ca/issued/$name.crt"
   [[ -f "$crt" ]] || die "找不到名稱 $name 的有效憑證（pki.sh status 看名稱）"
@@ -145,7 +233,7 @@ cmd_revoke() {
     where=("$(remote_config_line)")
   fi
   confirm "撤銷客戶端憑證 ${name}：$(cert_line "$crt")" \
-    "重產撤銷清單（會要 client-ca 的私鑰密碼），${after}" \
+    "重產撤銷清單（會要 client-ca 的私鑰密碼，有效 ${CLIENT_CRL_DAYS} 天），${after}" \
     ${where[@]+"${where[@]}"} \
     "撤銷之後這張憑證就連不進來，不能復原；客戶要重新交 CSR 發新的，後台也要更換憑證指紋"
   # revoke 而不是 revoke-issued：easy-rsa 3.2.1（RHEL 9 的 EPEL）只有 revoke，新版兩個都有、作用相同
@@ -156,10 +244,11 @@ cmd_revoke() {
   echo "已撤銷 ${name}，撤銷清單已重產；跑 pki.sh push <主機> 才會生效"
 }
 
-# 撤銷清單有效 1 年，每年重簽一次（過期了 nginx 會拒絕這個 CA 發的所有憑證）
+# 撤銷清單有效 HSM_PKI_CLIENT_CRL_DAYS 天（預設 365），到期前重簽（過期了 nginx 會拒絕這個 CA 發的所有憑證）
 cmd_crl() {
+  need_self_ca "重簽撤銷清單"
   need_ca client-ca
-  confirm "重簽 client-ca 的撤銷清單，有效 1 年（目前的下次更新：$(crl_next_update)）" \
+  confirm "重簽 client-ca 的撤銷清單，有效 ${CLIENT_CRL_DAYS} 天（目前的下次更新：$(crl_next_update)）" \
     "會要 client-ca 的私鑰密碼" \
     "之後：push <主機> 放上去才會生效"
   ers client-ca gen-crl
@@ -168,13 +257,87 @@ cmd_crl() {
 }
 
 cmd_status() {
+  if self_ca_off; then echo "信任清單：只有 extra/ 的 CA（不信任自建 client-ca，pki.sh self-ca on 改回）"; fi
   for ca in client-ca server-ca; do
     [[ -f "$ROOT/$ca/ca.crt" ]] || { echo "${ca}：尚未建立"; continue; }
     echo "== ${ca}（CA 到期 $(openssl x509 -in "$ROOT/$ca/ca.crt" -noout -enddate | cut -d= -f2)）"
     # index.txt：V＝有效、R＝已撤銷、E＝已過期；第 2 欄是到期日（YYMMDDHHMMSSZ）
     awk -F'\t' '{ n=$NF; sub(/.*CN=/, "", n); printf "  %s  到期 20%s-%s-%s  %s\n", $1, substr($2,1,2), substr($2,3,2), substr($2,5,2), n }' "$ROOT/$ca/index.txt"
   done
-  [[ -f "$ROOT/client-ca/crl.pem" ]] && echo "撤銷清單下次更新：$(crl_next_update)"
+  if self_ca_off; then
+    echo "extra/ 的撤銷清單："; extra_crl_lines | sed 's/^/  /'
+  elif [[ -f "$ROOT/client-ca/crl.pem" ]]; then
+    echo "撤銷清單下次更新：$(crl_next_update)"
+  fi
+}
+
+# 切換信任清單要不要放自建 client-ca。設定存在這個 CA 資料夾（self-ca-off 這個檔），之後每次 push 都照它；
+# 資料夾另外複製了一份的話，那一份要自己再設
+cmd_self_ca() {
+  case "${1:-}" in
+    off)
+      self_ca_off && { echo "已經是不信任自建 client-ca，沒有變更"; return; }
+      confirm "之後 push 的信任清單只放 extra/ 的 CA 與撤銷清單，不放自建的 client-ca" \
+        "自建 client-ca 發的憑證都會連不進來；issue-client、revoke、crl 停用" \
+        "push 時檢查 extra/：至少要有一個 CA；每個 .pem 只放一張 CA 憑證，要有同名、由它簽、還沒過期的 .crl；不能有多出來的 .crl。不合就拒絕推送" \
+        "設定存在 ${SELF_CA_OFF}（只對這個 CA 資料夾有效）；之後：push <主機> 放上去才會生效"
+      mkdir -p "$ROOT"
+      echo "有這個檔，pki.sh push 只把 extra/ 的 CA 放進信任清單；pki.sh self-ca on 會刪掉它" > "$SELF_CA_OFF"
+      audit "self-ca off"
+      echo "已設定不信任自建 client-ca；跑 pki.sh push <主機> 才會生效" ;;
+    on)
+      self_ca_off || { echo "已經信任自建 client-ca，沒有變更"; return; }
+      need_ca client-ca
+      confirm "之後 push 的信任清單放回自建的 client-ca（加上 extra/ 的 CA）" \
+        "自建 client-ca 以前發的、沒撤銷也還沒過期的憑證，push 之後又連得進來；不該再用的先 revoke" \
+        "issue-client、revoke、crl 恢復使用。停用期間不能 crl，自建的撤銷清單可能快過期或已過期（下次更新：$(crl_next_update)），過期了閘道會擋下 client-ca 發的所有憑證，先 crl 重簽再 push" \
+        "之後：push <主機> 放上去才會生效"
+      rm -f "$SELF_CA_OFF"
+      audit "self-ca on"
+      echo "已改回信任自建 client-ca；跑 pki.sh push <主機> 才會生效" ;;
+    *) die "用法：pki.sh self-ca off|on（off：信任清單只放 extra/ 的 CA）" ;;
+  esac
+}
+
+# pem_each <檔案> <openssl 指令…>：檔案裡每一個 PEM 區塊各跑一次（openssl 只讀第一個區塊）
+pem_each() { local f="$1"; shift; awk -v cmd="$*" '/-----BEGIN /{c=""} {c=c $0 "\n"} /-----END /{printf "%s", c | cmd; close(cmd)}' "$f"; }
+
+# extra/ 每個撤銷清單的發行者與下次更新
+extra_crl_lines() {
+  local f
+  for f in "$ROOT"/extra/*.crl; do
+    [[ -f "$f" ]] || continue
+    pem_each "$f" openssl crl -noout -issuer -nextupdate | paste - - \
+      | sed -e 's/^issuer=//' -e 's/\tnextUpdate=/，下次更新 /' -e "s|^|$(basename "$f")：|"
+  done
+}
+
+# openssl 印的日期（例如 Jan  1 00:00:00 2027 GMT）換成秒數：GNU date 與 macOS 的 date 寫法不同
+to_epoch() { date -u -d "$1" +%s 2>/dev/null || date -u -j -f '%b %e %T %Y %Z' "$1" +%s; }
+
+# 只信任 extra/ 時，信任清單全靠它，推送前逐一檢查：至少一個 CA；每個 .pem 只有一張 CA 憑證（CA:TRUE），
+# 有同名的 .crl，那份 .crl 只有一份、由這張 CA 簽、還沒過期；沒有對不上 .pem 的 .crl。
+# 一個 .pem 只收一張：閘道對鏈上每個 CA 都要撤銷清單，根 CA 與中繼 CA 分成兩組檔案放，才能一對一檢查
+check_extra() {
+  local p c n
+  compgen -G "$ROOT/extra/*.pem" >/dev/null || die "已設定不信任自建 client-ca，但 ${ROOT}/extra/ 沒有任何 .pem，信任清單會是空的，拒絕推送"
+  for c in "$ROOT"/extra/*.crl; do
+    [[ -f "$c" ]] || continue
+    [[ -f "${c%.crl}.pem" ]] || die "${c} 沒有同名的 CA 憑證 $(basename "${c%.crl}").pem，拒絕推送"
+  done
+  for p in "$ROOT"/extra/*.pem; do
+    c="${p%.pem}.crl"
+    n="$(grep -c -- '-----BEGIN' "$p" || true)"
+    [[ "$n" == 1 ]] && grep -q -- '-----BEGIN CERTIFICATE-----' "$p" \
+      || die "${p} 要剛好一張 CA 憑證（現在有 ${n} 個 PEM 區塊）；根 CA 與中繼 CA 各放一個 .pem，各配一個 .crl，拒絕推送"
+    openssl x509 -in "$p" -noout -text 2>/dev/null | grep -q 'CA:TRUE' || die "${p} 讀不出來，或不是 CA 憑證（沒有 CA:TRUE），拒絕推送"
+    [[ -f "$c" ]] || die "${p} 沒有同名的撤銷清單 $(basename "$c")，閘道會擋下這個 CA 發的所有憑證，拒絕推送"
+    n="$(grep -c -- '-----BEGIN' "$c" || true)"
+    [[ "$n" == 1 ]] || die "${c} 要剛好一份撤銷清單（現在有 ${n} 個 PEM 區塊），拒絕推送"
+    openssl crl -in "$c" -CAfile "$p" -noout >/dev/null 2>&1 || die "${c} 讀不出來，或不是 $(basename "$p") 這張 CA 簽的，拒絕推送"
+    local next; next="$(openssl crl -in "$c" -noout -nextupdate | cut -d= -f2)"
+    (( $(to_epoch "$next") > $(date -u +%s) )) || die "${c} 已經過期（下次更新 ${next}），閘道會擋下這個 CA 發的所有憑證；向對方拿新的撤銷清單，拒絕推送"
+  done
 }
 
 # ssh 只用一般的設定，連線方式由 ~/.ssh/config 決定；共用一條連線，金鑰有密碼的話只問一次
@@ -233,7 +396,6 @@ cat_pem() { local f; for f in "$@"; do cat "$f"; [[ -z "$(tail -c 1 "$f")" ]] ||
 # （為什麼分開見 deploy/README.md「檔案放哪」）。--out 只整理到資料夾（交給有主機權限的維運人員），否則 scp 到主機並 reload 閘道。
 # 結束碼：0＝完成（或主機還沒部署，只放檔案）；2＝檔案已放上，但閘道沒有在執行；1＝失敗
 cmd_push() {
-  need_ca client-ca
   local out="" host=""
   if [[ "${1:-}" == --out ]]; then out="${2:?用法：pki.sh push --out <資料夾>}"; else host="${1:?用法：pki.sh push <主機>|--out <資料夾>}"; fi
   local stage; stage="$(mktemp -d)"; CLEANUP+=("$stage")
@@ -242,8 +404,16 @@ cmd_push() {
   local pems=() crls=()
   if compgen -G "$ROOT/extra/*.pem" >/dev/null; then pems=("$ROOT"/extra/*.pem); fi
   if compgen -G "$ROOT/extra/*.crl" >/dev/null; then crls=("$ROOT"/extra/*.crl); fi
-  cat_pem "$ROOT/client-ca/ca.crt" ${pems[@]+"${pems[@]}"} > "$stage/tls/client-ca.pem"
-  cat_pem "$ROOT/client-ca/crl.pem" ${crls[@]+"${crls[@]}"} > "$stage/tls/client-ca.crl"
+  if self_ca_off; then
+    # 不信任自建 client-ca：信任清單只有 extra/ 的 CA
+    check_extra
+  else
+    need_ca client-ca
+    pems=("$ROOT/client-ca/ca.crt" ${pems[@]+"${pems[@]}"})
+    crls=("$ROOT/client-ca/crl.pem" ${crls[@]+"${crls[@]}"})
+  fi
+  cat_pem "${pems[@]}" > "$stage/tls/client-ca.pem"
+  cat_pem "${crls[@]}" > "$stage/tls/client-ca.crl"
   local has_key=0
   if [[ -f "$ROOT/server-ca/issued/server-ip.crt" ]]; then
     cat "$ROOT/server-ca/issued/server-ip.crt" > "$stage/tls/server-ip.crt"
@@ -263,11 +433,15 @@ cmd_push() {
   local C="$REMOTE_CONFIG"
   if [[ $CONFIRMED == 0 ]]; then
     local srv="（沒有）"; [[ -f "$stage/tls/server-ip.crt" ]] && srv="$(cert_line "$stage/tls/server-ip.crt")"
+    local trusted=() crl_lines=() line
+    while IFS= read -r line; do trusted+=("  ${line#subject=}"); done < <(pem_each "$stage/tls/client-ca.pem" openssl x509 -noout -subject)
+    while IFS= read -r line; do crl_lines+=("  ${line}"); done < <(crl_summary)
     confirm "$(remote_config_line)" \
       "放上 ${host} 的 ${C}/tls/：$(cd "$stage/tls" && echo *)" \
       "放上 ${host} 的 ${C}/tls-keys/：$( (( has_key )) && echo server-ip.key || echo （沒有）)" \
       "伺服器憑證：${srv}" \
-      "撤銷清單下次更新：$(crl_next_update)" \
+      "信任的客戶端 CA（${#trusted[@]} 個）：" "${trusted[@]}" \
+      "撤銷清單下次更新：" "${crl_lines[@]}" \
       "主機上原本的檔案留一份 .bak；閘道設定檢查通過才 reload，現有連線不中斷" \
       "之後：$(remote_reload_note)"
   fi
@@ -333,9 +507,9 @@ REMOTE
   # 主機上的檔案可能已經換了，不管結果如何都記一筆
   local result
   case $rc in 0) result=ok ;; 2) result=gateway-not-running ;; *) result="failed(exit $rc)" ;; esac
-  audit "push $host config=$C result=$result crl-sha256=$crl_sha crl-next-update=$(crl_next_update)"
+  audit "push $host config=$C result=$result crl-sha256=$crl_sha crl-next-update=$(crl_summary | paste -sd ' ' -)"
   case $rc in
-    0) echo "已放上 ${host} 的 ${C}；撤銷清單下次更新：$(crl_next_update)" ;;
+    0) echo "已放上 ${host} 的 ${C}；撤銷清單下次更新："; crl_summary | sed 's/^/  /' ;;
     2) echo "pki.sh：已放上 ${host} 的 ${C}，但閘道沒有在執行，還沒 reload；閘道啟動時會讀到（結束碼 2）" >&2; exit 2 ;;
     *) die "放上 ${host} 沒有完成（原因見上面），新的撤銷清單沒有生效" ;;
   esac
@@ -343,6 +517,8 @@ REMOTE
 
 fingerprint() { openssl x509 -in "$1" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d :; }
 crl_next_update() { openssl crl -in "$ROOT/client-ca/crl.pem" -noout -nextupdate | cut -d= -f2; }
+# 放上主機的撤銷清單到哪天要重簽：信任自建 client-ca 時看它的；只信任 extra/ 時逐份列出
+crl_summary() { if self_ca_off; then extra_crl_lines; else crl_next_update; fi; }
 
 check_easyrsa
 case "${1:-}" in
@@ -353,19 +529,22 @@ case "${1:-}" in
   crl) shift; cmd_crl "$@" ;;
   status) shift; cmd_status "$@" ;;
   push) shift; cmd_push "$@" ;;
-  *) cat <<'EOF'
+  self-ca) shift; cmd_self_ca "$@" ;;
+  *) cat <<EOF
 用法：pki.sh <指令>
-  init                            建立 client-ca 與 server-ca（各一層，CA 5 年）
-  issue-client <csr> <名稱>       用客戶交來的 CSR 發客戶端憑證（1 年），印出要登記的指紋
-  issue-server-ip <主機 IP>       發用 IP 連時的伺服器憑證（2 年）；重發也用這個
+  init                            建立 client-ca 與 server-ca（各一層，CA 各 ${CLIENT_CA_DAYS}／${SERVER_CA_DAYS} 天）
+  issue-client <csr> <名稱>       用客戶交來的 CSR 發客戶端憑證（${CLIENT_CERT_DAYS} 天），印出要登記的指紋
+  issue-server-ip <位址> [位址…]  發用 IP 連時的伺服器憑證（${SERVER_CERT_DAYS} 天），IP 與 DNS 名稱都寫進 SAN；重發也用這個
   revoke <名稱> [主機]            撤銷客戶端憑證並重產撤銷清單；給了主機就順便放上去並 reload
-  crl                             重簽撤銷清單（有效 1 年，每年一次）
+  crl                             重簽撤銷清單（有效 ${CLIENT_CRL_DAYS} 天）
   status                          列出發過的憑證、到期日、撤銷清單下次更新
   push <主機> | --out <資料夾>    放上主機設定資料夾（照主機 .env 的 HSM_CONFIG）並 reload 閘道、確認閘道讀到新的撤銷清單；
                                   或只整理檔案交給有主機權限的維運人員。結束碼 2：檔案已放上但閘道沒有在執行
-CA 資料夾：$HSM_PKI_DIR（預設 ~/hsm-pki）；每次操作記在其中的 audit.log
-CA 名稱：$HSM_PKI_CA_NAME（預設 BSOS Key Manager），init 時寫進 CA 憑證，之後不能改
-主機上的部署資料夾：$HSM_DEPLOY_DIR（預設 /opt/hsm/deploy），push 讀那裡的 .env
+  self-ca off|on                  off：信任清單只放 extra/ 的 CA，不放自建 client-ca（設定存在 CA 資料夾）；on：改回
+CA 資料夾：\$HSM_PKI_DIR（預設 ~/hsm-pki）；每次操作記在其中的 audit.log
+CA 名稱：\$HSM_PKI_CA_NAME（預設 BSOS Key Manager），init 時寫進 CA 憑證，之後不能改
+主機上的部署資料夾：\$HSM_DEPLOY_DIR（預設 /opt/hsm/deploy），push 讀那裡的 .env
+效期（天）：HSM_PKI_CLIENT_CA_DAYS、HSM_PKI_CLIENT_CERT_DAYS、HSM_PKI_CLIENT_CRL_DAYS、HSM_PKI_SERVER_CA_DAYS、HSM_PKI_SERVER_CERT_DAYS
 會改東西的指令先列出要做什麼，輸入 yes 才執行；腳本自動呼叫時設 HSM_PKI_YES=1 略過
 EOF
   [[ -z "${1:-}" ]] || exit 1 ;;

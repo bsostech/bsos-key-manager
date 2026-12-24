@@ -15,10 +15,24 @@
 
 | CA | 發什麼 | 效期 | 誰信任它 |
 |---|---|---|---|
-| `client-ca` | 客戶的客戶端憑證（EKU `clientAuth`） | CA 5 年、客戶端憑證 1 年、撤銷清單 1 年 | 閘道（`client-ca.pem`） |
-| `server-ca` | 用 IP 連時的伺服器憑證 `server-ip`（EKU `serverAuth`，SAN 列主機 IP） | CA 5 年、伺服器憑證 2 年 | 管理員電腦與客戶程式（要匯入 `server-ca` 的 CA 憑證） |
+| `client-ca` | 客戶的客戶端憑證（EKU `clientAuth`） | CA 1825 天、客戶端憑證 365 天、撤銷清單 365 天 | 閘道（`client-ca.pem`） |
+| `server-ca` | 用 IP 連時的伺服器憑證 `server-ip`（EKU `serverAuth`，SAN 列主機的 IP 與 DNS 名稱） | CA 1825 天、伺服器憑證 730 天 | 管理員電腦與客戶程式（要匯入 `server-ca` 的 CA 憑證） |
 
 用網域連時的伺服器憑證由 Let's Encrypt 或你自己的 CA 發，不經過 `pki.sh`（見 `deploy/README.md`「用網域連」）。演算法一律 ECDSA P-256；客戶交 RSA 2048 以上的 CSR 也收。
+
+### 效期
+
+上表是預設值。兩個 CA 各自用環境變數改，不設就是預設；確認畫面與 `pki.sh` 的用法說明照實際的值顯示。
+
+| 環境變數 | 預設（天） | 什麼時候用到 |
+|---|---|---|
+| `HSM_PKI_CLIENT_CA_DAYS` | 1825 | `init` 建 `client-ca` |
+| `HSM_PKI_CLIENT_CERT_DAYS` | 365 | `issue-client` |
+| `HSM_PKI_CLIENT_CRL_DAYS` | 365 | `init`、`revoke`、`crl` 產生撤銷清單 |
+| `HSM_PKI_SERVER_CA_DAYS` | 1825 | `init` 建 `server-ca` |
+| `HSM_PKI_SERVER_CERT_DAYS` | 730 | `issue-server-ip` |
+
+值要是 1 到 999999 的整數，不是就拒絕執行。CA 的效期只在 `init` 時寫進 CA 憑證，之後改變數不影響已經建好的 CA。每次執行都要帶同樣的值（例如寫進自己的 shell 設定），不然下次發證或重簽撤銷清單又回到預設。`server-ca` 的撤銷清單沒有放上主機、沒有地方用，所以沒有變數。
 
 ## 指令
 
@@ -27,13 +41,17 @@
 ```bash
 deploy/pki/pki.sh init                          # 第一次：建立兩個 CA（會要求輸入 CA 私鑰密碼）
 deploy/pki/pki.sh issue-server-ip 203.0.113.10  # 發主機的伺服器憑證；換 IP 或到期前重發也用這個
+deploy/pki/pki.sh issue-server-ip 203.0.113.10 10.0.0.5 hsm.bank.internal   # 可以填好幾個 IP 與 DNS 名稱，全部寫進 SAN，第一個也當 CN
 deploy/pki/pki.sh issue-client client-a.csr client-a   # 用客戶交來的 CSR 發證，印出後台要登記的指紋與到期日
 deploy/pki/pki.sh revoke client-a hsm-vm        # 撤銷、重產撤銷清單、放上主機並 reload，一次做完
 deploy/pki/pki.sh crl                           # 撤銷清單每年重簽一次
 deploy/pki/pki.sh status                        # 發過的憑證、到期日、撤銷清單下次更新
 deploy/pki/pki.sh push hsm-vm                   # 放上主機並 reload 閘道（撤銷、重簽、發伺服器憑證之後都要做）
 deploy/pki/pki.sh push --out ./to-operator          # 只整理檔案，交給有主機權限的維運人員放（自己沒有主機權限時）
+deploy/pki/pki.sh self-ca off                   # 信任清單不放自建 client-ca，只放 extra/ 的 CA（見下面「只信任行內或客戶的 CA」）
 ```
+
+`issue-server-ip` 的位址：IPv4 每段 0 到 255；IPv6 用十六進位的寫法（例如 `2001:db8::1`），連線網址要加方括號（`https://[2001:db8::1]`）；其他當 DNS 名稱，只有數字與點的（例如 `10.0.0`）不收。先發新的，發成了才把舊的改存 `expired/`；位址不合或 CA 私鑰密碼打錯時，原本的 `server-ip` 不動。
 
 `push <主機>`（以及 `revoke <名稱> <主機>`）先讀主機上 `/opt/hsm/deploy/.env` 的 `HSM_CONFIG`，把檔案放進那個資料夾底下的 `tls/`、`tls-keys/`；`.env` 沒填 `HSM_CONFIG` 時跟 compose 一樣用 `/opt/hsm/config`。部署資料夾不在 `/opt/hsm/deploy` 時用環境變數 `HSM_DEPLOY_DIR` 指定。確認畫面會列出實際的路徑。主機上的 `sudo` 要不必輸入密碼；要密碼（或讀不到 `.env`、ssh 連不上）時在改任何東西之前就停，`revoke <名稱> <主機>` 也不會先在本機撤銷。
 
@@ -76,10 +94,12 @@ E="easyrsa --pki=$HOME/hsm-pki/client-ca --vars=deploy/pki/client-ca/vars"
 | 檢查 CSR | `openssl req -in x.csr -noout -verify -text`：看簽名 OK、金鑰類型與長度、沒有 `CA:TRUE` |
 | 發客戶端憑證 | `$E import-req x.csr client-a`、`$E sign-req client client-a` |
 | 要登記的指紋 | `openssl x509 -in ~/hsm-pki/client-ca/issued/client-a.crt -noout -fingerprint -sha256`，去掉冒號 |
-| 發伺服器憑證 | （server-ca）`$E --nopass --req-cn=<IP> --san=IP:<IP> build-server-full server-ip`；重發前把舊的 `issued/server-ip.crt` 改名搬到 `expired/`，並刪掉 `reqs/server-ip.req`、`private/server-ip.key` 與 `inline/`、`inline/private/` 底下的 `server-ip.inline`（`$E expire` 只能存一份，第二次重發會撞名） |
+| 發伺服器憑證 | （server-ca）`$E --nopass --req-cn=<IP> --san=IP:<IP> build-server-full server-ip`，多個位址寫成 `--san=IP:<IP>,IP:<IP2>,DNS:<名稱>`；重發前把舊的 `issued/server-ip.crt` 改名搬到 `expired/`，並刪掉 `reqs/server-ip.req`、`private/server-ip.key` 與 `inline/`、`inline/private/` 底下的 `server-ip.inline`（`$E expire` 只能存一份，第二次重發會撞名） |
 | 撤銷 | `$E revoke client-a keyCompromise`、`$E gen-crl` |
 | 重簽撤銷清單 | `$E gen-crl` |
 | 查撤銷清單到期 | `openssl crl -in ~/hsm-pki/client-ca/crl.pem -noout -nextupdate` |
+
+效期跟 `pki.sh` 的環境變數不同：手動操作照 `client-ca/vars`、`server-ca/vars` 的預設，要改就加 `--days=<天數>`。
 
 放上主機（固定檔名，閘道設定不用改）。位置是主機設定資料夾底下，也就是 `/opt/hsm/deploy/.env` 的 `HSM_CONFIG`（預設 `/opt/hsm/config`），下面的指令用預設值：
 
@@ -122,6 +142,39 @@ grep -c -- '-----BEGIN' <檔案>
 
 `<檔案>` 換成 `~/hsm-pki/extra/<名稱>.pem`。第一行每一張印一組 `subject=` 與 `sha256 Fingerprint=`；標頭不是 `CERTIFICATE` 的 CA（例如 `TRUSTED CERTIFICATE`）閘道一樣會信任，所以也要列出來。第二行是檔案裡 `-----BEGIN` 區塊的數目，要跟第一行印出的組數相同。數目對不上，或出現 `Could not find or decode` 之類的錯誤，表示檔案裡有列不出來的內容，查清楚之前不要放進去。
 
-主機上 `client-ca.pem` 的每次異動都記在稽核紀錄，標籤 `hsm-config`（`sudo ausearch -k hsm-config`）。`pki.sh push` 每次都會重寫 `client-ca.pem`（本服務的 client-ca 加上 `extra/` 裡的 CA），所以 push 留下的異動是正常的；定期對照時，在主機上用上面的兩行指令列出 `/opt/hsm/config/tls/client-ca.pem` 裡每一張 CA 的指紋並核對張數，除了本服務自己的 client-ca，每一張都要對得上一筆核准紀錄。見 `deploy/README.md`「主機上的稽核」。
+主機上 `client-ca.pem` 的每次異動都記在稽核紀錄，標籤 `hsm-config`（`sudo ausearch -k hsm-config`）。`pki.sh push` 每次都會重寫 `client-ca.pem`（本服務的 client-ca 加上 `extra/` 裡的 CA；`self-ca off` 時只有 `extra/` 裡的），所以 push 留下的異動是正常的；定期對照時，在主機上用上面的兩行指令列出 `/opt/hsm/config/tls/client-ca.pem` 裡每一張 CA 的指紋並核對張數，除了本服務自己的 client-ca，每一張都要對得上一筆核准紀錄。見 `deploy/README.md`「主機上的稽核」。
 
 **不收自簽憑證**：閘道對每個信任的 CA 都要求撤銷清單，自簽憑證沒有 CA 能替它發撤銷清單，放進信任清單也會被擋（`FAILED:unable to get certificate CRL`）。客戶要用自己的憑證，就要用他們自己的 CA 發，並提供那個 CA 的撤銷清單。
+
+## 只信任行內或客戶的 CA
+
+銀行要求閘道只信任行內 CA（或客戶自己的 CA）時，把那些 CA 照上一節放進 `extra/`，再設定不信任自建的 client-ca：
+
+```bash
+deploy/pki/pki.sh self-ca off     # 設定存在 CA 資料夾（~/hsm-pki/self-ca-off），之後每次 push 都照它，不用每次帶參數
+deploy/pki/pki.sh push hsm-vm     # 放上去才生效
+deploy/pki/pki.sh self-ca on      # 改回信任自建 client-ca
+```
+
+設定只對這一個 CA 資料夾有效：資料夾另外複製一份（換電腦、備份還原）時，`self-ca-off` 這個檔要跟著帶過去，不然那一份 push 出去又會信任自建的 client-ca。
+
+設定之後：
+
+- `push` 的信任清單 `client-ca.pem` 只有 `extra/*.pem`，撤銷清單 `client-ca.crl` 只有 `extra/*.crl`，不再需要自建的 client-ca（沒跑過 `init` 也能 push）。自建 client-ca 發的憑證都連不進來。
+- `push` 先檢查 `extra/`，不合就拒絕執行，主機不動：至少要有一個 `.pem`；每個 `.pem` 剛好一張 CA 憑證（`CA:TRUE`）；每個 `.pem` 都有同名的 `.crl`（例如 `bank.pem` 配 `bank.crl`），裡面剛好一份撤銷清單、由那張 CA 簽、還沒過期；沒有對不上 `.pem` 的 `.crl`。閘道對沒有撤銷清單、或撤銷清單過期的 CA，會擋下它發的所有憑證。
+- 一個 `.pem` 只收一張：根 CA 加中繼 CA 的，分成兩組檔案（例如 `bank-root.pem`／`bank-root.crl`、`bank-issuing.pem`／`bank-issuing.crl`）。閘道對鏈上的每個 CA 都要撤銷清單，一張配一份才檢查得出缺了哪一份。
+- `issue-client`、`revoke`、`crl` 拒絕執行並說明原因：客戶端憑證由 `extra/` 的 CA 發，撤銷也由那個 CA 做，拿到新的撤銷清單放進 `extra/` 再 `push`。
+- `init` 只建 `server-ca`；`server-ip` 的伺服器憑證照常由 `server-ca` 發。
+- 確認畫面與 `status` 列出 `extra/` 每一份撤銷清單的下次更新。它們由對方 CA 簽，到期前要向對方拿新的。
+
+改回 `self-ca on` 時要注意：自建 client-ca 以前發的、沒撤銷也還沒過期的憑證，push 之後又連得進來，不該再用的先 `revoke`。停用期間不能跑 `crl`，自建的撤銷清單可能快過期或已經過期，先 `crl` 重簽再 `push`。
+
+## 測試
+
+`deploy/pki/test.sh`（pki.sh 的離線測試）在暫存資料夾建 CA 跑一遍，只要 easy-rsa 3.2 以上與 openssl，不連主機、不用 ssh。範圍是在維運人員電腦上做的事：效期設定、發伺服器憑證、整理信任清單（含 `extra/` 與 `self-ca`）。全部通過回 0，失敗的項目印 `FAIL`。
+
+```bash
+deploy/pki/test.sh
+```
+
+CI（`.github/workflows/ci.yml` 的 `pki` job）會跑它：Ubuntu 的 apt 只有 easy-rsa 3.1，所以 CI 從 easy-rsa 官方的 GitHub release 下載固定版本，核對 SHA-256 才用；換版本時 `EASYRSA_VERSION` 與 `EASYRSA_SHA256` 一起改。放上主機的部分（`push <主機>`、`revoke <名稱> <主機>`）不在範圍內，要在測試主機上照上面「指令」那一節試。
