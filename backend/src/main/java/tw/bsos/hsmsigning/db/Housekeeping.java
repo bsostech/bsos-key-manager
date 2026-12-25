@@ -8,7 +8,6 @@ import java.time.ZoneOffset;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -19,7 +18,6 @@ import org.springframework.stereotype.Component;
  * 平常只有撞到同一個冪等代號、同一個登入權杖、同一家客戶再呼叫時才順便刪，沒人再用的就一直留著。
  */
 @Component
-@ConditionalOnProperty(name = "custody.housekeeping.enabled", havingValue = "true", matchIfMissing = true)
 public class Housekeeping {
     private static final Logger LOG = LoggerFactory.getLogger(Housekeeping.class);
     /** 簽名時判斷冪等代號過期也用這個。 */

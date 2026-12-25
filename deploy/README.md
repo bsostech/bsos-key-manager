@@ -343,7 +343,7 @@ read -rsp 'SMTP 密碼（不需要認證就直接按 Enter）：' P && printf '%
 | `HSM_MAIL_SMTP_SECURITY` | `starttls` | `starttls`、`tls`（一連上就加密）或 `none`（不加密，只給內網不認證的 relay 用，啟動時會印警告） |
 | `HSM_MAIL_SMTP_PORT` | 依加密方式 | `starttls` 用 587，`tls` 用 465，`none` 用 25 |
 | `HSM_MAIL_SMTP_USERNAME` | （空） | 不填就不認證。填了就一定要有密碼檔；選 `none` 時不能填 |
-| `HSM_MAIL_SMTP_FROM` | （必填） | 寄件人，可以帶顯示名稱，例如 `簽名服務 <noreply@bank.example>` |
+| `HSM_MAIL_SMTP_FROM` | （必填） | 寄件人，可以帶顯示名稱，例如 `"簽名服務 <noreply@bank.example>"`（要加雙引號） |
 | `HSM_MAIL_SMTP_CA_FILE` | （空） | SMTP 伺服器的憑證是內部 CA 或自簽發的時候，把 CA 憑證（PEM）放進 `/opt/hsm/config/mail/`（第 2 步建好的資料夾），這裡填容器裡的路徑，例如 `/opt/hsm/config/mail/smtp-ca.pem`。後端除了系統內建的 CA，也會信任這張 |
 | `HSM_MAIL_SMTP_TLS_SKIP_VERIFY` | `false` | 設成 `true` 就不驗證 SMTP 伺服器的憑證，有被中間人攔截的風險，只能臨時應急用，正式環境請改用 CA 檔。不能跟 CA 檔同時設定，啟動時會印警告 |
 
