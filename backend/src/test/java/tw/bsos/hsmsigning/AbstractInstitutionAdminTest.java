@@ -22,8 +22,11 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -752,6 +755,42 @@ abstract class AbstractInstitutionAdminTest extends AdminTestBase {
         assertThat(count("select count(*) from custody.institution")).isEqualTo(institutions);
         // 這個編號的金鑰代號已經被占用：把編號讓給一家既有客戶，後面的測試才不會每次都撞到
         app().update("update custody.institution set code = ? where id = ?", label.replace("KM-SIGN-", "").replaceAll("-1$", ""), owner.institutionId());
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void twoKeysWithTheSameLabelInTheHsmAreReportedNotRetried(CapturedOutput output) throws Exception {
+        String label = nextLabel();
+        hsm.duplicateLabels.add(label);   // HSM 裡這個代號有兩把金鑰，不會自己好
+        try {
+            int institutions = count("select count(*) from custody.institution");
+            MvcResult r = send(body(post("/admin/institutions"), createJson("星河範例股份有限公司", taxId, hex(64).toUpperCase(), expiry(), "[]")));
+            assertThat(status(r)).isEqualTo(409);
+            assertThat(errorCode(r)).isEqualTo("HSM_KEY_LABEL_DUPLICATE");
+            assertThat(r.getResponse().getHeader("Retry-After")).isNull();
+            assertThat(count("select count(*) from custody.institution")).isEqualTo(institutions);
+            assertThat(output).contains("新增簽名地址失敗：HSM 有不只一把 HSM 金鑰代號 " + label + " 的金鑰");
+        } finally {
+            hsm.duplicateLabels.remove(label);
+        }
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void aPrivateKeyWithoutItsPublicKeyAsksToRetryAndLeavesTheLabelInTheLog(CapturedOutput output) throws Exception {
+        String label = nextLabel();
+        hsm.privateKeyOnlyLabels.add(label);   // 跟另一個請求同時在建時看到的一樣：查不到公鑰、產生時又說已有私鑰
+        try {
+            int institutions = count("select count(*) from custody.institution");
+            MvcResult r = send(body(post("/admin/institutions"), createJson("星河範例股份有限公司", taxId, hex(64).toUpperCase(), expiry(), "[]")));
+            assertThat(status(r)).isEqualTo(503);
+            assertThat(errorCode(r)).isEqualTo("CONCURRENT_OPERATION");
+            assertThat(r.getResponse().getHeader("Retry-After")).isEqualTo("5");
+            assertThat(count("select count(*) from custody.institution")).isEqualTo(institutions);
+            assertThat(output).contains("新增簽名地址暫時失敗，請稍後重試：HSM 已有 HSM 金鑰代號 " + label + " 的金鑰");
+        } finally {
+            hsm.privateKeyOnlyLabels.remove(label);
+        }
     }
 
     @Test

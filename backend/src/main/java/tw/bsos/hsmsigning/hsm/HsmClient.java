@@ -11,10 +11,10 @@ public interface HsmClient {
     /** 確認 HSM 連得上、可以服務，順便回傳它回報的廠商、型號與韌體版本；不能服務時拋 {@link HsmUnavailableException}。 */
     HsmInfo health();
 
-    /** 建立不可匯出的 secp256k1 金鑰，回傳 65 bytes 未壓縮公鑰（0x04‖X‖Y）。 */
+    /** 建立不可匯出的 secp256k1 金鑰，回傳 65 bytes 未壓縮公鑰（0x04‖X‖Y）；代號已有私鑰拋 {@link HsmKeyExistsException}。 */
     byte[] generateKey(String label);
 
-    /** 查詢金鑰，回傳 65 bytes 未壓縮公鑰；找不到拋 {@link HsmKeyNotFoundException}。 */
+    /** 查詢金鑰，回傳 65 bytes 未壓縮公鑰；找不到拋 {@link HsmKeyNotFoundException}，同代號不只一把拋 {@link HsmDuplicateLabelException}。 */
     byte[] publicKey(String label);
 
     /** 對 32 bytes 摘要簽名，不加任何前綴。找不到金鑰拋 {@link HsmKeyNotFoundException}。 */

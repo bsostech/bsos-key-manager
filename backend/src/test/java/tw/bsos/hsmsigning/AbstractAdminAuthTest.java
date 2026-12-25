@@ -9,11 +9,16 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 import jakarta.servlet.http.Cookie;
 import tools.jackson.databind.JsonNode;
@@ -26,6 +31,28 @@ import tw.bsos.hsmsigning.security.Argon2idHasher;
 abstract class AbstractAdminAuthTest extends AdminTestBase {
     /** 讓鎖定剛好落在慢雜湊的期間：下一次 hash() 被呼叫時先把帳號鎖住，再照常算。 */
     @MockitoSpyBean Argon2idHasher spiedHasher;
+    @Autowired @Qualifier("requestMappingHandlerMapping") RequestMappingHandlerMapping mappings;
+
+    private static final String ANY_PATH_VARIABLE = "no-such-id";
+
+    /** 每個後台的讀取端點都要先驗登入：從實際註冊的路由列出來，之後新增的端點也會被檢查到。 */
+    @Test
+    void everyAdminReadEndpointNeedsASession() throws Exception {
+        TreeSet<String> paths = new TreeSet<>();
+        mappings.getHandlerMethods().forEach((info, method) -> {
+            if (!info.getMethodsCondition().getMethods().contains(RequestMethod.GET)) return;
+            for (String pattern : info.getPatternValues()) {
+                if (!pattern.startsWith("/admin/")) continue;
+                paths.add(pattern.replaceAll("\\{[^}]+}", ANY_PATH_VARIABLE));   // {requestId} 這類路徑參數換成任意值
+            }
+        });
+        assertThat(paths).as("確認真的列到了端點").contains("/admin/call-logs", "/admin/call-logs/" + ANY_PATH_VARIABLE, "/admin/mail-deliveries", "/admin/rescue", "/admin/session");
+        for (String path : paths) {
+            MvcResult r = mvc.perform(get(path)).andReturn();
+            assertThat(status(r)).as(path).isEqualTo(401);
+            assertThat(errorCode(r)).as(path).isEqualTo("UNAUTHENTICATED");
+        }
+    }
 
     @Test
     void firstLoginBindsTheAuthenticatorSetsANewPasswordAndKillsTheInitialPassword() throws Exception {

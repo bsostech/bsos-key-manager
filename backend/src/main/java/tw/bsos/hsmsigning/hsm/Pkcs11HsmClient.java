@@ -128,7 +128,7 @@ public class Pkcs11HsmClient implements HsmClient, AutoCloseable {
     public byte[] generateKey(String label) {
         return run(s -> {
             requireLoggedIn(s);
-            if (find(s, CKO_PRIVATE_KEY, label) != 0) throw new IllegalStateException("HSM 已有 HSM 金鑰代號 " + label + " 的金鑰");
+            if (find(s, CKO_PRIVATE_KEY, label) != 0) throw new HsmKeyExistsException(label);
             byte[] l = label.getBytes(StandardCharsets.UTF_8);
             checkNotCancelled();
             long[] pair = p11.C_GenerateKeyPair(s, new CK_MECHANISM(CKM_EC_KEY_PAIR_GEN),
@@ -353,7 +353,7 @@ public class Pkcs11HsmClient implements HsmClient, AutoCloseable {
         } finally {
             p11.C_FindObjectsFinal(s);
         }
-        if (found.length > 1) throw new IllegalStateException("HSM 有不只一把 HSM 金鑰代號 " + label + " 的金鑰");
+        if (found.length > 1) throw new HsmDuplicateLabelException(label);
         return found.length == 0 ? 0 : found[0];
     }
 
