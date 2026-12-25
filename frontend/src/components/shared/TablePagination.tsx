@@ -21,7 +21,3 @@ export function TablePagination({ page, pageSize, total, more = false, onPageCha
     </div>
   )
 }
-
-export function usePaged<T>(items: T[], page: number, pageSize: number): T[] {
-  return items.slice((page - 1) * pageSize, page * pageSize)
-}
