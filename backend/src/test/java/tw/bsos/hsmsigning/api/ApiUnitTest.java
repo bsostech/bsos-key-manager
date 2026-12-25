@@ -30,6 +30,24 @@ class ApiUnitTest {
     }
 
     @Test
+    void ipRangeComparesOnlyThePrefixBitsWhenThePrefixIsNotAWholeByte() {
+        assertThat(IpRange.parse("192.0.2.0/25").contains("192.0.2.127")).isTrue();
+        assertThat(IpRange.parse("192.0.2.0/25").contains("192.0.2.128")).isFalse();
+        assertThat(IpRange.parse("192.0.2.128/25").contains("192.0.2.128")).isTrue();
+        assertThat(IpRange.parse("192.0.2.128/25").contains("192.0.2.127")).isFalse();
+        assertThat(IpRange.parse("192.0.2.200/25").contains("192.0.2.130")).as("基準位址的主機位元不影響比對").isTrue();
+        assertThat(IpRange.parse("10.16.0.0/20").contains("10.16.15.255")).isTrue();
+        assertThat(IpRange.parse("10.16.0.0/20").contains("10.16.16.0")).isFalse();
+        assertThat(IpRange.parse("10.16.0.0/20").contains("10.17.0.1")).isFalse();
+        assertThat(IpRange.parse("203.0.113.6/31").contains("203.0.113.7")).isTrue();
+        assertThat(IpRange.parse("203.0.113.6/31").contains("203.0.113.8")).isFalse();
+        assertThat(IpRange.parse("0.0.0.0/0").contains("198.51.100.9")).isTrue();
+        assertThat(IpRange.parse("2001:db8:0:80::/57").contains("2001:db8:0:ff::1")).isTrue();
+        assertThat(IpRange.parse("2001:db8:0:80::/57").contains("2001:db8:0:7f::1")).isFalse();
+        assertThat(IpRange.parse("10.0.0.0/8").contains("2001:db8::1")).as("IPv4 的範圍不含 IPv6").isFalse();
+    }
+
+    @Test
     void ipRangeRejectsAnythingThatIsNotALiteral() {
         for (String bad : List.of("127.1", "0x7f.1", "abc", "example.com", "10.0.0.256", "10.0.0.0/33", "10.0.0.0/x", ".1:2:3", ".::1")) {
             assertThatThrownBy(() -> IpRange.parse(bad)).as(bad).isInstanceOf(IllegalArgumentException.class);

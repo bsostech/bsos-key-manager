@@ -11,6 +11,7 @@ import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_LABEL;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_MODIFIABLE;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_SENSITIVE;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_UNWRAP;
+import static sun.security.pkcs11.wrapper.PKCS11Constants.CKF_RW_SESSION;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKF_SERIAL_SESSION;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKO_PRIVATE_KEY;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKO_PUBLIC_KEY;
@@ -134,7 +135,44 @@ class Pkcs11HsmClientTest {
     @Test
     void 代號重複就拒絕_不產生第二把() {
         client.generateKey("KM-SIGN-IN-0003-1");
-        assertThatThrownBy(() -> client.generateKey("KM-SIGN-IN-0003-1")).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> client.generateKey("KM-SIGN-IN-0003-1")).isInstanceOf(HsmKeyExistsException.class);
+    }
+
+    @Test
+    void 同代號有兩把公鑰_不猜用哪一把() throws Exception {
+        String label = "KM-SIGN-IN-0010-1";
+        client.generateKey(label);
+        onPublicKey(label, (p, s, h) -> p.C_CopyObject(s, h, new CK_ATTRIBUTE[0]));   // 複製出第二把同代號的公鑰
+        assertThatThrownBy(() -> client.publicKey(label)).isInstanceOf(HsmDuplicateLabelException.class).hasMessageContaining(label);
+    }
+
+    @Test
+    void 只剩私鑰_查公鑰找不到_產生時說已有() throws Exception {
+        String label = "KM-SIGN-IN-0011-1";
+        client.generateKey(label);
+        onPublicKey(label, (p, s, h) -> p.C_DestroyObject(s, h));
+        assertThatThrownBy(() -> client.publicKey(label)).isInstanceOf(HsmKeyNotFoundException.class);
+        assertThatThrownBy(() -> client.generateKey(label)).isInstanceOf(HsmKeyExistsException.class).hasMessageContaining(label);
+    }
+
+    interface ObjectAction {
+        void run(PKCS11 p, long session, long handle) throws Exception;
+    }
+
+    /** 繞過 client，直接對 HSM 裡這個代號的公鑰動手，做出 client 自己不會產生的狀態。 */
+    private static void onPublicKey(String label, ObjectAction action) throws Exception {
+        PKCS11 p = PKCS11.getInstance(lib, "C_GetFunctionList", new CK_C_INITIALIZE_ARGS(), false);
+        long s = p.C_OpenSession(slot, CKF_SERIAL_SESSION | CKF_RW_SESSION, null, null);
+        try {
+            p.C_FindObjectsInit(s, new CK_ATTRIBUTE[] {
+                new CK_ATTRIBUTE(CKA_CLASS, CKO_PUBLIC_KEY), new CK_ATTRIBUTE(CKA_LABEL, label.getBytes(StandardCharsets.UTF_8))});
+            long[] found = p.C_FindObjects(s, 2);
+            p.C_FindObjectsFinal(s);
+            assertThat(found).hasSize(1);
+            action.run(p, s, found[0]);
+        } finally {
+            p.C_CloseSession(s);
+        }
     }
 
     @Test

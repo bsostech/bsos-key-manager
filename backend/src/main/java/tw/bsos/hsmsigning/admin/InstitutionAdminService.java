@@ -14,6 +14,8 @@ import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -32,7 +34,9 @@ import tw.bsos.hsmsigning.change.PendingChangeStore;
 import tw.bsos.hsmsigning.change.PendingChangeStore.Change;
 import tw.bsos.hsmsigning.db.InstitutionLock;
 import tw.bsos.hsmsigning.db.RowLockTimeoutException;
+import tw.bsos.hsmsigning.hsm.HsmDuplicateLabelException;
 import tw.bsos.hsmsigning.hsm.HsmKey;
+import tw.bsos.hsmsigning.hsm.HsmKeyExistsException;
 import tw.bsos.hsmsigning.hsm.HsmKeyLabels;
 import tw.bsos.hsmsigning.hsm.HsmKeyNotFoundException;
 import tw.bsos.hsmsigning.hsm.HsmService;
@@ -57,6 +61,7 @@ import tw.bsos.hsmsigning.signlock.SignLockStore;
  */
 @Service
 public class InstitutionAdminService {
+    private static final Logger LOG = LoggerFactory.getLogger(InstitutionAdminService.class);
     /** 批次詳情一次最多幾家（GET 的 ids 放在網址，100 個約 2.5KB，在閘道與 Tomcat 的網址長度上限內）。 */
     public static final int MAX_BATCH = 100;
 
@@ -498,8 +503,15 @@ public class InstitutionAdminService {
             }
         } catch (HsmUnavailableException e) {
             throw hsmUnavailable();
-        } catch (IllegalStateException e) {
-            throw concurrent("HSM 裡剛好有同代號的金鑰正在建立，請稍後重試。");   // 同代號重複產生
+        } catch (HsmDuplicateLabelException e) {
+            // HSM 裡已經有兩把同代號的金鑰，重試也不會好；記下來讓維運人員查得到是哪個代號
+            LOG.warn("新增簽名地址失敗：{}", e.getMessage());
+            throw new AdminException(409, "HSM_KEY_LABEL_DUPLICATE", "HSM 裡代號 " + label + " 有不只一把金鑰，請洽維運人員處理，不要重試。");
+        } catch (HsmKeyExistsException e) {
+            // 查的時候沒有公鑰、要產生時已有私鑰：通常是另一個請求剛好同時在建，重試就好；
+            // 一直重試都這樣，就是 HSM 裡只剩私鑰的殘留，日誌留著代號讓維運人員查
+            LOG.warn("新增簽名地址暫時失敗，請稍後重試：{}", e.getMessage());
+            throw concurrent("HSM 裡剛好有同代號的金鑰正在建立，請稍後重試。");
         }
     }
 
