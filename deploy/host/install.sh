@@ -87,6 +87,8 @@ install -d -m 755 "$DATA/acme" "$DATA/postgres"
 # 日誌：本機保存 1 年；外拋到日誌伺服器的範本放著，預設不啟用
 install -D -m 644 "$HERE/journald-hsm.conf" /etc/systemd/journald.conf.d/hsm.conf
 systemctl restart systemd-journald
+# 重啟後 journald 仍寫在 /run/log/journal（記憶體），要等開機時的 flush 才搬到磁碟；不 flush，第一次重開機前的日誌會丟掉
+journalctl --flush
 install -m 644 "$HERE/rsyslog-hsm-forward.conf.example" "$CONFIG/rsyslog-hsm-forward.conf.example"
 
 # 祕密放記憶體時，開機就先建好空資料夾（稽核規則要監看的路徑得先存在），內容由祕密管理工具寫入；
