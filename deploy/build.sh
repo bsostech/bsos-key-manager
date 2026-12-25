@@ -27,6 +27,6 @@ build() {
 }
 (( $# )) || set -- backend frontend migrate
 for name in "$@"; do
-  echo "== $PREFIX/$name:$VERSION（$CLI）"
+  echo "== $PREFIX/$name:${VERSION}（${CLI}）"
   build "$name"
 done

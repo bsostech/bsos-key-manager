@@ -238,8 +238,9 @@ cmd_revoke() {
     "撤銷之後這張憑證就連不進來，不能復原；客戶要重新交 CSR 發新的，後台也要更換憑證指紋"
   # revoke 而不是 revoke-issued：easy-rsa 3.2.1（RHEL 9 的 EPEL）只有 revoke，新版兩個都有、作用相同
   ers client-ca revoke "$name" keyCompromise
-  ers client-ca gen-crl
   audit "revoke $name"
+  # 撤銷已經寫進 CA，不能復原；撤銷清單沒重產就推上去，這張憑證還連得進來，所以停在這裡、不推
+  ers client-ca gen-crl || die "已撤銷 ${name}，但撤銷清單沒有重產（例如密碼打錯），這張憑證還連得進來；跑 pki.sh crl 重產，再 push"
   if [[ -n "$host" ]]; then cmd_push "$host"; return; fi
   echo "已撤銷 ${name}，撤銷清單已重產；跑 pki.sh push <主機> 才會生效"
 }

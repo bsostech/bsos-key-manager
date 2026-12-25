@@ -132,6 +132,31 @@ expect "self-ca on 之後 crl 可以用" 0 "" "$PKI" crl
 expect "push --out 又放回自建 client-ca" 0 "" "$PKI" push --out "$T/out4"
 grep -c BEGIN "$T/out4/tls/client-ca.pem" | grep -qx 3 && ok "信任清單又是 3 張" || bad "self-ca on 之後的信任清單"
 
+echo "== revoke：撤銷清單重產失敗（例如密碼打錯）時停下，不能當作撤銷完成"
+(
+  export HSM_PKI_DIR="$T/revoke"
+  "$PKI" init >/dev/null 2>&1 || bad "init"
+  for n in r1 r2; do csr "$n"; "$PKI" issue-client "$T/$n.csr" "$n" >/dev/null 2>&1 || bad "issue-client $n"; done
+  s1="$(serial "$HSM_PKI_DIR/client-ca/issued/r1.crt")"; s2="$(serial "$HSM_PKI_DIR/client-ca/issued/r2.crt")"
+  in_crl() { openssl crl -in "$HSM_PKI_DIR/client-ca/crl.pem" -noout -text | grep -q "Serial Number: $1"; }
+  expect "revoke" 0 "撤銷清單已重產" "$PKI" revoke r1
+  in_crl "$s1" && ok "撤銷清單有 r1" || bad "撤銷清單沒有 r1"
+  # 假的 easyrsa：gen-crl 失敗，其他交給真的 easyrsa
+  mkdir -p "$T/bin"
+  cat > "$T/bin/easyrsa" <<EOF
+#!/bin/sh
+for a; do [ "\$a" = gen-crl ] && { echo "simulated gen-crl failure" >&2; exit 1; }; done
+exec "$(command -v easyrsa)" "\$@"
+EOF
+  chmod +x "$T/bin/easyrsa"
+  expect "gen-crl 失敗時 revoke 回非 0" 1 "跑 pki.sh crl" env PATH="$T/bin:$PATH" "$PKI" revoke r2
+  grep -q $'\trevoke r2$' "$HSM_PKI_DIR/audit.log" && ok "已撤銷的有記進稽核" || bad "稽核沒有 revoke r2"
+  in_crl "$s2" && bad "撤銷清單不該已經有 r2" || ok "撤銷清單還沒有 r2"
+  expect "crl 補重產" 0 "" "$PKI" crl
+  in_crl "$s2" && ok "crl 之後撤銷清單有 r2" || bad "crl 之後撤銷清單還是沒有 r2"
+  exit "$fail"
+) || fail=1
+
 echo
 if (( fail )); then echo "有測試沒過"; exit 1; fi
 echo "全部通過"

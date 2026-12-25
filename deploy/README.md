@@ -45,7 +45,7 @@ curl --cacert $S/server-ca.pem --cert $S/clients/test-client.crt --key $S/client
   -H "X-API-Key: $(cat $S/clients/test-client.apikey)" https://127.0.0.1:10443/v1/ping
 ```
 
-閘道驗證（45 項，包含撤銷、過期、SNI 與 Host、限速、後台登記的到期日不擋有效憑證）：先撤銷 `revoked-test` 再跑。
+閘道驗證（48 項，包含撤銷、過期、SNI 與 Host、限速、後台登記的到期日不擋有效憑證）：先撤銷 `revoked-test` 再跑。
 
 ```bash
 S=${HSM_LOCAL_STATE:-deploy/local/.state}
@@ -220,7 +220,7 @@ docker compose logs backend | grep 'hsm-health 檢查完成'          # 每日�
 **Podman**（實測 Podman 5.8、Docker Compose 5.8，AlmaLinux 9；Podman 6.1、Docker Compose 5.8，AlmaLinux 10.3；都以 root 執行、SELinux enforcing）：`.env` 的 `HSM_CLI` 改成 `podman`、`HSM_COMPOSE` 改成 `"podman compose"`，先建映像檔再啟動，上面的 `docker compose` 都換成 `podman compose`：
 
 ```bash
-deploy/build.sh                   # 從倉庫拉映像檔的不用
+./build.sh                        # 從倉庫拉映像檔的不用
 podman compose up -d              # 不加 --build
 ```
 
@@ -366,7 +366,7 @@ read -rsp 'SMTP 密碼（不需要認證就直接按 Enter）：' P && printf '%
 
 ### 升級與退版
 
-**升級**：把 repo 更新到新版（`.env` 留著），`.env` 的 `HSM_VERSION` 改成新版本，再 `docker compose up -d --build`（從倉庫拉映像檔的不用 `--build`；Podman 先 `deploy/build.sh` 再 `podman compose up -d`）。migration 會先跑，跑完才換後端。資料在 `HSM_DATA`，只換容器。
+**升級**：把 repo 更新到新版（`.env` 留著），`.env` 的 `HSM_VERSION` 改成新版本，再 `docker compose up -d --build`（從倉庫拉映像檔的不用 `--build`；Podman 先 `./build.sh` 再 `podman compose up -d`）。migration 會先跑，跑完才換後端。資料在 `HSM_DATA`，只換容器。
 
 - 換了祕密檔，compose 看不出有變，要自己重建讀它的容器：`docker compose up -d --force-recreate --no-deps backend gateway`。
 - 換了後台來源 IP 名單（`admin-allow.conf`），讓閘道重新載入設定就生效，不用重建：`docker compose exec gateway nginx -s reload`。
