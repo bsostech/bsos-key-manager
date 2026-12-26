@@ -70,11 +70,16 @@ PROJECT="$(setting COMPOSE_PROJECT_NAME '')"
 VERSION="$(setting HSM_VERSION local)"
 [[ "$NET" =~ ^[0-9]{1,3}\.[0-9]{1,3}$ ]] || { echo "HSM_NET_PREFIX 填網段的前兩段，例如 172.31（現在是 ${NET}）" >&2; exit 1; }
 
+# 日誌：Docker Desktop、OrbStack 沒有 journald，本機用 json-file。compose.yaml 有設 tag，Podman 只在 journald 時接受 tag，
+# 用 json-file 建不了容器，所以用 Podman（HSM_CLI=podman）時跟正式環境一樣用 journald
+LOG_DRIVER=json-file
+[[ "${HSM_CLI:-docker}" != podman ]] || LOG_DRIVER=journald
+
 cat > "$STATE/env" <<EOF
 HSM_CONFIG=$CONF
 HSM_SECRETS_DIR=$CONF/secrets
 HSM_DATA=$STATE/data
-HSM_LOG_DRIVER=json-file
+HSM_LOG_DRIVER=$LOG_DRIVER
 HSM_API_PORT=$API_PORT
 HSM_ADMIN_PORT=$ADMIN_PORT
 HSM_ADMIN_HOST=127.0.0.1:$ADMIN_PORT
