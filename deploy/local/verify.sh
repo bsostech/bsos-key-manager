@@ -130,10 +130,11 @@ fi
 
 echo "== 資料庫與後端、migrate 共用的密碼靠群組 999（本機的祕密檔是 644，這裡只驗 group_add 的前提，不驗檔案權限）"
 # 資料庫的程序（PID 1，映像檔以 root 啟動後用 gosu 換成 postgres）
-pgid="$("$HERE/compose.sh" exec -T postgres stat -c %u:%g /proc/1 2>&1)"
-if [[ "$pgid" == 999:999 ]]; then echo "ok    資料庫以 uid 999、gid 999 執行"; else echo "FAIL  資料庫不是以 999:999 執行：${pgid:0:120}"; fail=1; fi
-bgroups="$("$HERE/compose.sh" exec -T backend id -G 2>&1)"
-if [[ " $bgroups " == *" 999 "* ]]; then echo "ok    後端的群組有 999（${bgroups}）"; else echo "FAIL  後端的群組沒有 999：${bgroups:0:120}"; fail=1; fi
+# 只收 stdout：podman compose 會在 stderr 印一行提示，收進來就比對不到
+pgid="$("$HERE/compose.sh" exec -T postgres stat -c %u:%g /proc/1 2>/dev/null)"
+if [[ "$pgid" == 999:999 ]]; then echo "ok    資料庫以 uid 999、gid 999 執行"; else echo "FAIL  資料庫不是以 999:999 執行：${pgid:-compose exec 沒有輸出}"; fail=1; fi
+bgroups="$("$HERE/compose.sh" exec -T backend id -G 2>/dev/null)"
+if [[ " $bgroups " == *" 999 "* ]]; then echo "ok    後端的群組有 999（${bgroups}）"; else echo "FAIL  後端的群組沒有 999：${bgroups:-compose exec 沒有輸出}"; fail=1; fi
 # migrate 跑完就結束了，另起一個同設定的容器看群組（compose run 的進度訊息在 stderr，不收）
 mgroups="$("$HERE/compose.sh" run --rm --no-deps -T --entrypoint id migrate -G 2>/dev/null)"
 if [[ " $mgroups " == *" 999 "* ]]; then echo "ok    migrate 的群組有 999（${mgroups}）"; else echo "FAIL  migrate 的群組沒有 999：${mgroups:-compose run 沒有輸出}"; fail=1; fi
