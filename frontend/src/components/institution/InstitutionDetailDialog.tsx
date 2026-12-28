@@ -368,12 +368,15 @@ const CHANGE_KIND: Record<PendingChangeKind, string> = {
 }
 
 const ENDED_REASON: Record<EndedChangeReason, string> = {
-  'cooldown-elapsed': '冷卻期到期',
-  'institution-approved': '客戶提早同意',
-  'admin-cancelled': '管理員取消',
+  cooldown_elapsed: '冷卻期到期',
+  institution_approved: '客戶提早同意',
+  admin_cancelled: '管理員取消',
   superseded: '被新的啟用碼取代',
-  'address-changed': '簽名地址已更換',
-  'apply-failed': '套用失敗',
+  address_changed: '簽名地址已變更',
+  cert_fingerprint_in_use: '新憑證的指紋已登記在另一家客戶',
+  activation_code_unusable: '啟用碼已作廢或已使用',
+  lock_key_already_removed: '簽核鎖位址已移除',
+  lock_key_last_required: '簽名地址要求簽核鎖，至少要留一個簽核鎖位址',
 }
 
 function EndedStatusBadge({ status }: { status: EndedChangeStatus }) {
@@ -382,11 +385,11 @@ function EndedStatusBadge({ status }: { status: EndedChangeStatus }) {
   return <Badge tone="danger">失敗</Badge>
 }
 
-/** 原因：取消的寫出是哪位管理員；套用失敗寫出哪個條件不成立（客戶提早同意時才失敗的也註明）。 */
+/** 原因：取消的寫出是哪位管理員；沒有生效的是哪個條件不成立（客戶提早同意時才失敗的也註明）。 */
 function endedReason(c: EndedChange): string {
   const label = ENDED_REASON[c.reason]
-  if (c.reason === 'admin-cancelled' || c.reason === 'superseded') return `${label}（${c.closedBy}）`
-  if (c.reason === 'apply-failed' && c.note) return `${label}：${c.closedBy === 'institution' ? '客戶提早同意時，' : ''}${c.note}`
+  if (c.status === 'cancelled') return `${label}（${c.closedBy}）`
+  if (c.status === 'failed' && c.closedBy === 'institution') return `客戶提早同意時，${label}`
   return label
 }
 

@@ -314,10 +314,14 @@ export interface PendingChange {
 /** 已結束的變更怎麼結束：已生效、已取消、沒有生效。 */
 export type EndedChangeStatus = 'applied' | 'cancelled' | 'failed'
 /**
- * 結束的原因（後端由 status、closed_by 與 close_note 推得）：冷卻期到期、客戶提早同意、管理員取消、被新的同類變更取代、
- * 簽名地址已更換、生效時其他條件不成立。
+ * 結束的原因（後端結案時寫進 pending_change.close_reason 的代碼）。生效：冷卻期到期、客戶提早同意；取消：管理員取消、被新的啟用碼取代；
+ * 沒有生效（套用時不成立的條件）：簽名地址已變更、新憑證的指紋已登記在另一家客戶、啟用碼已作廢或已使用、簽核鎖位址已移除、
+ * 簽名地址要求簽核鎖時移除最後一個簽核鎖位址。
  */
-export type EndedChangeReason = 'cooldown-elapsed' | 'institution-approved' | 'admin-cancelled' | 'superseded' | 'address-changed' | 'apply-failed'
+export type EndedChangeReason =
+  | 'cooldown_elapsed' | 'institution_approved'
+  | 'admin_cancelled' | 'superseded'
+  | 'address_changed' | 'cert_fingerprint_in_use' | 'activation_code_unusable' | 'lock_key_already_removed' | 'lock_key_last_required'
 
 /** 已結束的變更（後端 pending_change 裡 status 不是 pending 的）：後台客戶詳情的「已結束的變更」。 */
 export interface EndedChange {
@@ -334,7 +338,7 @@ export interface EndedChange {
   closedAt: string
   /** system（冷卻期到了、變更地址時結案）、institution（客戶提早同意）或取消的管理員帳號 */
   closedBy: string
-  /** 結案時記下的說明；沒有生效時是哪個條件不成立 */
+  /** 結案時記下的說明（畫面用 reason 顯示原因） */
   note?: string
 }
 
@@ -348,7 +352,7 @@ export interface AdminSession {
 }
 
 export interface State {
-  version: 19
+  version: 20
   seededAt: string
   institutions: Institution[]
   addresses: SigningAddress[]

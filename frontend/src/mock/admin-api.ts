@@ -15,7 +15,7 @@ import type { CompleteLoginResult, LoginFailure, LoginResult, NewInstitutionInpu
 import type { ActivationIssued } from '@/api/types'
 import { fmtDateTime, isValidEmail, todayTpe } from '@/lib/format'
 import { cleanProfile, profileProblems, type Profile } from '@/lib/institution-profile'
-import type { ActivationCode, AdminAction, AdminLog, AdminSession, ClientCert, EndedChange, Hex, Institution, MailNotification, PendingChange, PendingChangeKind, SignLock, SigningAddress } from './types'
+import type { ActivationCode, AdminAction, AdminLog, AdminSession, ClientCert, EndedChange, EndedChangeReason, Hex, Institution, MailNotification, PendingChange, PendingChangeKind, SignLock, SigningAddress } from './types'
 import brand from '@brand/brand.json'
 
 /** 示範帳號。只有一個管理員。 */
@@ -506,7 +506,7 @@ export async function changeAddress(session: AdminSession, institutionId: string
   log(session, '變更簽名地址', `${previous.address} → ${next.address}（HSM 金鑰代號 ${next.keyId}）；原因：${reason.trim() || '未填寫'}${previous.signLock?.keys.length || previous.signLock?.required ? `；簽核鎖設定（${previous.signLock.required ? '要求' : '不要求'}、${previous.signLock.keys.length} 個位址）複製到新地址` : ''}`, target)
   // 與後端相同：舊地址上還在等的簽核鎖變更不會生效，也不轉到新地址，當下結案（不留到冷卻期結束）
   for (const c of pendingOf(institutionId).filter((x) => (x.kind === 'sign-lock-disable' || x.kind === 'sign-lock-key-remove') && x.address === previous.address)) {
-    endChange(c, { status: 'failed', reason: 'address-changed', closedBy: 'system', note: '簽名地址已變更' }, ts)
+    endChange(c, { status: 'failed', reason: 'address_changed', closedBy: 'system', note: FAILURE_NOTE.address_changed }, ts)
     appendAdminLog({
       admin: 'system', adminName: '系統', action: PENDING_ACTION[c.kind], ip: '-', result: 'failed', targetId: t.id, targetName: t.name,
       detail: `待生效的變更沒有生效（變更編號 ${c.id}，簽名地址變更）：${c.summary}；原因：簽名地址已變更`,
@@ -715,6 +715,16 @@ const PENDING_ACTION: Record<PendingChangeKind, AdminAction> = {
   'cert-replace': '更換客戶端憑證', 'activation-reissue': '產生啟用碼', 'sign-lock-disable': '關閉簽核鎖', 'sign-lock-key-remove': '移除簽核鎖位址',
 }
 
+/** 套用時不成立的條件：代碼（結案的 reason）與說明（note、操作紀錄），與後端 PendingChangeService.Failure 相同。 */
+type FailureReason = Extract<EndedChangeReason, 'address_changed' | 'cert_fingerprint_in_use' | 'activation_code_unusable' | 'lock_key_already_removed' | 'lock_key_last_required'>
+const FAILURE_NOTE: Record<FailureReason, string> = {
+  address_changed: '簽名地址已變更',
+  cert_fingerprint_in_use: '新憑證的指紋已登記在另一家客戶',
+  activation_code_unusable: '啟用碼已作廢或已使用',
+  lock_key_already_removed: '簽核鎖位址已移除',
+  lock_key_last_required: '簽名地址要求簽核鎖，至少要留一個簽核鎖位址',
+}
+
 /**
  * 套用一筆待生效的變更（時間到了，或客戶提早同意）。與後端相同：條件不成立（簽名地址已變更、位址已移除…）就不套用，
  * 記一筆失敗的操作紀錄。回傳 applied 或 failed。
@@ -723,40 +733,38 @@ export function applyPendingChange(c: PendingChange, by: 'system' | 'institution
   const ts = now()
   const why = by === 'system' ? '冷卻期到期' : '客戶提早同意'
   const t = getState().institutions.find((x) => x.id === c.institutionId)
-  let failure: string | undefined
+  if (!t) throw new Error('客戶不存在')
+  let failure: FailureReason | undefined
   const addr = getState().addresses.find((a) => a.institutionId === c.institutionId && a.status === 'active')
-  if (!t) failure = '客戶不存在'
-  else if (c.kind === 'cert-replace' && c.cert) {
-    if (getState().institutions.some((x) => x.id !== t.id && x.clientCert?.fingerprint === c.cert!.fingerprint)) failure = '新憑證的指紋已登記在另一家客戶'
+  if (c.kind === 'cert-replace' && c.cert) {
+    if (getState().institutions.some((x) => x.id !== t.id && x.clientCert?.fingerprint === c.cert!.fingerprint)) failure = 'cert_fingerprint_in_use'
     else setState((s) => ({ ...s, institutions: s.institutions.map((x) => (x.id === t.id ? { ...x, clientCert: { ...c.cert!, registeredAt: ts }, updatedAt: ts } : x)) }))
   } else if (c.kind === 'activation-reissue') {
     const code = getState().activationCodes.find((a) => a.id === c.targetId)
-    if (!code || code.status !== 'pending') failure = '啟用碼已作廢或已使用'
+    if (!code || code.status !== 'pending') failure = 'activation_code_unusable'
     else if (!code.usableFrom || code.usableFrom > ts) {
       const expiresAt = new Date(Date.parse(ts) + ACTIVATION_HOURS * 3_600_000).toISOString()
       setState((s) => ({ ...s, activationCodes: s.activationCodes.map((a) => (a.id === code.id ? { ...a, usableFrom: ts, expiresAt } : a)) }))
     }
-  } else if (!addr || addr.address !== c.address) failure = '簽名地址已變更'
+  } else if (!addr || addr.address !== c.address) failure = 'address_changed'
   else {
     const lock = addr.signLock ?? NO_SIGN_LOCK
     if (c.kind === 'sign-lock-disable') saveSignLock(addr.id, { ...lock, required: false, updatedAt: ts })
-    else if (!lock.keys.some((k) => k.id === c.targetId)) failure = '簽核鎖位址已移除'
-    else if (lock.required && lock.keys.length <= 1) failure = '簽名地址要求簽核鎖，至少要留一個簽核鎖位址'
+    else if (!lock.keys.some((k) => k.id === c.targetId)) failure = 'lock_key_already_removed'
+    else if (lock.required && lock.keys.length <= 1) failure = 'lock_key_last_required'
     else saveSignLock(addr.id, { ...lock, keys: lock.keys.filter((k) => k.id !== c.targetId), updatedAt: ts })
   }
   endChange(c, failure
-    ? { status: 'failed', reason: failure === '簽名地址已變更' ? 'address-changed' : 'apply-failed', closedBy: by, note: failure }
-    : { status: 'applied', reason: by === 'system' ? 'cooldown-elapsed' : 'institution-approved', closedBy: by, note: why }, ts)
-  if (t) {
-    appendAdminLog({
-      admin: 'system', adminName: '系統', action: PENDING_ACTION[c.kind], ip: '-', result: failure ? 'failed' : 'ok', targetId: t.id, targetName: t.name,
-      detail: failure ? `待生效的變更沒有生效（變更編號 ${c.id}，${why}）：${c.summary}；原因：${failure}` : `待生效的變更生效（變更編號 ${c.id}，${why}）：${c.summary}`,
-    })
-  }
+    ? { status: 'failed', reason: failure, closedBy: by, note: FAILURE_NOTE[failure] }
+    : { status: 'applied', reason: by === 'system' ? 'cooldown_elapsed' : 'institution_approved', closedBy: by, note: why }, ts)
+  appendAdminLog({
+    admin: 'system', adminName: '系統', action: PENDING_ACTION[c.kind], ip: '-', result: failure ? 'failed' : 'ok', targetId: t.id, targetName: t.name,
+    detail: failure ? `待生效的變更沒有生效（變更編號 ${c.id}，${why}）：${c.summary}；原因：${FAILURE_NOTE[failure]}` : `待生效的變更生效（變更編號 ${c.id}，${why}）：${c.summary}`,
+  })
   return failure ? 'failed' : 'applied'
 }
 
-/** 結案：從待生效的清單移到已結束的變更（與後端 pending_change 的結案相同，原因的分法見 EndedChangeReason）。 */
+/** 結案：從待生效的清單移到已結束的變更（與後端 pending_change 的結案相同，原因的代碼見 EndedChangeReason）。 */
 function endChange(c: PendingChange, end: Pick<EndedChange, 'status' | 'reason' | 'closedBy' | 'note'>, closedAt: string) {
   const ended: EndedChange = {
     id: c.id, institutionId: c.institutionId, kind: c.kind, summary: c.summary, requestedBy: c.requestedBy, requestedAt: c.requestedAt,
@@ -785,7 +793,7 @@ export async function cancelPendingChange(session: AdminSession, institutionId: 
   const c = getState().pendingChanges.find((x) => x.id === changeId && x.institutionId === institutionId)
   if (!c) throw new PasswordError('這筆變更已經生效或取消，不能取消。')
   await requirePassword(session, password, '取消待生效的變更', target)
-  endChange(c, { status: 'cancelled', reason: 'admin-cancelled', closedBy: session.username, note: '管理員取消' }, now())
+  endChange(c, { status: 'cancelled', reason: 'admin_cancelled', closedBy: session.username, note: '管理員取消' }, now())
   setState((s) => ({
     ...s,
     activationCodes: c.kind === 'activation-reissue' ? s.activationCodes.map((a) => (a.id === c.targetId && a.status === 'pending' ? { ...a, status: 'superseded' as const } : a)) : s.activationCodes,

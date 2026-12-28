@@ -8,8 +8,8 @@ import type { State } from './types'
 import { expireGraceKey } from '@/api/shared'
 import brand from '@brand/brand.json'
 
-const STORAGE_KEY = `${brand.storagePrefix}.state.v19`
-const LEGACY_KEYS = Array.from({ length: 18 }, (_, i) => `${brand.storagePrefix}.state.v${i + 1}`)
+const STORAGE_KEY = `${brand.storagePrefix}.state.v20`
+const LEGACY_KEYS = Array.from({ length: 19 }, (_, i) => `${brand.storagePrefix}.state.v${i + 1}`)
 
 let state: State | null = null
 const listeners = new Set<() => void>()
@@ -40,7 +40,7 @@ export function replaceState(next: State) {
 
 export function emptyState(): State {
   return {
-    version: 19, seededAt: new Date().toISOString(), institutions: [], addresses: [], activationCodes: [], pendingChanges: [], endedChanges: [], apiKeys: [],
+    version: 20, seededAt: new Date().toISOString(), institutions: [], addresses: [], activationCodes: [], pendingChanges: [], endedChanges: [], apiKeys: [],
     signRequests: [], callLogs: [], adminLogs: [], mailNotifications: [], mailSendingEnabled: false, mailDeliveries: [], demoSecrets: {},
   }
 }
@@ -86,7 +86,7 @@ export async function initStore(): Promise<void> {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (raw) {
       const parsed = JSON.parse(raw) as State
-      if (parsed.version === 19) {
+      if (parsed.version === 20) {
         // 信件名稱、時機、說明不可編輯，一律以程式預設為準。預設內容只在 mock 載入，prod 的產物不含它
         const { defaultMailNotifications, OUTDATED_DEFAULT_BODIES } = await import('./mail-defaults')
         const defaults = defaultMailNotifications()
