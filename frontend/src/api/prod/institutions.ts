@@ -6,11 +6,11 @@
  */
 import { normalizeFingerprint, PasswordError } from '../shared'
 import type { AdminApi } from '../types'
-import { address, applyInstitution, applyMail } from './data'
+import { address, applyInstitution, applyMail, endedChange } from './data'
 import { ApiError, request } from './http'
 
 type Institutions = Pick<AdminApi, 'createInstitution' | 'updateInstitution' | 'suspendInstitution' | 'resumeInstitution' | 'changeAddress' | 'replaceClientCert'
-  | 'regenerateActivationCode' | 'revokeApiKey' | 'updateIpAllowlist' | 'cancelPendingChange' | 'addSignLockKey' | 'removeSignLockKey' | 'updateSignLock'
+  | 'regenerateActivationCode' | 'revokeApiKey' | 'updateIpAllowlist' | 'cancelPendingChange' | 'listEndedChanges' | 'addSignLockKey' | 'removeSignLockKey' | 'updateSignLock'
   | 'updateMailNotification' | 'restoreMailDefault' | 'sendTestMail'>
 
 type Json = Record<string, unknown>
@@ -69,6 +69,12 @@ export const institutions: Institutions = {
   cancelPendingChange: (_session, id, changeId, password) => run(async () => {
     applyInstitution(await request<Json>('POST', path(id, `/pending-changes/${encodeURIComponent(changeId)}/cancel`), { password }))
   }),
+
+  // 只讀，結果不放進 store：客戶詳情打開時查一次，取消、變更地址等操作之後再查
+  listEndedChanges: async (id) => {
+    const r = await request<{ data: Json[] }>('GET', path(id, '/ended-changes'))
+    return r.data.map((c) => endedChange(id, c))
+  },
 
   revokeApiKey: (_session, id, keyId, password) => run(async () => {
     applyInstitution(await request<Json>('POST', path(id, `/api-keys/${encodeURIComponent(keyId)}/revoke`), { password }))

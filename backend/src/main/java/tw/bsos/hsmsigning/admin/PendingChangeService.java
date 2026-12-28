@@ -46,6 +46,28 @@ public class PendingChangeService {
     /** 系統套用時寫進操作紀錄的「管理員」：沒有登入的人，來源 IP 也沒有。 */
     static final String SYSTEM = "system";
     private static final int DUE_BATCH = 50;
+    /** 結案時寫進 close_note 的說明（也用在操作紀錄與通知信）；結束的原因另存代碼在 close_reason，不靠這些字分辨。 */
+    static final String NOTE_COOLDOWN = "冷卻期到期";
+    static final String NOTE_APPROVED = "客戶提早同意";
+    static final String NOTE_CANCELLED = "管理員取消";
+    static final String NOTE_SUPERSEDED_ACTIVATION = "被新的啟用碼取代";
+
+    /**
+     * 結束原因的代碼，結案時寫進 close_reason，已結束的變更列表直接讀它。生效兩種、取消兩種，
+     * 沒有生效的是套用時哪個條件不成立（{@link Failure}）。改代碼要一起改 migration 的 ck_pending_change_close_reason。
+     */
+    static final String REASON_COOLDOWN_ELAPSED = "cooldown-elapsed";
+    static final String REASON_INSTITUTION_APPROVED = "institution-approved";
+    static final String REASON_ADMIN_CANCELLED = "admin-cancelled";
+    static final String REASON_SUPERSEDED = "superseded";
+
+    /** 套用時不成立的條件：reason 寫進 close_reason，note 寫進 close_note、操作紀錄與「變更未生效通知」。 */
+    record Failure(String reason, String note) {}
+    static final Failure ADDRESS_CHANGED = new Failure("address-changed", "簽名地址已變更");
+    static final Failure CERT_FINGERPRINT_IN_USE = new Failure("cert-fingerprint-in-use", "新憑證的指紋已登記在另一家客戶");
+    static final Failure ACTIVATION_CODE_UNUSABLE = new Failure("activation-code-unusable", "啟用碼已作廢或已使用");
+    static final Failure LOCK_KEY_ALREADY_REMOVED = new Failure("lock-key-already-removed", "簽核鎖位址已移除");
+    static final Failure LOCK_KEY_LAST_REQUIRED = new Failure("lock-key-last-required", "簽名地址要求簽核鎖，至少要留一個簽核鎖位址");
 
     private final PendingChangeStore changes;
     private final InstitutionAdminStore store;
@@ -86,7 +108,7 @@ public class PendingChangeService {
         String id = Ids.newId("chg");
         Change c = new Change(id, inst.id(), kind, "pending", summary, address, targetId,
             cert == null ? null : cert.fingerprint(), cert == null ? null : cert.subject(), cert == null ? null : cert.expiresAt(),
-            p.username(), now, effective, null, null, null, approvalMessage(inst.code(), id, approvalDetails));
+            p.username(), now, effective, null, null, null, null, approvalMessage(inst.code(), id, approvalDetails));
         changes.insert(c);
         mail.generate(SecurityEvent.CHANGE_PENDING, inst.id(), now, Map.of("變更內容", summary, "變更編號", c.id(),
             "時間", MailService.taipeiTime(now), "生效時間", MailService.taipeiTime(effective)), pendingFacts(c, inst));
@@ -188,8 +210,9 @@ public class PendingChangeService {
      */
     public String applyLocked(Change c, Instant now, String by) {
         InstitutionRow inst = store.find(c.institutionId());
-        String why = by.equals(SYSTEM) ? "冷卻期到期" : "客戶提早同意";
-        String failure = switch (c.kind()) {
+        boolean elapsed = by.equals(SYSTEM);
+        String why = elapsed ? NOTE_COOLDOWN : NOTE_APPROVED;
+        Failure failure = switch (c.kind()) {
             case PendingChangeStore.CERT_REPLACE -> applyCert(c, inst, now, why);
             case PendingChangeStore.ACTIVATION_REISSUE -> applyActivation(c, inst, now, why);
             case PendingChangeStore.SIGN_LOCK_DISABLE -> applyLockDisable(c, inst, now, why);
@@ -197,17 +220,17 @@ public class PendingChangeService {
             default -> throw new IllegalStateException("不認得的變更種類：" + c.kind());
         };
         if (failure != null) {
-            fail(c, inst, why, failure, "生效時條件已不成立（" + failure + "）", now, by);
+            fail(c, inst, why, failure, "生效時條件已不成立（" + failure.note() + "）", now, by);
             return "failed";
         }
-        if (!changes.close(c.id(), "applied", now, by, why)) throw new IllegalStateException("待生效的變更已結案：" + c.id());
+        if (!changes.close(c.id(), "applied", elapsed ? REASON_COOLDOWN_ELAPSED : REASON_INSTITUTION_APPROVED, now, by, why)) throw new IllegalStateException("待生效的變更已結案：" + c.id());
         return "applied";
     }
 
     /** 結案為 failed：寫一筆失敗的操作紀錄、寄「變更未生效通知」。要在交易內、客戶列已鎖定時呼叫。 */
-    private void fail(Change c, InstitutionRow inst, String why, String failure, String reason, Instant now, String by) {
-        if (!changes.close(c.id(), "failed", now, by, failure)) throw new IllegalStateException("待生效的變更已結案：" + c.id());
-        systemLog(actionOf(c), inst, "待生效的變更沒有生效（變更編號 " + c.id() + "，" + why + "）：" + c.summary() + "；原因：" + failure, "failed");
+    private void fail(Change c, InstitutionRow inst, String why, Failure failure, String reason, Instant now, String by) {
+        if (!changes.close(c.id(), "failed", failure.reason(), now, by, failure.note())) throw new IllegalStateException("待生效的變更已結案：" + c.id());
+        systemLog(actionOf(c), inst, "待生效的變更沒有生效（變更編號 " + c.id() + "，" + why + "）：" + c.summary() + "；原因：" + failure.note(), "failed");
         notApplied(SecurityEvent.CHANGE_FAILED, c, inst, "結案", reason, now);
     }
 
@@ -220,8 +243,8 @@ public class PendingChangeService {
     public void activationUsed(String institutionId, String activationCodeId, Instant now) {
         for (Change c : changes.pending(institutionId)) {
             if (!c.kind().equals(PendingChangeStore.ACTIVATION_REISSUE) || !activationCodeId.equals(c.targetId())) continue;
-            String why = "冷卻期到期";
-            if (!changes.close(c.id(), "applied", now, SYSTEM, why)) throw new IllegalStateException("待生效的變更已結案：" + c.id());
+            String why = NOTE_COOLDOWN;
+            if (!changes.close(c.id(), "applied", REASON_COOLDOWN_ELAPSED, now, SYSTEM, why)) throw new IllegalStateException("待生效的變更已結案：" + c.id());
             systemLog(AdminAction.ACTIVATION_CODE_ISSUE, store.find(institutionId), "待生效的變更生效（變更編號 " + c.id() + "，" + why + "）：" + c.summary(), "ok");
         }
     }
@@ -235,12 +258,12 @@ public class PendingChangeService {
         for (Change c : changes.pending(inst.id())) {
             boolean signLock = c.kind().equals(PendingChangeStore.SIGN_LOCK_DISABLE) || c.kind().equals(PendingChangeStore.SIGN_LOCK_KEY_REMOVE);
             if (!signLock || !oldAddress.equals(c.address())) continue;
-            fail(c, inst, "簽名地址變更", "簽名地址已變更", "簽名地址已變更，這筆變更不會套用到新的簽名地址", now, SYSTEM);
+            fail(c, inst, "簽名地址變更", ADDRESS_CHANGED, "簽名地址已變更，這筆變更不會套用到新的簽名地址", now, SYSTEM);
         }
     }
 
-    private String applyCert(Change c, InstitutionRow inst, Instant now, String why) {
-        if (store.certFingerprintInUse(c.certFingerprint(), inst.id())) return "新憑證的指紋已登記在另一家客戶";
+    private Failure applyCert(Change c, InstitutionRow inst, Instant now, String why) {
+        if (store.certFingerprintInUse(c.certFingerprint(), inst.id())) return CERT_FINGERPRINT_IN_USE;
         store.updateCert(inst.id(), c.certFingerprint(), c.certSubject(), c.certExpiresAt(), now);
         String day = taipeiDay(c.certExpiresAt());
         systemLog(AdminAction.CLIENT_CERT_REPLACE, inst, "待生效的變更生效（變更編號 " + c.id() + "，" + why + "）：" + c.summary(), "ok");
@@ -254,15 +277,15 @@ public class PendingChangeService {
     }
 
     /** 重發的啟用碼：提早同意時從現在起可用（效期從現在起算）；時間到就本來就可用了，只結案。 */
-    private String applyActivation(Change c, InstitutionRow inst, Instant now, String why) {
-        if (!store.activationPending(c.targetId())) return "啟用碼已作廢或已使用";
+    private Failure applyActivation(Change c, InstitutionRow inst, Instant now, String why) {
+        if (!store.activationPending(c.targetId())) return ACTIVATION_CODE_UNUSABLE;
         store.makeActivationUsable(c.targetId(), now);
         systemLog(AdminAction.ACTIVATION_CODE_ISSUE, inst, "待生效的變更生效（變更編號 " + c.id() + "，" + why + "）：" + c.summary(), "ok");
         return null;
     }
 
-    private String applyLockDisable(Change c, InstitutionRow inst, Instant now, String why) {
-        if (!c.address().equals(changes.activeAddress(inst.id()))) return "簽名地址已變更";
+    private Failure applyLockDisable(Change c, InstitutionRow inst, Instant now, String why) {
+        if (!c.address().equals(changes.activeAddress(inst.id()))) return ADDRESS_CHANGED;
         Lock current = signLocks.lock(c.address());
         if (current.policy().required()) signLocks.savePolicy(c.address(), false, now, SYSTEM);
         systemLog(AdminAction.SIGN_LOCK_DISABLE, inst, "待生效的變更生效（變更編號 " + c.id() + "，" + why + "）：" + c.summary(), "ok");
@@ -270,12 +293,12 @@ public class PendingChangeService {
         return null;
     }
 
-    private String applyKeyRemove(Change c, InstitutionRow inst, Instant now, String why) {
-        if (!c.address().equals(changes.activeAddress(inst.id()))) return "簽名地址已變更";
+    private Failure applyKeyRemove(Change c, InstitutionRow inst, Instant now, String why) {
+        if (!c.address().equals(changes.activeAddress(inst.id()))) return ADDRESS_CHANGED;
         Lock current = signLocks.lock(c.address());
         Key key = current.keys().stream().filter(k -> k.id().equals(c.targetId())).findFirst().orElse(null);
-        if (key == null) return "簽核鎖位址已移除";
-        if (current.policy().required() && current.keys().size() <= 1) return "簽名地址要求簽核鎖，至少要留一個簽核鎖位址";
+        if (key == null) return LOCK_KEY_ALREADY_REMOVED;
+        if (current.policy().required() && current.keys().size() <= 1) return LOCK_KEY_LAST_REQUIRED;
         signLocks.removeKey(c.address(), key.id(), now);
         signLocks.savePolicy(c.address(), current.policy().required(), now, SYSTEM);
         systemLog(AdminAction.SIGN_LOCK_KEY_REMOVE, inst, "待生效的變更生效（變更編號 " + c.id() + "，" + why + "）：" + c.summary(), "ok");
@@ -301,7 +324,7 @@ public class PendingChangeService {
                 Change c = changes.find(changeId);
                 if (!c.pending()) throw new AdminException(409, "CHANGE_NOT_PENDING", "這筆變更已經" + closedLabel(c) + "，不能取消。");
                 if (c.kind().equals(PendingChangeStore.ACTIVATION_REISSUE)) store.supersedeActivation(c.targetId());
-                changes.close(c.id(), "cancelled", now, p.username(), "管理員取消");
+                changes.close(c.id(), "cancelled", REASON_ADMIN_CANCELLED, now, p.username(), NOTE_CANCELLED);
                 notApplied(SecurityEvent.CHANGE_CANCELLED, c, cur, "取消", "服務窗口取消了這筆變更" + (c.kind().equals(PendingChangeStore.ACTIVATION_REISSUE) ? "，這組啟用碼已作廢" : ""), now);
                 adminStore.insertAdminLog(p.username(), p.displayName(), AdminAction.PENDING_CHANGE_CANCEL, cur.id(), cur.name(),
                     c.summary() + "（變更編號 " + c.id() + "）" + (c.kind().equals(PendingChangeStore.ACTIVATION_REISSUE) ? "；啟用碼作廢，已撤銷的 API Key 不會恢復" : ""),
@@ -317,7 +340,7 @@ public class PendingChangeService {
      * 要在交易內、客戶列已鎖定時呼叫。
      */
     void supersede(Principal p, InstitutionRow inst, Change c, Instant now, String note) {
-        changes.close(c.id(), "cancelled", now, p.username(), note);
+        changes.close(c.id(), "cancelled", REASON_SUPERSEDED, now, p.username(), note);
         adminStore.insertAdminLog(p.username(), p.displayName(), AdminAction.PENDING_CHANGE_CANCEL, inst.id(), inst.name(),
             c.summary() + "（變更編號 " + c.id() + "）；" + note + "，自動取消", p.ip(), "ok");
         notApplied(SecurityEvent.CHANGE_CANCELLED, c, inst, "取消", "服務窗口重新辦理了同一種變更，這筆" + note + "（新的一筆另有通知）", now);
@@ -345,6 +368,28 @@ public class PendingChangeService {
             m.put("requestedAt", c.requestedAt().toString());
             m.put("effectiveAt", c.effectiveAt().toString());
             m.put("approvalMessage", c.approvalMessage());
+            return m;
+        }).toList();
+    }
+
+    /**
+     * 已結束的變更（後台客戶詳情的「已結束的變更」）：結束時間新的在前。status 是 applied、cancelled、failed；
+     * reason 是結案時寫下的結束原因代碼（見 {@link #REASON_COOLDOWN_ELAPSED} 與 {@link Failure}），note 是結案時記下的說明。
+     */
+    List<Map<String, Object>> ended(String institutionId) {
+        return changes.ended(institutionId).stream().map(c -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", c.id());
+            m.put("kind", c.kind());
+            m.put("summary", c.summary());
+            m.put("requestedBy", c.requestedBy());
+            m.put("requestedAt", c.requestedAt().toString());
+            m.put("effectiveAt", c.effectiveAt().toString());
+            m.put("status", c.status());
+            m.put("reason", c.closeReason());
+            m.put("closedAt", c.closedAt().toString());
+            m.put("closedBy", c.closedBy());
+            m.put("note", c.closeNote());
             return m;
         }).toList();
     }

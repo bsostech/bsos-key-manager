@@ -111,6 +111,13 @@ public class AdminInstitutionController extends AdminControllerBase {
         return ok(service.replaceCert(p, id, body.password(), new Cert(body.fingerprint(), body.expiresAt(), body.subject())), null);
     }
 
+    /** 已結束的變更（生效、取消、失敗），結束時間新的在前；只讀，不寫操作紀錄。 */
+    @GetMapping("/admin/institutions/{id}/ended-changes")
+    ResponseEntity<Map<String, Object>> endedChanges(HttpServletRequest req, @PathVariable String id) {
+        login(req);
+        return ok(Map.of("data", service.endedChanges(id)), null);
+    }
+
     /** 取消冷卻期內、還沒生效的變更（換憑證、重發啟用碼、關閉簽核鎖、移除簽核鎖位址）。 */
     @PostMapping("/admin/institutions/{id}/pending-changes/{changeId}/cancel")
     ResponseEntity<Map<String, Object>> cancelPendingChange(HttpServletRequest req, @PathVariable String id, @PathVariable String changeId, @RequestBody(required = false) PasswordBody body) {

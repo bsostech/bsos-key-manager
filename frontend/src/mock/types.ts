@@ -311,6 +311,37 @@ export interface PendingChange {
   cert?: { fingerprint: string; expiresAt: string; subject?: string }
 }
 
+/** 已結束的變更怎麼結束：已生效、已取消、沒有生效。 */
+export type EndedChangeStatus = 'applied' | 'cancelled' | 'failed'
+/**
+ * 結束的原因（後端結案時寫進 pending_change.close_reason 的代碼）。生效：冷卻期到期、客戶提早同意；取消：管理員取消、被新的啟用碼取代；
+ * 沒有生效（套用時不成立的條件）：簽名地址已變更、新憑證的指紋已登記在另一家客戶、啟用碼已作廢或已使用、簽核鎖位址已移除、
+ * 簽名地址要求簽核鎖時移除最後一個簽核鎖位址。
+ */
+export type EndedChangeReason =
+  | 'cooldown-elapsed' | 'institution-approved'
+  | 'admin-cancelled' | 'superseded'
+  | 'address-changed' | 'cert-fingerprint-in-use' | 'activation-code-unusable' | 'lock-key-already-removed' | 'lock-key-last-required'
+
+/** 已結束的變更（後端 pending_change 裡 status 不是 pending 的）：後台客戶詳情的「已結束的變更」。 */
+export interface EndedChange {
+  id: string
+  institutionId: string
+  kind: PendingChangeKind
+  summary: string
+  requestedBy: string
+  requestedAt: string
+  /** 原定的生效時間 */
+  effectiveAt: string
+  status: EndedChangeStatus
+  reason: EndedChangeReason
+  closedAt: string
+  /** system（冷卻期到了、變更地址時結案）、institution（客戶提早同意）或取消的管理員帳號 */
+  closedBy: string
+  /** 結案時記下的說明（畫面用 reason 顯示原因） */
+  note?: string
+}
+
 export interface AdminSession {
   username: string
   displayName: string
@@ -321,13 +352,15 @@ export interface AdminSession {
 }
 
 export interface State {
-  version: 18
+  version: 20
   seededAt: string
   institutions: Institution[]
   addresses: SigningAddress[]
   activationCodes: ActivationCode[]
-  /** 只放還在等生效的；生效、取消後移除（經過留在操作紀錄）。 */
+  /** 只放還在等生效的；生效、取消、失敗後移到 endedChanges（經過也留在操作紀錄）。 */
   pendingChanges: PendingChange[]
+  /** mock：已結束的變更（生效、取消、失敗）。prod 不放在 store，客戶詳情打開時向後端查。 */
+  endedChanges: EndedChange[]
   apiKeys: ApiKey[]
   signRequests: SignRequest[]
   callLogs: CallLog[]

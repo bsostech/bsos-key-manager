@@ -288,6 +288,12 @@ public class InstitutionAdminService {
         return detailOf(require(id));
     }
 
+    /** 這家客戶已結束的變更（生效、取消、失敗），結束時間新的在前。只讀，不寫操作紀錄。 */
+    public List<Map<String, Object>> endedChanges(String id) {
+        require(id);
+        return pendingChanges.ended(id);
+    }
+
     private static AdminException changePending(String what) {
         return new AdminException(409, "CHANGE_PENDING", "已經有一筆待生效的" + what + "；要改內容請先取消那一筆。");
     }
@@ -472,7 +478,7 @@ public class InstitutionAdminService {
         List<String> revoked = store.revokeAllKeys(inst.id(), now);
         store.supersedePendingActivations(inst.id());
         for (Change old : pendingChanges.pending(inst.id())) {
-            if (old.kind().equals(PendingChangeStore.ACTIVATION_REISSUE)) pendingChanges.supersede(p, inst, old, now, "被新的啟用碼取代");
+            if (old.kind().equals(PendingChangeStore.ACTIVATION_REISSUE)) pendingChanges.supersede(p, inst, old, now, PendingChangeService.NOTE_SUPERSEDED_ACTIVATION);
         }
         String actId = Ids.newId("act");
         Instant usableFrom = now.plus(cooldown.duration());

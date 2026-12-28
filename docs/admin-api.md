@@ -83,6 +83,7 @@
 | `POST /admin/institutions/{id}/api-keys/{keyId}/revoke` | 要 | 撤銷 API Key（記為管理員撤銷） |
 | `POST /admin/institutions/{id}/suspend` | 要 | 停用客戶：`reason`（選填）；客戶所有 API 回 `INSTITUTION_SUSPENDED`。停用當下已經開始處理的簽名請求照常簽完（見 `docs/design.md`「認證順序」） |
 | `POST /admin/institutions/{id}/resume` | 要 | 恢復客戶：`reissue` 選填。客戶自助凍結的預設一併撤銷全部 API Key 並重發啟用碼，管理員停用的預設不撤銷；明確傳 `reissue` 可以覆蓋預設。重發走的路跟重新產生啟用碼相同（冷卻期、`activationUsableFrom`） |
+| `GET /admin/institutions/{id}/ended-changes` | | 已結束的變更（生效、取消、失敗），回 `{ "data": [ … ] }`，結束時間新的在前，欄位見下面「冷卻期」。只讀，不寫操作紀錄；客戶不存在回 `404 INSTITUTION_NOT_FOUND` |
 | `POST /admin/institutions/{id}/pending-changes/{changeId}/cancel` | 要 | 取消一筆還在冷卻期的變更。取消重新產生的啟用碼時那組啟用碼作廢，當初撤銷的 API Key 不會恢復。已生效、已取消的回 `409 CHANGE_NOT_PENDING`，不是這家客戶的回 `404 CHANGE_NOT_FOUND`。操作紀錄 `PENDING_CHANGE_CANCEL`（取消待生效的變更） |
 
 編輯客戶資料、更換憑證、變更地址、重新產生啟用碼、更新白名單、撤銷 API Key、停用、恢復、取消待生效的變更這九個操作成功時，回應就是操作後的完整客戶詳情（與 `GET /admin/institutions/{id}` 相同），變更地址另附 `addressChange`，重新產生啟用碼與恢復時有重發另附 `activationCode`、`activationUsableFrom`、`activationExpiresAt`。新增客戶的回應去掉附帶的欄位後，同樣與單筆詳情相同。
@@ -135,6 +136,17 @@
 - **冷卻期到了**：後端套用，操作紀錄記一筆同一個動作代碼、管理員是 `system`、說明寫「待生效的變更生效（變更編號…，冷卻期到期）」；憑證更換產生「憑證更換」，簽核鎖產生「簽核鎖設定變更」。
 - **客戶提早同意**：客戶 API `POST /v1/pending-changes/{id}/approve`（`docs/openapi.yaml`），用目前登記的客戶端憑證，簽名地址要求簽核鎖時另附每一個簽核鎖對 `approvalMessage` 的簽名；操作紀錄同上，說明寫「客戶提早同意」。後台不能代替客戶同意。
 - **管理員取消**：`POST …/pending-changes/{changeId}/cancel`（要密碼），操作紀錄 `PENDING_CHANGE_CANCEL`。再重新產生一次啟用碼時，還在等的上一次重發也會自動取消，同樣記一筆 `PENDING_CHANGE_CANCEL`（說明寫「被新的啟用碼取代，自動取消」）。
+
+結束之後從 `pendingChanges` 移除，改列在 `GET /admin/institutions/{id}/ended-changes`。每筆有 `id`、`kind`、`summary`、`requestedBy`、`requestedAt`、`effectiveAt`（原定的生效時間）跟 `pendingChanges` 相同，另有：
+
+- `status`：`applied`（已生效）、`cancelled`（已取消）、`failed`（沒有生效）。
+- `reason`：結束的原因，結案時寫進 `pending_change.close_reason` 的代碼。
+  - 已生效：`cooldown-elapsed`（冷卻期到期）、`institution-approved`（客戶提早同意）。
+  - 已取消：`admin-cancelled`（管理員取消）、`superseded`（被新的啟用碼取代）。
+  - 沒有生效，套用時哪個條件不成立：`address-changed`（簽名地址已變更，簽核鎖的變更；變更地址時當下結案）、`cert-fingerprint-in-use`（新憑證的指紋已登記在另一家客戶）、`activation-code-unusable`（啟用碼已作廢或已使用）、`lock-key-already-removed`（簽核鎖位址已移除）、`lock-key-last-required`（簽名地址要求簽核鎖，至少要留一個簽核鎖位址）。客戶提早同意時才不成立的，`closedBy` 是 `institution`。
+- `closedAt`：結束的時間。
+- `closedBy`：`system`（冷卻期到了、變更地址時結案）、`institution`（客戶提早同意，含同意時條件不成立而結案為失敗）或取消的管理員帳號（被取代的是重新產生啟用碼的那位）。
+- `note`：結案時記下的說明（跟操作紀錄的寫法相同，例如「冷卻期到期」「新憑證的指紋已登記在另一家客戶」）；分辨原因請用 `reason`，不要比對這段文字。
 
 取消（含被取代）與下面的結案為失敗，都產生「變更未生效通知」（`change-not-applied`，安全通知），收件人跟「待生效變更通知」相同：客戶技術聯絡人、冷卻期內的舊聯絡 Email，加上這種信設定的指定信箱。
 

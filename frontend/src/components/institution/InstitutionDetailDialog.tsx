@@ -8,8 +8,8 @@ import { EmptyState, Field, FieldGrid, Section } from '@/components/shared/Detai
 import { certExpiryNotice } from '@/lib/cert'
 import { fmtDateTime, fmtRelative, recentWeekTpe, shortAddress, tpeDayStart } from '@/lib/format'
 import { activationStatus, formatFingerprint, institutionDisplayStatus } from '@/api'
-import { API_MODE, refreshRecentCalls, useStore, type CallsPreset } from '@/api'
-import type { AdminSession, ApiKey, PendingChange, SignLock, SignLockKey } from '@/mock/types'
+import { API_MODE, listEndedChanges, refreshRecentCalls, useStore, type CallsPreset } from '@/api'
+import type { AdminSession, ApiKey, EndedChange, EndedChangeReason, EndedChangeStatus, PendingChange, PendingChangeKind, SignLock, SignLockKey } from '@/mock/types'
 import { NO_SIGN_LOCK } from '@/lib/sign-lock'
 import { AddSignLockKeyDialog, RemoveSignLockKeyDialog, SignLockSettingsDialog } from './SignLockDialogs'
 import { CancelPendingChangeDialog, ChangeAddressDialog, EditInstitutionDialog, IpAllowlistDialog, RegenerateCodeDialog, ReplaceCertDialog, ResumeDialog, RevokeKeyDialog, SuspendDialog } from './InstitutionDialogs'
@@ -30,6 +30,20 @@ export function InstitutionDetailDialog({ institutionId, onClose, session, onVie
   useEffect(() => setShowRetired(false), [institutionId])
   const [cancelling, setCancelling] = useState<PendingChange | null>(null)
   const pending = useMemo(() => state.pendingChanges.filter((c) => c.institutionId === institutionId).sort((a, b) => a.effectiveAt.localeCompare(b.effectiveAt)), [state.pendingChanges, institutionId])
+  // 已結束的變更：打開彈窗時查一次；待生效的變更有增減（生效、取消、變更地址）時再查。換看另一家客戶時回到收合
+  const [ended, setEnded] = useState<{ institutionId: string; list: EndedChange[] | null } | null>(null)
+  const [showEnded, setShowEnded] = useState(false)
+  useEffect(() => setShowEnded(false), [institutionId])
+  const pendingKey = pending.map((c) => c.id).join(',')
+  useEffect(() => {
+    if (!institutionId) return
+    let live = true
+    listEndedChanges(institutionId)
+      .then((list) => { if (live) setEnded({ institutionId, list }) })
+      .catch(() => { if (live) setEnded({ institutionId, list: null }) })
+    return () => { live = false }
+  }, [institutionId, pendingKey, state.endedChanges.length])
+  const endedList = ended?.institutionId === institutionId ? ended.list : undefined
 
   const currentAddress = useMemo(() => state.addresses.find((a) => a.institutionId === institutionId && a.status === 'active'), [state.addresses, institutionId])
   const retiredAddresses = useMemo(() => state.addresses.filter((a) => a.institutionId === institutionId && a.status === 'retired').sort((a, b) => (b.retiredAt ?? '').localeCompare(a.retiredAt ?? '')), [state.addresses, institutionId])
@@ -247,6 +261,42 @@ export function InstitutionDetailDialog({ institutionId, onClose, session, onVie
                 <p className="mt-3 text-xs text-[color:var(--text-muted)]">統計區間 <span className="tabular-nums">{recent.from}</span> 至 <span className="tabular-nums">{recent.to}</span>（台北時間）。郵件警示的呼叫異常看兩件事：回應 500 以上（系統端錯誤）的比例，以及回應 401、403（被拒絕）的次數。</p>
               </Section>
 
+              {endedList === null ? (
+                <Section title="已結束的變更">
+                  <p className="text-[13px] text-[color:var(--text-muted)]">暫時無法載入已結束的變更，請稍後重新打開客戶詳情。</p>
+                </Section>
+              ) : endedList && endedList.length > 0 && (
+                <Section
+                  title={`已結束的變更（${endedList.length}）`}
+                  actions={<Button size="sm" variant="ghost" onClick={() => setShowEnded((v) => !v)} aria-expanded={showEnded}>{showEnded ? '收合' : '展開'}</Button>}
+                  bodyClassName="pt-0 pb-1"
+                >
+                  {showEnded ? (
+                    <div className="-mx-3 overflow-x-auto [&_th]:border-t-0! [&_tbody_tr:last-child_td]:border-b-0!">
+                      <table className="data-table">
+                        <thead>
+                          <tr><th>變更種類</th><th>申請時間</th><th>結束時間</th><th>結果</th><th>原因</th></tr>
+                        </thead>
+                        <tbody>
+                          {endedList.map((c) => (
+                            <tr key={c.id}>
+                              <td>
+                                <span className="whitespace-nowrap">{CHANGE_KIND[c.kind]}</span>
+                                <span className="block font-mono text-[11.5px] text-[color:var(--text-muted)]">{c.id}</span>
+                              </td>
+                              <td className="whitespace-nowrap text-[color:var(--text-secondary)]">{fmtDateTime(c.requestedAt)}・{c.requestedBy}</td>
+                              <td className="whitespace-nowrap text-[color:var(--text-secondary)]">{fmtDateTime(c.closedAt)}</td>
+                              <td className="whitespace-nowrap"><EndedStatusBadge status={c.status} /></td>
+                              <td>{endedReason(c)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : null}
+                </Section>
+              )}
+
               {retiredAddresses.length > 0 && (
                 <Section
                   title={`歷史地址（${retiredAddresses.length}）`}
@@ -311,6 +361,36 @@ export function InstitutionDetailDialog({ institutionId, onClose, session, onVie
       </DialogContent>
     </Dialog>
   )
+}
+
+const CHANGE_KIND: Record<PendingChangeKind, string> = {
+  'cert-replace': '更換客戶端憑證', 'activation-reissue': '重新產生啟用碼', 'sign-lock-disable': '關閉簽核鎖', 'sign-lock-key-remove': '移除簽核鎖位址',
+}
+
+const ENDED_REASON: Record<EndedChangeReason, string> = {
+  'cooldown-elapsed': '冷卻期到期',
+  'institution-approved': '客戶提早同意',
+  'admin-cancelled': '管理員取消',
+  superseded: '被新的啟用碼取代',
+  'address-changed': '簽名地址已變更',
+  'cert-fingerprint-in-use': '新憑證的指紋已登記在另一家客戶',
+  'activation-code-unusable': '啟用碼已作廢或已使用',
+  'lock-key-already-removed': '簽核鎖位址已移除',
+  'lock-key-last-required': '簽名地址要求簽核鎖，至少要留一個簽核鎖位址',
+}
+
+function EndedStatusBadge({ status }: { status: EndedChangeStatus }) {
+  if (status === 'applied') return <Badge tone="success">已生效</Badge>
+  if (status === 'cancelled') return <Badge tone="neutral">已取消</Badge>
+  return <Badge tone="danger">失敗</Badge>
+}
+
+/** 原因：取消的寫出是哪位管理員；沒有生效的是哪個條件不成立（客戶提早同意時才失敗的也註明）。 */
+function endedReason(c: EndedChange): string {
+  const label = ENDED_REASON[c.reason]
+  if (c.status === 'cancelled') return `${label}（${c.closedBy}）`
+  if (c.status === 'failed' && c.closedBy === 'institution') return `客戶提早同意時，${label}`
+  return label
 }
 
 function SignLockSection({ lock, onRemove, pending }: { lock: SignLock; onRemove: (key: SignLockKey) => void; pending: PendingChange[] }) {

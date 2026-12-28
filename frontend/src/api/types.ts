@@ -5,7 +5,7 @@
 import type {
   CompleteLoginResult, LoginFailure, LoginResult, NewInstitutionInput, RescueKit, RescueStatus, SecondFactor, SystemHealth,
 } from './shared'
-import type { AdminSession, Institution, MailNotification, SigningAddress } from '@/mock/types'
+import type { AdminSession, EndedChange, Institution, MailNotification, SigningAddress } from '@/mock/types'
 
 /** usableFrom：重發的啟用碼要等冷卻期過了（或客戶提早同意）才能用；expiresAt 從那時起算。新增客戶時的啟用碼沒有這個欄位。 */
 export interface ActivationIssued { activationCode: string; expiresAt: string; usableFrom?: string }
@@ -42,6 +42,8 @@ export interface AdminApi {
   updateIpAllowlist(session: AdminSession, institutionId: string, ips: string[], password: string): Promise<void>
   /** 取消冷卻期內、還沒生效的變更（換憑證、重發啟用碼、關閉簽核鎖、移除簽核鎖位址）。要再驗密碼。 */
   cancelPendingChange(session: AdminSession, institutionId: string, changeId: string, password: string): Promise<void>
+  /** 已結束的變更（生效、取消、失敗），結束時間新的在前。只讀。 */
+  listEndedChanges(institutionId: string): Promise<EndedChange[]>
 
   /** 新增簽核鎖位址：challenge 是綁定文字（lib/sign-lock.ts 的 bindingChallenge），signature 是持有人對它的 EIP-191 簽名。 */
   addSignLockKey(session: AdminSession, institutionId: string, input: { lockAddress: string; note?: string; challenge: string; signature: string }, password: string): Promise<void>
