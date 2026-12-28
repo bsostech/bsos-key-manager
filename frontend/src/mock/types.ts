@@ -319,9 +319,9 @@ export type EndedChangeStatus = 'applied' | 'cancelled' | 'failed'
  * 簽名地址要求簽核鎖時移除最後一個簽核鎖位址。
  */
 export type EndedChangeReason =
-  | 'cooldown_elapsed' | 'institution_approved'
-  | 'admin_cancelled' | 'superseded'
-  | 'address_changed' | 'cert_fingerprint_in_use' | 'activation_code_unusable' | 'lock_key_already_removed' | 'lock_key_last_required'
+  | 'cooldown-elapsed' | 'institution-approved'
+  | 'admin-cancelled' | 'superseded'
+  | 'address-changed' | 'cert-fingerprint-in-use' | 'activation-code-unusable' | 'lock-key-already-removed' | 'lock-key-last-required'
 
 /** 已結束的變更（後端 pending_change 裡 status 不是 pending 的）：後台客戶詳情的「已結束的變更」。 */
 export interface EndedChange {

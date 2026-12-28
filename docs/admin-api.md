@@ -140,9 +140,9 @@
 
 - `status`：`applied`（已生效）、`cancelled`（已取消）、`failed`（沒有生效）。
 - `reason`：結束的原因，結案時寫進 `pending_change.close_reason` 的代碼。
-  - 已生效：`cooldown_elapsed`（冷卻期到期）、`institution_approved`（客戶提早同意）。
-  - 已取消：`admin_cancelled`（管理員取消）、`superseded`（被新的啟用碼取代）。
-  - 沒有生效，套用時哪個條件不成立：`address_changed`（簽名地址已變更，簽核鎖的變更；變更地址時當下結案）、`cert_fingerprint_in_use`（新憑證的指紋已登記在另一家客戶）、`activation_code_unusable`（啟用碼已作廢或已使用）、`lock_key_already_removed`（簽核鎖位址已移除）、`lock_key_last_required`（簽名地址要求簽核鎖，至少要留一個簽核鎖位址）。客戶提早同意時才不成立的，`closedBy` 是 `institution`。
+  - 已生效：`cooldown-elapsed`（冷卻期到期）、`institution-approved`（客戶提早同意）。
+  - 已取消：`admin-cancelled`（管理員取消）、`superseded`（被新的啟用碼取代）。
+  - 沒有生效，套用時哪個條件不成立：`address-changed`（簽名地址已變更，簽核鎖的變更；變更地址時當下結案）、`cert-fingerprint-in-use`（新憑證的指紋已登記在另一家客戶）、`activation-code-unusable`（啟用碼已作廢或已使用）、`lock-key-already-removed`（簽核鎖位址已移除）、`lock-key-last-required`（簽名地址要求簽核鎖，至少要留一個簽核鎖位址）。客戶提早同意時才不成立的，`closedBy` 是 `institution`。
 - `closedAt`：結束的時間。
 - `closedBy`：`system`（冷卻期到了、變更地址時結案）、`institution`（客戶提早同意，含同意時條件不成立而結案為失敗）或取消的管理員帳號（被取代的是重新產生啟用碼的那位）。
 - `note`：結案時記下的說明（跟操作紀錄的寫法相同，例如「冷卻期到期」「新憑證的指紋已登記在另一家客戶」）；分辨原因請用 `reason`，不要比對這段文字。

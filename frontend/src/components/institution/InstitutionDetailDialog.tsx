@@ -368,15 +368,15 @@ const CHANGE_KIND: Record<PendingChangeKind, string> = {
 }
 
 const ENDED_REASON: Record<EndedChangeReason, string> = {
-  cooldown_elapsed: '冷卻期到期',
-  institution_approved: '客戶提早同意',
-  admin_cancelled: '管理員取消',
+  'cooldown-elapsed': '冷卻期到期',
+  'institution-approved': '客戶提早同意',
+  'admin-cancelled': '管理員取消',
   superseded: '被新的啟用碼取代',
-  address_changed: '簽名地址已變更',
-  cert_fingerprint_in_use: '新憑證的指紋已登記在另一家客戶',
-  activation_code_unusable: '啟用碼已作廢或已使用',
-  lock_key_already_removed: '簽核鎖位址已移除',
-  lock_key_last_required: '簽名地址要求簽核鎖，至少要留一個簽核鎖位址',
+  'address-changed': '簽名地址已變更',
+  'cert-fingerprint-in-use': '新憑證的指紋已登記在另一家客戶',
+  'activation-code-unusable': '啟用碼已作廢或已使用',
+  'lock-key-already-removed': '簽核鎖位址已移除',
+  'lock-key-last-required': '簽名地址要求簽核鎖，至少要留一個簽核鎖位址',
 }
 
 function EndedStatusBadge({ status }: { status: EndedChangeStatus }) {

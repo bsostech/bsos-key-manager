@@ -56,18 +56,18 @@ public class PendingChangeService {
      * 結束原因的代碼，結案時寫進 close_reason，已結束的變更列表直接讀它。生效兩種、取消兩種，
      * 沒有生效的是套用時哪個條件不成立（{@link Failure}）。改代碼要一起改 migration 的 ck_pending_change_close_reason。
      */
-    static final String REASON_COOLDOWN_ELAPSED = "cooldown_elapsed";
-    static final String REASON_INSTITUTION_APPROVED = "institution_approved";
-    static final String REASON_ADMIN_CANCELLED = "admin_cancelled";
+    static final String REASON_COOLDOWN_ELAPSED = "cooldown-elapsed";
+    static final String REASON_INSTITUTION_APPROVED = "institution-approved";
+    static final String REASON_ADMIN_CANCELLED = "admin-cancelled";
     static final String REASON_SUPERSEDED = "superseded";
 
     /** 套用時不成立的條件：reason 寫進 close_reason，note 寫進 close_note、操作紀錄與「變更未生效通知」。 */
     record Failure(String reason, String note) {}
-    static final Failure ADDRESS_CHANGED = new Failure("address_changed", "簽名地址已變更");
-    static final Failure CERT_FINGERPRINT_IN_USE = new Failure("cert_fingerprint_in_use", "新憑證的指紋已登記在另一家客戶");
-    static final Failure ACTIVATION_CODE_UNUSABLE = new Failure("activation_code_unusable", "啟用碼已作廢或已使用");
-    static final Failure LOCK_KEY_ALREADY_REMOVED = new Failure("lock_key_already_removed", "簽核鎖位址已移除");
-    static final Failure LOCK_KEY_LAST_REQUIRED = new Failure("lock_key_last_required", "簽名地址要求簽核鎖，至少要留一個簽核鎖位址");
+    static final Failure ADDRESS_CHANGED = new Failure("address-changed", "簽名地址已變更");
+    static final Failure CERT_FINGERPRINT_IN_USE = new Failure("cert-fingerprint-in-use", "新憑證的指紋已登記在另一家客戶");
+    static final Failure ACTIVATION_CODE_UNUSABLE = new Failure("activation-code-unusable", "啟用碼已作廢或已使用");
+    static final Failure LOCK_KEY_ALREADY_REMOVED = new Failure("lock-key-already-removed", "簽核鎖位址已移除");
+    static final Failure LOCK_KEY_LAST_REQUIRED = new Failure("lock-key-last-required", "簽名地址要求簽核鎖，至少要留一個簽核鎖位址");
 
     private final PendingChangeStore changes;
     private final InstitutionAdminStore store;

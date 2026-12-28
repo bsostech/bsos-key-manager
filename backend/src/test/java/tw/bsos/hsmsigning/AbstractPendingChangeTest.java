@@ -182,7 +182,7 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         assertThat(certOf(c)).isEqualTo(newFp);
         assertThat(changeStatus(changeId)).isEqualTo("applied");
         assertThat(app().queryForObject("select closed_by from custody.pending_change where id = ?", String.class, changeId)).isEqualTo("system");
-        assertThat(closeReason(changeId)).isEqualTo("cooldown_elapsed");
+        assertThat(closeReason(changeId)).isEqualTo("cooldown-elapsed");
         assertThat(mails(c.id(), "cert-changed")).hasSize(1);
         assertThat(app().queryForObject("select count(*) from custody.admin_log where seq > ? and action = 'CLIENT_CERT_REPLACE' and admin = 'system' and result = 'ok'",
             Integer.class, logBase)).isEqualTo(1);
@@ -433,8 +433,8 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         in = afterCooldown();
         assertThat(changeStatus(changeId)).isEqualTo("failed");
         assertThat(app().queryForObject("select close_note from custody.pending_change where id = ?", String.class, changeId)).isEqualTo("簽名地址已變更");
-        assertThat(closeReason(changeId)).isEqualTo("address_changed");
-        assertThat(closeReason(removeB)).isEqualTo("address_changed");
+        assertThat(closeReason(changeId)).isEqualTo("address-changed");
+        assertThat(closeReason(removeB)).isEqualTo("address-changed");
         assertThat(app().queryForObject("select required from custody.address_sign_lock where address = ?", Boolean.class, next)).as("新地址照樣要求").isTrue();
         assertThat(app().queryForObject("select count(*) from custody.admin_log where seq > ? and action = 'SIGN_LOCK_DISABLE' and admin = 'system' and result = 'failed'",
             Integer.class, logBase)).isEqualTo(1);
@@ -509,9 +509,9 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         Map<String, String> reasons = new java.util.LinkedHashMap<>();
         list.forEach(n -> reasons.put(n.get("id").asString(), n.get("status").asString() + "/" + n.get("reason").asString()));
         assertThat(reasons).containsOnly(
-            Map.entry(superseded, "cancelled/superseded"), Map.entry(cancelled, "cancelled/admin_cancelled"),
-            Map.entry(approved, "applied/institution_approved"), Map.entry(addressChanged, "failed/address_changed"),
-            Map.entry(applyFailed, "failed/cert_fingerprint_in_use"), Map.entry(elapsed, "applied/cooldown_elapsed"));
+            Map.entry(superseded, "cancelled/superseded"), Map.entry(cancelled, "cancelled/admin-cancelled"),
+            Map.entry(approved, "applied/institution-approved"), Map.entry(addressChanged, "failed/address-changed"),
+            Map.entry(applyFailed, "failed/cert-fingerprint-in-use"), Map.entry(elapsed, "applied/cooldown-elapsed"));
         List<Instant> closed = new ArrayList<>();
         list.forEach(n -> closed.add(Instant.parse(n.get("closedAt").asString())));
         assertThat(closed).as("結束時間新的在前").isSortedAccordingTo(java.util.Comparator.reverseOrder());
@@ -539,7 +539,7 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         String changeId = onlyPending(out, "activation-reissue");
         app().update("update custody.activation_code set status = 'superseded' where institution_id = ? and status = 'pending'", c.id());
         in = afterCooldown();
-        assertFailed(changeId, "activation_code_unusable", "啟用碼已作廢或已使用");
+        assertFailed(changeId, "activation-code-unusable", "啟用碼已作廢或已使用");
     }
 
     @Test
@@ -551,7 +551,7 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         String changeId = onlyPending(ok(adminPost("/admin/institutions/" + c.id() + "/sign-lock/keys/" + keyB + "/remove", pw())), "sign-lock-key-remove");
         app().update("update custody.sign_lock_key set removed_at = ? where id = ?", at(clock.instant()), keyB);
         in = afterCooldown();
-        assertFailed(changeId, "lock_key_already_removed", "簽核鎖位址已移除");
+        assertFailed(changeId, "lock-key-already-removed", "簽核鎖位址已移除");
     }
 
     @Test
@@ -568,13 +568,13 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         ok(adminPut(path + "/sign-lock", "{\"password\":\"" + PASSWORD + "\",\"required\":true}"));
         in = afterCooldown();
         assertThat(changeStatus(removeA)).isEqualTo("applied");
-        assertThat(closeReason(removeA)).isEqualTo("cooldown_elapsed");
-        assertFailed(removeB, "lock_key_last_required", "簽名地址要求簽核鎖，至少要留一個簽核鎖位址");
+        assertThat(closeReason(removeA)).isEqualTo("cooldown-elapsed");
+        assertFailed(removeB, "lock-key-last-required", "簽名地址要求簽核鎖，至少要留一個簽核鎖位址");
     }
 
     @Test
     void aSignLockChangeThatFindsTheAddressChangedWhenAppliedFailsWithTheSameReason() throws Exception {
-        // 變更地址時就會當下結案（上面的測試）；套用時還有同一道檢查，萬一沒在變更地址時結案也一樣記成 address_changed
+        // 變更地址時就會當下結案（上面的測試）；套用時還有同一道檢查，萬一沒在變更地址時結案也一樣記成 address-changed
         Customer c = customer();
         addLock(c, A);
         ok(adminPut("/admin/institutions/" + c.id() + "/sign-lock", "{\"password\":\"" + PASSWORD + "\",\"required\":true}"));
@@ -582,7 +582,7 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
             "sign-lock-disable");
         app().update("update custody.signing_address set retired_at = ? where institution_id = ? and retired_at is null", at(clock.instant()), c.id());
         in = afterCooldown();
-        assertFailed(changeId, "address_changed", "簽名地址已變更");
+        assertFailed(changeId, "address-changed", "簽名地址已變更");
     }
 
     @Test
@@ -591,18 +591,34 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         String changeId = onlyPending(ok(replaceCert(c, hex(64).toUpperCase())), "cert-replace");
         ok(adminPost("/admin/institutions/" + c.id() + "/pending-changes/" + changeId + "/cancel", pw()));
         assertThat(changeStatus(changeId)).isEqualTo("cancelled");
-        assertThat(closeReason(changeId)).isEqualTo("admin_cancelled");
+        assertThat(closeReason(changeId)).isEqualTo("admin-cancelled");
+    }
+
+    @Test
+    void theDatabaseRequiresAReasonExactlyWhenAChangeIsClosed() throws Exception {
+        Customer c = customer();
+        String closed = onlyPending(ok(replaceCert(c, hex(64).toUpperCase())), "cert-replace");
+        ok(adminPost("/admin/institutions/" + c.id() + "/pending-changes/" + closed + "/cancel", pw()));
+        String pending = onlyPending(ok(replaceCert(c, hex(64).toUpperCase())), "cert-replace");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> app().update("update custody.pending_change set close_reason = null where id = ?", closed))
+            .as("結案的沒有原因").isInstanceOf(org.springframework.dao.DataAccessException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> app().update("update custody.pending_change set close_reason = 'admin-cancelled' where id = ?", pending))
+            .as("還在等的不能有原因").isInstanceOf(org.springframework.dao.DataAccessException.class);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> app().update("update custody.pending_change set close_reason = 'apply-failed' where id = ?", closed))
+            .as("不認得的代碼").isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThat(closeReason(closed)).isEqualTo("admin-cancelled");
+        assertThat(closeReason(pending)).isNull();
     }
 
     @Test
     void aFailureWhenTheCustomerApprovesKeepsTheConditionAsTheReason() throws Exception {
-        // 客戶提早同意時條件不成立：結案為失敗，代碼是不成立的條件（不是 institution_approved），closed_by 是 institution
+        // 客戶提早同意時條件不成立：結案為失敗，代碼是不成立的條件（不是 institution-approved），closed_by 是 institution
         Customer c = customer();
         String taken = hex(64).toUpperCase();
         String changeId = onlyPending(ok(replaceCert(c, taken)), "cert-replace");
         customer(taken);
         assertThat(ok(approveChange(c.client().fingerprint(), changeId, null)).get("status").asString()).isEqualTo("failed");
-        assertFailed(changeId, "cert_fingerprint_in_use", "新憑證的指紋已登記在另一家客戶");
+        assertFailed(changeId, "cert-fingerprint-in-use", "新憑證的指紋已登記在另一家客戶");
         assertThat(app().queryForObject("select closed_by from custody.pending_change where id = ?", String.class, changeId)).isEqualTo("institution");
     }
 

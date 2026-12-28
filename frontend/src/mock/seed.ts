@@ -183,7 +183,7 @@ export async function buildSeed(): Promise<State> {
         const key = firstAddress.signLock.keys[2]
         const what = `${key.lockAddress}（${key.note}）`
         const requestedAt = iso('2026-09-04', '15:20:00')
-        const c = endChange(institutionId, 'sign-lock-key-remove', `移除簽核鎖位址 ${what}`, requestedAt, { status: 'failed', reason: 'address_changed', closedAt: at, closedBy: 'system', note: '簽名地址已變更' })
+        const c = endChange(institutionId, 'sign-lock-key-remove', `移除簽核鎖位址 ${what}`, requestedAt, { status: 'failed', reason: 'address-changed', closedAt: at, closedBy: 'system', note: '簽名地址已變更' })
         log(addMinutes(requestedAt, -4), { action: '登入', detail: '登入管理後台', result: 'ok' })
         log(requestedAt, { action: '移除簽核鎖位址', detail: `待生效（${scheduledNote(c.id, requestedAt)}）：${what}，簽名地址 ${shortAddress(firstAddress.address)}`, result: 'ok', ...target })
         log(addMinutes(requestedAt, 6), { action: '登出', detail: '登出管理後台', result: 'ok' })
@@ -239,7 +239,7 @@ export async function buildSeed(): Promise<State> {
   const supersededChange = endChange(huanyu.id, 'activation-reissue', `重新產生啟用碼：新啟用碼 ${voided.hint} 開始可以使用`, firstReissueAt,
     { status: 'cancelled', reason: 'superseded', closedAt: secondReissueAt, closedBy: admin.admin, note: '被新的啟用碼取代' })
   const approvedChange = endChange(huanyu.id, 'activation-reissue', `重新產生啟用碼：新啟用碼 ${reissue.hint} 開始可以使用`, secondReissueAt,
-    { status: 'applied', reason: 'institution_approved', closedAt: approvedAt, closedBy: 'institution', note: '客戶提早同意' })
+    { status: 'applied', reason: 'institution-approved', closedAt: approvedAt, closedBy: 'institution', note: '客戶提早同意' })
   log(iso('2026-09-28', '09:58:00'), { action: '登入', detail: '登入管理後台', result: 'ok' })
   log(firstReissueAt, { action: '產生啟用碼', detail: `客戶來電表示 API Key 外洩疑慮；${voided.hint}，${fmtDateTime(voided.usableFrom)} 起 ${ACTIVATION_HOURS} 小時內有效（${scheduledNote(supersededChange.id, firstReissueAt)}）；撤銷 ${keyHint(oldSecret)}`, result: 'ok', ...huanyuTarget })
   log(secondReissueAt, { action: '取消待生效的變更', detail: `${supersededChange.summary}（變更編號 ${supersededChange.id}）；被新的啟用碼取代，自動取消`, result: 'ok', ...huanyuTarget })
@@ -259,7 +259,7 @@ export async function buildSeed(): Promise<State> {
   const takenFp = institutions[4].clientCert!.fingerprint
   const failedAt = iso('2026-10-19', '14:20:00')
   const failed = endChange(dingyuan.id, 'cert-replace', certSummary(takenFp, '2027-10-18'), failedAt,
-    { status: 'failed', reason: 'cert_fingerprint_in_use', closedAt: addMinutes(cooldownEnd(failedAt), 0.2), closedBy: 'system', note: '新憑證的指紋已登記在另一家客戶' })
+    { status: 'failed', reason: 'cert-fingerprint-in-use', closedAt: addMinutes(cooldownEnd(failedAt), 0.2), closedBy: 'system', note: '新憑證的指紋已登記在另一家客戶' })
   log(addMinutes(failedAt, -3), { action: '登入', detail: '登入管理後台', result: 'ok' })
   certRequest(failedAt, takenFp, '2027-10-18', failed, oldCert.fingerprint)
   log(addMinutes(failedAt, 8), { action: '登出', detail: '登出管理後台', result: 'ok' })
@@ -268,7 +268,7 @@ export async function buildSeed(): Promise<State> {
   const wrongFp = randomHex(32).slice(2).toUpperCase()
   const cancelledAt = iso('2026-10-28', '10:15:00')
   const cancelled = endChange(dingyuan.id, 'cert-replace', certSummary(wrongFp, '2026-11-27'), cancelledAt,
-    { status: 'cancelled', reason: 'admin_cancelled', closedAt: iso('2026-10-28', '15:40:00'), closedBy: admin.admin, note: '管理員取消' })
+    { status: 'cancelled', reason: 'admin-cancelled', closedAt: iso('2026-10-28', '15:40:00'), closedBy: admin.admin, note: '管理員取消' })
   log(addMinutes(cancelledAt, -2), { action: '登入', detail: '登入管理後台', result: 'ok' })
   certRequest(cancelledAt, wrongFp, '2026-11-27', cancelled, oldCert.fingerprint)
   log(cancelled.closedAt, { action: '取消待生效的變更', detail: `${cancelled.summary}（變更編號 ${cancelled.id}）`, result: 'ok', ...dingyuanTarget })
@@ -277,7 +277,7 @@ export async function buildSeed(): Promise<State> {
   const newFp = randomHex(32).slice(2).toUpperCase()
   const appliedAt = iso('2026-11-03', '09:30:00')
   const applied = endChange(dingyuan.id, 'cert-replace', certSummary(newFp, '2027-11-02'), appliedAt,
-    { status: 'applied', reason: 'cooldown_elapsed', closedAt: addMinutes(cooldownEnd(appliedAt), 0.2), closedBy: 'system', note: '冷卻期到期' })
+    { status: 'applied', reason: 'cooldown-elapsed', closedAt: addMinutes(cooldownEnd(appliedAt), 0.2), closedBy: 'system', note: '冷卻期到期' })
   log(addMinutes(appliedAt, -2), { action: '登入', detail: '登入管理後台', result: 'ok' })
   certRequest(appliedAt, newFp, '2027-11-02', applied, oldCert.fingerprint)
   log(addMinutes(appliedAt, 6), { action: '登出', detail: '登出管理後台', result: 'ok' })
@@ -290,21 +290,21 @@ export async function buildSeed(): Promise<State> {
   const chenxin = institutions[0]
   const chenxinTarget = { targetId: chenxin.id, targetName: chenxin.name }
   const chenxinAddress = addresses.find((a) => a.institutionId === chenxin.id && a.status === 'active')!
-  const lockFailure = (requestedAt: string, what: string, reason: 'lock_key_already_removed' | 'lock_key_last_required', note: string) => {
+  const lockFailure = (requestedAt: string, what: string, reason: 'lock-key-already-removed' | 'lock-key-last-required', note: string) => {
     const c = endChange(chenxin.id, 'sign-lock-key-remove', `移除簽核鎖位址 ${what}`, requestedAt, { status: 'failed', reason, closedAt: addMinutes(cooldownEnd(requestedAt), 0.2), closedBy: 'system', note })
     log(addMinutes(requestedAt, -3), { action: '登入', detail: '登入管理後台', result: 'ok' })
     log(requestedAt, { action: '移除簽核鎖位址', detail: `待生效（${scheduledNote(c.id, requestedAt)}）：${what}，簽名地址 ${shortAddress(chenxinAddress.address)}`, result: 'ok', ...chenxinTarget })
     log(addMinutes(requestedAt, 5), { action: '登出', detail: '登出管理後台', result: 'ok' })
     log(c.closedAt, { action: '移除簽核鎖位址', detail: `待生效的變更沒有生效（變更編號 ${c.id}，冷卻期到期）：${c.summary}；原因：${note}`, result: 'failed', ...chenxinTarget }, system)
   }
-  lockFailure(iso('2026-10-06', '10:20:00'), `${randomHex(20)}（臨時）`, 'lock_key_already_removed', '簽核鎖位址已移除')
+  lockFailure(iso('2026-10-06', '10:20:00'), `${randomHex(20)}（臨時）`, 'lock-key-already-removed', '簽核鎖位址已移除')
   const release = chenxinAddress.signLock!.keys[2]
-  lockFailure(iso('2026-10-13', '16:05:00'), `${release.lockAddress}（${release.note}）`, 'lock_key_last_required', '簽名地址要求簽核鎖，至少要留一個簽核鎖位址')
+  lockFailure(iso('2026-10-13', '16:05:00'), `${release.lockAddress}（${release.note}）`, 'lock-key-last-required', '簽名地址要求簽核鎖，至少要留一個簽核鎖位址')
 
   const beichen = institutions[4]
   const voidedReissueAt = iso('2026-10-27', '11:00:00')
   const voidedReissue = endChange(beichen.id, 'activation-reissue', `重新產生啟用碼：新啟用碼 ${activationHint(newActivationCode())} 開始可以使用`, voidedReissueAt,
-    { status: 'failed', reason: 'activation_code_unusable', closedAt: addMinutes(cooldownEnd(voidedReissueAt), 0.2), closedBy: 'system', note: '啟用碼已作廢或已使用' })
+    { status: 'failed', reason: 'activation-code-unusable', closedAt: addMinutes(cooldownEnd(voidedReissueAt), 0.2), closedBy: 'system', note: '啟用碼已作廢或已使用' })
   log(voidedReissue.closedAt, { action: '產生啟用碼', detail: `待生效的變更沒有生效（變更編號 ${voidedReissue.id}，冷卻期到期）：${voidedReissue.summary}；原因：${voidedReissue.note}`, result: 'failed', targetId: beichen.id, targetName: beichen.name }, system)
 
   // 鼎沅（IN-0002）聯絡 Email 變更；青杉（IN-0004）停用；一次登入失敗；一次匯出。
