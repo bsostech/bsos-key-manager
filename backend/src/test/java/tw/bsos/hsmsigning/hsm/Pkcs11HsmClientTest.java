@@ -6,15 +6,26 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_CLASS;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_DECRYPT;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_DERIVE;
+import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_EC_PARAMS;
+import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_EC_POINT;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_EXTRACTABLE;
+import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_KEY_TYPE;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_LABEL;
+import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_LOCAL;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_MODIFIABLE;
+import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_PRIVATE;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_SENSITIVE;
+import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_SIGN;
+import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_TOKEN;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_UNWRAP;
+import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_VALUE;
+import static sun.security.pkcs11.wrapper.PKCS11Constants.CKA_VERIFY;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKF_RW_SESSION;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKF_SERIAL_SESSION;
+import static sun.security.pkcs11.wrapper.PKCS11Constants.CKK_EC;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKO_PRIVATE_KEY;
 import static sun.security.pkcs11.wrapper.PKCS11Constants.CKO_PUBLIC_KEY;
+import static sun.security.pkcs11.wrapper.PKCS11Constants.CKU_USER;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -33,6 +44,8 @@ import org.junit.jupiter.api.Test;
 import sun.security.pkcs11.wrapper.CK_ATTRIBUTE;
 import sun.security.pkcs11.wrapper.CK_C_INITIALIZE_ARGS;
 import sun.security.pkcs11.wrapper.PKCS11;
+import sun.security.pkcs11.wrapper.PKCS11Exception;
+import sun.security.pkcs11.wrapper.PKCS11Exception.RV;
 
 
 /**
@@ -153,6 +166,109 @@ class Pkcs11HsmClientTest {
         onPublicKey(label, (p, s, h) -> p.C_DestroyObject(s, h));
         assertThatThrownBy(() -> client.publicKey(label)).isInstanceOf(HsmKeyNotFoundException.class);
         assertThatThrownBy(() -> client.generateKey(label)).isInstanceOf(HsmKeyExistsException.class).hasMessageContaining(label);
+    }
+
+    @Test
+    void 沿用前確認成對_自己產生的金鑰通過() {
+        HsmService hsm = new HsmService(client);
+        HsmKey key = hsm.generateKey("KM-SIGN-IN-0020-1");
+        hsm.requireKeyPair(hsm.getKey(key.label()));
+    }
+
+    @Test
+    void 沿用前確認成對_只有公鑰沒有私鑰就拒絕() throws Exception {
+        String label = "KM-SIGN-IN-0021-1";
+        HsmService hsm = new HsmService(client);
+        hsm.generateKey(label);
+        onObject(CKO_PRIVATE_KEY, label, (p, s, h) -> p.C_DestroyObject(s, h));
+        HsmKey key = hsm.getKey(label);
+        assertThatThrownBy(() -> hsm.requireKeyPair(key)).isInstanceOfSatisfying(HsmKeyPairException.class,
+            e -> assertThat(e.privateKeyMissing()).isTrue());
+    }
+
+    @Test
+    void 沿用前確認成對_公鑰換成別把的就拒絕() throws Exception {
+        String label = "KM-SIGN-IN-0022-1";
+        HsmService hsm = new HsmService(client);
+        hsm.generateKey(label);
+        byte[] other = client.generateKey("KM-SIGN-IN-0022-OTHER");
+        onPublicKey(label, (p, s, h) -> p.C_DestroyObject(s, h));
+        withLogin((p, s, h) -> p.C_CreateObject(s, publicKeyTemplate(label, other)));
+        HsmKey key = hsm.getKey(label);
+        assertThat(key.address()).isEqualTo(Secp256k1.address(other));
+        assertThatThrownBy(() -> hsm.requireKeyPair(key)).isInstanceOfSatisfying(HsmKeyPairException.class,
+            e -> assertThat(e.privateKeyMissing()).isFalse());
+    }
+
+    @Test
+    void 沿用前確認成對_匯入的金鑰不是HSM產生的_成對就照常通過() throws Exception {
+        String label = "KM-SIGN-IN-0023-1";
+        BigInteger d = new BigInteger(1, HexFormat.of().parseHex("4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318"));
+        byte[] pub = FakeHsm.CURVE.getG().multiply(d).getEncoded(false);
+        withLogin((p, s, h) -> {
+            p.C_CreateObject(s, new CK_ATTRIBUTE[] {
+                new CK_ATTRIBUTE(CKA_CLASS, CKO_PRIVATE_KEY), new CK_ATTRIBUTE(CKA_KEY_TYPE, CKK_EC), new CK_ATTRIBUTE(CKA_TOKEN, true),
+                new CK_ATTRIBUTE(CKA_PRIVATE, true), new CK_ATTRIBUTE(CKA_SENSITIVE, true), new CK_ATTRIBUTE(CKA_SIGN, true),
+                new CK_ATTRIBUTE(CKA_EC_PARAMS, SECP256K1), new CK_ATTRIBUTE(CKA_VALUE, unsigned32(d)),
+                new CK_ATTRIBUTE(CKA_LABEL, label.getBytes(StandardCharsets.UTF_8))});
+            p.C_CreateObject(s, publicKeyTemplate(label, pub));
+        });
+        onObject(CKO_PRIVATE_KEY, label, (p, s, h) -> {
+            CK_ATTRIBUTE[] a = {new CK_ATTRIBUTE(CKA_LOCAL)};
+            p.C_GetAttributeValue(s, h, a);
+            assertThat(a[0].getBoolean()).as("匯入的金鑰不是 HSM 產生的").isFalse();
+        });
+        HsmService hsm = new HsmService(client);
+        HsmKey key = hsm.getKey(label);
+        assertThat(key.address()).isEqualTo(Secp256k1.address(pub));
+        hsm.requireKeyPair(key);
+    }
+
+    private static final byte[] SECP256K1 = {0x06, 0x05, 0x2B, (byte) 0x81, 0x04, 0x00, 0x0A};
+
+    private static CK_ATTRIBUTE[] publicKeyTemplate(String label, byte[] point) {
+        byte[] der = new byte[67];
+        der[0] = 0x04;
+        der[1] = 0x41;
+        System.arraycopy(point, 0, der, 2, 65);
+        return new CK_ATTRIBUTE[] {
+            new CK_ATTRIBUTE(CKA_CLASS, CKO_PUBLIC_KEY), new CK_ATTRIBUTE(CKA_KEY_TYPE, CKK_EC), new CK_ATTRIBUTE(CKA_TOKEN, true),
+            new CK_ATTRIBUTE(CKA_VERIFY, true), new CK_ATTRIBUTE(CKA_EC_PARAMS, SECP256K1), new CK_ATTRIBUTE(CKA_EC_POINT, der),
+            new CK_ATTRIBUTE(CKA_LABEL, label.getBytes(StandardCharsets.UTF_8))};
+    }
+
+    private static byte[] unsigned32(BigInteger d) {
+        byte[] b = d.toByteArray(), out = new byte[32];
+        System.arraycopy(b, Math.max(0, b.length - 32), out, Math.max(0, 32 - b.length), Math.min(32, b.length));
+        return out;
+    }
+
+    /** 以已登入的 session 直接對 HSM 動手（登入狀態整個程式共用，client 已登入時沿用，不登出）。 */
+    private static void withLogin(ObjectAction action) throws Exception {
+        PKCS11 p = PKCS11.getInstance(lib, "C_GetFunctionList", new CK_C_INITIALIZE_ARGS(), false);
+        long s = p.C_OpenSession(slot, CKF_SERIAL_SESSION | CKF_RW_SESSION, null, null);
+        try {
+            try {
+                p.C_Login(s, CKU_USER, PIN.toCharArray());
+            } catch (PKCS11Exception e) {
+                if (!e.match(RV.CKR_USER_ALREADY_LOGGED_IN)) throw e;
+            }
+            action.run(p, s, 0);
+        } finally {
+            p.C_CloseSession(s);
+        }
+    }
+
+    /** 找出這個代號、這一類的唯一物件再動手（私鑰要登入才看得到）。 */
+    private static void onObject(long cls, String label, ObjectAction action) throws Exception {
+        withLogin((p, s, ignored) -> {
+            p.C_FindObjectsInit(s, new CK_ATTRIBUTE[] {
+                new CK_ATTRIBUTE(CKA_CLASS, cls), new CK_ATTRIBUTE(CKA_LABEL, label.getBytes(StandardCharsets.UTF_8))});
+            long[] found = p.C_FindObjects(s, 2);
+            p.C_FindObjectsFinal(s);
+            assertThat(found).hasSize(1);
+            action.run(p, s, found[0]);
+        });
     }
 
     interface ObjectAction {

@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
+import java.math.BigInteger;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -233,6 +234,73 @@ abstract class AbstractInstitutionAdminTest extends AdminTestBase {
         JsonNode out = create();
         assertThat(hsm.generateCalls.get()).as("重用，不再產生").isEqualTo(keys);
         assertThat(out.get("signingAddress").get("address").asString()).isEqualTo(Secp256k1.address(orphan));
+        assertThat(logRows("HSM_KEY_REUSE", "ok")).as("沿用留一筆紀錄").isEqualTo(1);
+        assertThat(app().queryForMap("select target_id, detail from custody.admin_log where seq > ? and action = 'HSM_KEY_REUSE'", logBase))
+            .containsEntry("target_id", out.get("id").asString())
+            .hasEntrySatisfying("detail", d -> assertThat((String) d).contains(out.get("signingAddress").get("hsmKeyLabel").asString(), Secp256k1.address(orphan)));
+    }
+
+    @Test
+    void aNewlyGeneratedKeyLeavesNoReuseLog() throws Exception {
+        create();
+        assertThat(logRows("HSM_KEY_REUSE", "ok")).isZero();
+    }
+
+    @Test
+    void changingTheAddressReusesAKeyLeftInTheHsmAndLogsIt() throws Exception {
+        JsonNode created = create();
+        String id = created.get("id").asString();
+        String label = created.get("signingAddress").get("hsmKeyLabel").asString().replaceAll("-1$", "-2");
+        byte[] orphan = hsm.generateKey(label);
+        JsonNode out = body(send(body(post("/admin/institutions/" + id + "/address"), "{\"password\":\"" + PASSWORD + "\",\"assetsMigrated\":true}")));
+        assertThat(out.get("addressChange").get("next").get("address").asString()).isEqualTo(Secp256k1.address(orphan));
+        assertThat(app().queryForObject("select detail from custody.admin_log where seq > ? and action = 'HSM_KEY_REUSE' and target_id = ?", String.class, logBase, id))
+            .contains(label);
+    }
+
+    @Test
+    void aKeyImportedIntoTheHsmIsReusedWhenItsPrivateKeyMatches() throws Exception {
+        // 有的部署用匯入的金鑰簽名：不看是不是 HSM 產生的，私鑰在且成對就沿用
+        byte[] imported = hsm.importKey(nextLabel(), new BigInteger(hex(62), 16).add(BigInteger.ONE));
+        JsonNode out = create();
+        assertThat(out.get("signingAddress").get("address").asString()).isEqualTo(Secp256k1.address(imported));
+        assertThat(logRows("HSM_KEY_REUSE", "ok")).isEqualTo(1);
+    }
+
+    @Test
+    void aPublicKeyWithoutItsPrivateKeyIsNotReused() throws Exception {
+        String label = nextLabel();
+        hsm.generateKey(label);
+        hsm.publicKeyOnlyLabels.add(label);
+        try {
+            refusedAsUnpairedKey(label, "只有公鑰、找不到私鑰");
+        } finally {
+            hsm.forget(label);
+        }
+    }
+
+    @Test
+    void aPublicKeyThatIsNotThePairOfThePrivateKeyIsNotReused() throws Exception {
+        String label = nextLabel();
+        hsm.generateKey(label);
+        hsm.mismatchedPublicKeys.put(label, hsm.generateKey("KM-SIGN-OTHER-" + hex(6)));   // 另一把金鑰的公鑰
+        try {
+            refusedAsUnpairedKey(label, "私鑰與公鑰不是同一對");
+        } finally {
+            hsm.forget(label);
+        }
+    }
+
+    private void refusedAsUnpairedKey(String label, String why) throws Exception {
+        int institutions = count("select count(*) from custody.institution");
+        int keys = hsm.generateCalls.get();
+        MvcResult r = send(body(post("/admin/institutions"), createJson("星河範例股份有限公司", taxId, hex(64).toUpperCase(), expiry(), "[]")));
+        assertThat(status(r)).isEqualTo(409);
+        assertThat(errorCode(r)).isEqualTo("HSM_KEY_PAIR_INVALID");
+        assertThat(body(r).get("error").get("message").asString()).contains(label, why);
+        assertThat(count("select count(*) from custody.institution")).as("客戶沒有建立").isEqualTo(institutions);
+        assertThat(hsm.generateCalls.get()).as("也不另外產生一把").isEqualTo(keys);
+        assertThat(logRows("HSM_KEY_REUSE", "ok")).isZero();
     }
 
     String profileWithEmail(String email, String password) {

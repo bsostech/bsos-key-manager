@@ -27,6 +27,8 @@ public enum AdminAction {
     CLIENT_CERT_REPLACE("更換客戶端憑證"),
     ADDRESS_ADD("新增簽名地址"),
     ADDRESS_CHANGE("變更簽名地址"),
+    /** 新增客戶或變更地址時，HSM 裡已有同代號的金鑰（先前沒寫進資料庫留下的，或事先匯入的），確認成對後沿用。 */
+    HSM_KEY_REUSE("沿用既有金鑰"),
     ACTIVATION_CODE_ISSUE("產生啟用碼"),
     API_KEY_REVOKE("撤銷 API Key"),
     IP_ALLOWLIST_UPDATE("更新 IP 白名單"),
