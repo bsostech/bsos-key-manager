@@ -5,7 +5,8 @@
 # 改主機之前先檢查，不過就中止：.env 與它所在的資料夾只有 root 能改（見 check-env.sh）、
 # 容器執行環境與 compose 能用、HSM_BLOCK_METADATA 與 HSM_HOST_AUDIT 只能是 on 或 off、
 # HSM_CONFIG、HSM_DATA 與 HSM_SECRETS_DIR 要是絕對路徑、只用英數字與 . _ - /、至少兩層，HSM_CONFIG 與 HSM_DATA 不能重疊、
-# 要擋中繼資料就要有 nft、要留主機稽核就要有稽核工具、有網域憑證就要有私鑰。其他缺的只警告、略過那一段；
+# 要擋中繼資料就要有 nft、要留主機稽核就要有稽核工具、有網域憑證就要有私鑰、
+# 後台另用一張憑證（HSM_ADMIN_CERT）時那張要能用（check-admin-cert.sh）。其他缺的只警告、略過那一段；
 # 預期外的指令失敗照樣中止（set -e）。
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -90,6 +91,12 @@ fi
 TLS_DIR="$CONFIG/tls" KEYS_DIR="$CONFIG/tls-keys"
 [[ -z "${HSM_API_DOMAIN:-}" || ! -f "$TLS_DIR/server-domain.crt" || -f "$KEYS_DIR/server-domain.key" ]] \
   || die "有 $TLS_DIR/server-domain.crt 但沒有 $KEYS_DIR/server-domain.key：把網域憑證的私鑰放進去再跑一次"
+rc=0; "$HERE/check-admin-cert.sh" "$CONFIG" "${HSM_ADMIN_CERT:-server-ip}" || rc=$?
+case $rc in
+  0) ;;
+  2) die "主機沒有更動；換上在效期內的憑證再跑一次。閘道照常運作，但瀏覽器會擋後台" ;;
+  *) die "主機沒有更動；改好再跑一次，在那之前不要重建或重啟閘道，否則客戶 API 與後台會一起停" ;;
+esac
 
 # 這幾個資料夾在主機稽核的監看範圍內：已經存在就不再建，否則每次部署都會留下 success=no 的紀錄。
 # 755 不是保護用的權限，已存在時不再校正；祕密資料夾的 700 才要每次確認

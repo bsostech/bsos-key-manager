@@ -207,7 +207,7 @@ deploy/pki/pki.sh push <主機>            # 用 ssh 放上去，主機名稱是
 ```bash
 cd /opt/hsm/deploy
 cp .env.example .env
-chown root .env; chmod go-w .env     # host/install.sh、host/luna-install.sh 與 pki.sh push 以 root 載入它；它或部署資料夾 root 以外的人能寫，就不載入
+chown root .env; chmod go-w .env     # host/install.sh、host/luna-install.sh、host/check-admin-cert.sh 與 pki.sh push 以 root 載入它；它或部署資料夾 root 以外的人能寫，就不載入
 ```
 
 至少要填：
@@ -410,9 +410,9 @@ read -rsp 'SMTP 密碼（不需要認證就直接按 Enter）：' P && printf '%
 
 不用裝 `acl`（祕密只用擁有者與權限，見第 3 步）、`policycoreutils-python-utils`（SELinux 標籤用 `semodule` 載入，見「SELinux」）、`chrony`（用主機原本的校時服務，見「校時」）。
 
-`host/install.sh` 在改主機之前先檢查，不過就中止：`.env`、`.env` 實際所在的資料夾或部署資料夾的擁有者不是 root、或群組與其他人能寫（它以 root 執行 `.env` 的內容；群組是 root 或維運人員的群組都可以，錯誤訊息會印出修正的指令；再上層的資料夾不檢查，也要自己確認只有 root 能改）、找不到 `HSM_CLI` 的容器執行環境或 `HSM_COMPOSE` 不能用、`HSM_BLOCK_METADATA` 或 `HSM_HOST_AUDIT` 不是 `on`／`off`、`HSM_CONFIG`、`HSM_DATA` 或 `HSM_SECRETS_DIR` 不是絕對路徑、用了英數字與 `.` `_` `-` `/` 以外的字、不到兩層（例如 `/var`），或 `HSM_CONFIG` 與 `HSM_DATA` 是同一個資料夾、一個在另一個裡面（稽核規則與 SELinux 標籤直接寫這些路徑）、要擋中繼資料（含設了 `off` 但判斷在雲端）卻沒有 `/usr/sbin/nft`、要留主機稽核（`HSM_HOST_AUDIT` 預設 `on`）卻沒有稽核工具、有網域憑證卻沒有私鑰。其他的（時鐘沒同步、SELinux 標籤模組載入失敗、稽核規則沒生效、記憶體裡的祕密資料夾不在 `/run/hsm` 底下）印警告、繼續做完，最後再把所有警告與注意事項（例如 `HSM_HOST_AUDIT=off`）列一次；也都進 journald（`journalctl -t hsm-deploy`）。預期外的指令失敗照樣中止。
+`host/install.sh` 在改主機之前先檢查，不過就中止：`.env`、`.env` 實際所在的資料夾或部署資料夾的擁有者不是 root、或群組與其他人能寫（它以 root 執行 `.env` 的內容；群組是 root 或維運人員的群組都可以，錯誤訊息會印出修正的指令；再上層的資料夾不檢查，也要自己確認只有 root 能改）、找不到 `HSM_CLI` 的容器執行環境或 `HSM_COMPOSE` 不能用、`HSM_BLOCK_METADATA` 或 `HSM_HOST_AUDIT` 不是 `on`／`off`、`HSM_CONFIG`、`HSM_DATA` 或 `HSM_SECRETS_DIR` 不是絕對路徑、用了英數字與 `.` `_` `-` `/` 以外的字、不到兩層（例如 `/var`），或 `HSM_CONFIG` 與 `HSM_DATA` 是同一個資料夾、一個在另一個裡面（稽核規則與 SELinux 標籤直接寫這些路徑）、要擋中繼資料（含設了 `off` 但判斷在雲端）卻沒有 `/usr/sbin/nft`、要留主機稽核（`HSM_HOST_AUDIT` 預設 `on`）卻沒有稽核工具、有網域憑證卻沒有私鑰、後台另用一張憑證（`HSM_ADMIN_CERT`）而那張不能用（見「後台另用一張憑證」）。其他的（時鐘沒同步、SELinux 標籤模組載入失敗、稽核規則沒生效、記憶體裡的祕密資料夾不在 `/run/hsm` 底下）印警告、繼續做完，最後再把所有警告與注意事項（例如 `HSM_HOST_AUDIT=off`）列一次；也都進 journald（`journalctl -t hsm-deploy`）。預期外的指令失敗照樣中止。
 
-**這次改版之前部署的主機**：repo 或 `.env` 屬於別的帳號、或群組與其他人能寫的，要先改成只有 root 能改，否則 `host/install.sh`、`host/luna-install.sh` 與 `pki.sh push` 會停下來、不載入 `.env`。先確認內容沒有被別人改過，再執行（repo 在別處就換掉路徑；`.env` 是指到 repo 外面的符號連結時，那個檔案與它的資料夾也要改）：
+**這次改版之前部署的主機**：repo 或 `.env` 屬於別的帳號、或群組與其他人能寫的，要先改成只有 root 能改，否則 `host/install.sh`、`host/luna-install.sh`、`host/check-admin-cert.sh` 與 `pki.sh push` 會停下來、不載入 `.env`。先確認內容沒有被別人改過，再執行（repo 在別處就換掉路徑；`.env` 是指到 repo 外面的符號連結時，那個檔案與它的資料夾也要改）：
 
 ```bash
 chown -R root /opt/hsm/src; chmod -R go-w /opt/hsm/src
@@ -729,8 +729,22 @@ docker compose exec gateway nginx -t && docker compose exec gateway nginx -s rel
 
 用 IP 連時，後台預設跟客戶 API 共用 `server-ip.crt`。後台要用另一張（例如銀行 CA 發的）時：
 
-1. 憑證放 `tls/<名稱>.crt`（644），私鑰放 `tls-keys/<名稱>.key`（600，擁有者 uid 101）。憑證的 SAN 要有 `HSM_ADMIN_HOST` 的 IP。`pki.sh push` 只放 `server-ip`，這兩個檔自己放。
-2. `.env` 填 `HSM_ADMIN_CERT=<名稱>`，再 `docker compose up -d`（閘道與後端會重建）。
+1. 憑證放 `tls/<名稱>.crt`（644），私鑰放 `tls-keys/<名稱>.key`（600，擁有者 uid 101）。憑證的 SAN 要有 `HSM_ADMIN_HOST` 的 IP（檢查不看這一項）。`pki.sh push` 只放 `server-ip`，這兩個檔自己放。
+2. `.env` 填 `HSM_ADMIN_CERT=<名稱>`，先檢查再重建（閘道與後端會重建）。檢查沒過就不要重建：名稱打錯或私鑰沒放時 nginx 起不來，客戶 API 會跟後台一起停。
+
+```bash
+sudo /opt/hsm/deploy/host/check-admin-cert.sh && docker compose up -d
+```
+
+`check-admin-cert.sh` 看兩個檔都在、閘道讀得到、憑證與私鑰成對、在效期內，不符合就印出原因；它只讀檔案，不動閘道。結束碼 1 是閘道會起不來，2 是只有效期不對（過期或還沒生效）：閘道照常運作，但瀏覽器會擋後台。其他腳本也會先跑同一個檢查：
+
+| 腳本 | 閘道會起不來 | 只有效期不對 |
+|---|---|---|
+| `host/install.sh` | 改主機之前中止 | 改主機之前中止 |
+| `pki.sh push <主機>` | 改主機之前中止 | 警告，照常推送 |
+| `pki.sh revoke <名稱> <主機>` | 警告，照常撤銷 | 警告，照常撤銷 |
+
+撤銷不等後台憑證修好：主機上 `nginx -t` 過了才 reload，沒過會換回原本的檔案並回報撤銷清單沒有生效。
 
 客戶 API 仍出示 `server-ip.crt`。每日系統檢查多一項「後台憑證（用 IP 連）」。之後換新放上同樣的檔名就好，閘道會自己 reload。用網域連的後台仍用 `server-domain.crt`，不受影響。
 
