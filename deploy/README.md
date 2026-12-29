@@ -409,7 +409,7 @@ read -rsp 'SMTP 密碼（不需要認證就直接按 Enter）：' P && printf '%
 
 不用裝 `acl`（祕密只用擁有者與權限，見第 3 步）、`policycoreutils-python-utils`（SELinux 標籤用 `semodule` 載入，見「SELinux」）、`chrony`（用主機原本的校時服務，見「校時」）。
 
-`host/install.sh` 在改主機之前先檢查，不過就中止：找不到 `HSM_CLI` 的容器執行環境或 `HSM_COMPOSE` 不能用、`HSM_BLOCK_METADATA` 或 `HSM_HOST_AUDIT` 不是 `on`／`off`、`HSM_CONFIG`、`HSM_DATA` 或 `HSM_SECRETS_DIR` 不是絕對路徑、用了英數字與 `.` `_` `-` `/` 以外的字、不到兩層（例如 `/var`），或 `HSM_CONFIG` 與 `HSM_DATA` 是同一個資料夾、一個在另一個裡面（稽核規則與 SELinux 標籤直接寫這些路徑）、要擋中繼資料卻沒有 `/usr/sbin/nft`、要留主機稽核（`HSM_HOST_AUDIT` 預設 `on`）卻沒有稽核工具、有網域憑證卻沒有私鑰。其他的（時鐘沒同步、SELinux 標籤模組載入失敗、稽核規則沒生效、記憶體裡的祕密資料夾不在 `/run/hsm` 底下）印警告、繼續做完，最後再把所有警告與注意事項（例如 `HSM_HOST_AUDIT=off`）列一次；也都進 journald（`journalctl -t hsm-deploy`）。預期外的指令失敗照樣中止。
+`host/install.sh` 在改主機之前先檢查，不過就中止：找不到 `HSM_CLI` 的容器執行環境或 `HSM_COMPOSE` 不能用、`HSM_BLOCK_METADATA` 或 `HSM_HOST_AUDIT` 不是 `on`／`off`、`HSM_CONFIG`、`HSM_DATA` 或 `HSM_SECRETS_DIR` 不是絕對路徑、用了英數字與 `.` `_` `-` `/` 以外的字、不到兩層（例如 `/var`），或 `HSM_CONFIG` 與 `HSM_DATA` 是同一個資料夾、一個在另一個裡面（稽核規則與 SELinux 標籤直接寫這些路徑）、要擋中繼資料（含設了 `off` 但判斷在雲端）卻沒有 `/usr/sbin/nft`、要留主機稽核（`HSM_HOST_AUDIT` 預設 `on`）卻沒有稽核工具、有網域憑證卻沒有私鑰。其他的（時鐘沒同步、SELinux 標籤模組載入失敗、稽核規則沒生效、記憶體裡的祕密資料夾不在 `/run/hsm` 底下）印警告、繼續做完，最後再把所有警告與注意事項（例如 `HSM_HOST_AUDIT=off`）列一次；也都進 journald（`journalctl -t hsm-deploy`）。預期外的指令失敗照樣中止。
 
 **這次改版之前部署的主機**：舊的設定照樣能用，不整理也可以。要整理成新的做法：祕密檔照「祕密」表 `chown root:<群組>`，有 `setfacl` 的話再 `setfacl -b` 拿掉舊的 ACL；之前用 `semanage fcontext` 加的標籤規則留著無妨，要拿掉的話（有裝 `semanage` 才需要）`semanage fcontext -d '/opt/hsm/config(/.*)?'`、`semanage fcontext -d '/opt/hsm/data(/.*)?'`。
 
@@ -451,7 +451,11 @@ HSM 也指向同一個來源；HSM 不是自己管的時候，它的時間由對
 
 在雲端主機上，中繼資料位址（`169.254.169.254`）拿得到主機的身分權杖；容器被攻破時不該拿得到。參考做法：`host/install.sh` 用 nftables 擋下容器往這個位址的連線（`host/block-metadata.nft`），並讓容器執行環境在規則載入後才啟動（規則沒載入，Docker／`podman-restart` 就不啟動）。找不到 `/usr/sbin/nft` 時 `host/install.sh` 直接中止。
 
-不在雲端就不需要：`.env` 設 `HSM_BLOCK_METADATA=off`，`host/install.sh` 就不裝這段，之前裝過的（`hsm-block-metadata.service`、容器執行環境的 `hsm-metadata.conf`、nftables 的 `hsm_metadata` 表）也一起拿掉，也不需要 nftables。
+不在雲端就不需要：`.env` 設 `HSM_BLOCK_METADATA=off`，`host/install.sh` 確認主機連不到這個位址後就不裝這段，之前裝過的（`hsm-block-metadata.service`、容器執行環境的 `hsm-metadata.conf`、nftables 的 `hsm_metadata` 表）也一起拿掉，也不需要 nftables。
+
+設了 `off` 但主機連得到這個位址時，`host/install.sh` 當作在雲端，照樣擋，並印出原因（結束前的注意事項會再列一次）。判斷方式是從主機對 `http://169.254.169.254/` 送一次要求，收到任何 HTTP 回應都算，AWS（含只開 IMDSv2）、GCP、Azure 都適用；最多等 3 秒，沒有網路時不會卡住。設 `on`（預設）時直接擋，不做這個判斷。
+
+判斷只看執行當下主機自己連不連得到。中繼資料服務當時是關的，或主機防火牆擋了主機自己的連線時，會判斷成不在雲端，所以雲端主機不要設 `off`。
 
 ### SELinux
 

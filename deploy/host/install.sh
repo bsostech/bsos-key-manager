@@ -19,7 +19,21 @@ ${HSM_COMPOSE:-docker compose} version >/dev/null 2>&1 || die "${HSM_COMPOSE:-do
 BLOCK_METADATA="${HSM_BLOCK_METADATA:-on}" HOST_AUDIT="${HSM_HOST_AUDIT:-on}"
 [[ "$BLOCK_METADATA" == on || "$BLOCK_METADATA" == off ]] || die ".env 的 HSM_BLOCK_METADATA 只能是 on 或 off（現在是 ${BLOCK_METADATA}）"
 [[ "$HOST_AUDIT" == on || "$HOST_AUDIT" == off ]] || die ".env 的 HSM_HOST_AUDIT 只能是 on 或 off（現在是 ${HOST_AUDIT}）"
-[[ "$BLOCK_METADATA" == off || -x /usr/sbin/nft ]] || die "找不到 /usr/sbin/nft：雲端主機要用它擋容器連中繼資料位址，先裝 nftables；不在雲端的主機在 .env 設 HSM_BLOCK_METADATA=off"
+# 設 off 時確認主機真的不在雲端：連得到中繼資料位址就照樣擋。設 on 本來就會擋，不用判斷。
+# 只送一次要求，AWS、GCP、Azure 都涵蓋：帶 GCP 與 Azure 要的標頭；收到任何 HTTP 回應都算（AWS 只開 IMDSv2 時沒帶權杖回 401）。
+# 用 bash 的 /dev/tcp：不用另外裝 curl，也不會走 http_proxy（代理伺服器的回應會誤判）。沒有路由時馬上失敗，封包被丟掉時最多等 3 秒
+in_cloud() {
+  timeout 3 bash -c '
+    exec 3<>/dev/tcp/169.254.169.254/80 || exit 1
+    printf "GET / HTTP/1.1\r\nHost: 169.254.169.254\r\nMetadata-Flavor: Google\r\nMetadata: true\r\nConnection: close\r\n\r\n" >&3
+    IFS= read -r status <&3 && [[ "$status" == HTTP/* ]]' 2>/dev/null
+}
+NFT_HINT="不在雲端的主機在 .env 設 HSM_BLOCK_METADATA=off"
+if [[ "$BLOCK_METADATA" == off ]] && in_cloud; then
+  BLOCK_METADATA=on NFT_HINT="這台主機連得到這個位址，設 HSM_BLOCK_METADATA=off 也照樣要擋"
+  note ".env 設了 HSM_BLOCK_METADATA=off，但這台主機連得到雲端的中繼資料位址（169.254.169.254），當作在雲端：照樣擋容器連這個位址"
+fi
+[[ "$BLOCK_METADATA" == off || -x /usr/sbin/nft ]] || die "找不到 /usr/sbin/nft：雲端主機要用它擋容器連中繼資料位址，先裝 nftables；${NFT_HINT}"
 [[ "$HOST_AUDIT" == off ]] || { [[ -d /etc/audit/rules.d ]] && command -v augenrules >/dev/null && command -v auditctl >/dev/null; } \
   || die "沒有主機稽核的工具（/etc/audit/rules.d、augenrules、auditctl）：RHEL 10 裝 audit-rules、Ubuntu 裝 auditd；主機的基準設定已經監看設定與祕密的異動時，在 .env 設 HSM_HOST_AUDIT=off"
 # 設定與資料的資料夾，預設跟 compose 相同。稽核規則與 SELinux 標籤寫實際路徑（符號連結本身監看、標籤不到裡面的檔案）。
@@ -155,7 +169,7 @@ fi
   || warn "主機時鐘沒有跟 NTP 同步（timedatectl 的 NTPSynchronized 不是 yes）：確認校時服務在跑、連得到 NTP 來源（deploy/README.md「校時」）；部署繼續"
 
 if [[ "$BLOCK_METADATA" == off ]]; then
-  # 不在雲端：不擋，之前裝過的拿掉。先拿掉容器執行環境的相依再停服務，否則停服務會連帶停掉容器執行環境
+  # 設 off 而且連不到中繼資料位址：不擋，之前裝過的拿掉。先拿掉容器執行環境的相依再停服務，否則停服務會連帶停掉容器執行環境
   for unit in docker.service podman-restart.service; do rm -f "/etc/systemd/system/$unit.d/hsm-metadata.conf"; done
   systemctl daemon-reload
   systemctl disable --now hsm-block-metadata.service >/dev/null 2>&1 || true
