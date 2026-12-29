@@ -53,9 +53,19 @@ check "打不到後台頁面"               404 NOT_FOUND "${CERT[@]}" $API/
 echo "== 後台（用 IP 連）"
 check "不帶憑證開後台頁面"           200 '<div id="root">' $ADMIN/
 check "客戶 API 文件"               200 '' $ADMIN/docs/institution-api.html
+# 後端送的頁面只防嵌入，頁面自己的 CSP 在 index.html；換成 API 的 default-src 'none' 整頁會壞
+if curl -s -o /dev/null -D - --cacert server-ca.pem "${D[@]}" $ADMIN/ | grep -qi "^content-security-policy: frame-ancestors 'none'"; then
+  echo "ok    後台頁面的 CSP"; else echo "FAIL  後台頁面的 CSP 不是 frame-ancestors 'none'"; fail=1; fi
 check "後台 API（未登入）"           401 '' -H "X-Custody-Admin: 1" $ADMIN/admin/session
 check "打不到 /v1"                  404 '' "${CERT[@]}" -H "X-API-Key: $K" $ADMIN/v1/ping
 check "打不到 /actuator"            404 '' $ADMIN/actuator/health
+# 帶 ; 的路徑：nginx 不認、後端會忽略 ; 之後的部分，不能因此繞過上面的 404 與 /admin/ 的限速
+check "打不到 /actuator（帶 ;）"     404 '' $ADMIN/actuator\;x/health
+check "打不到 /v1（帶 ;）"           404 '' $ADMIN/v1\;x/ping
+check "後台 API 帶 ; 不轉後端"       404 '' -H "X-Custody-Admin: 1" $ADMIN/admin\;x/session
+# 帶 ; 再用 %2f 跳回靜態路徑：閘道正規化成 /docs/x，後端看到的卻是 ; 前面的路徑
+check "帶 ;%2f 打不到 /actuator"     404 '' --path-as-is "$ADMIN/actuator/health;%2f..%2f..%2fdocs%2fx"
+check "帶 ;%2f 不繞過後台限速"       404 '' --path-as-is -H "X-Custody-Admin: 1" "$ADMIN/admin/session;%2f..%2f..%2fassets%2fx"
 check "Host 不在白名單"              421 '' -H "Host: evil.example:$ADMIN_PORT" $ADMIN/
 check "不送 source map"             404 '' $ADMIN/assets/x.js.map
 

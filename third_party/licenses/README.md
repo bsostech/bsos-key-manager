@@ -1,6 +1,6 @@
 # 從上游取來的授權全文
 
-有些套件的發布檔（jar、npm 套件）裡沒有附授權檔。這裡放的是從各套件的上游原始碼取來的原文，`tools/notices/notices.py` 產生 `NOTICES-*.txt` 時會併進去。`shadcn-LICENSE.txt` 例外：shadcn/ui 的程式是複製進 repo 的，不是相依套件，不經過那支腳本，由前端的映像檔直接帶著。
+有些套件的發布檔（jar、npm 套件）裡沒有附授權檔。這裡放的是從各套件的上游原始碼取來的原文，`tools/notices/notices.py` 產生 `NOTICES-*.txt` 時會併進去。`shadcn-LICENSE.txt` 例外：shadcn/ui 的程式是複製進 repo 的，不是相依套件，不經過那支腳本，由後端的映像檔直接帶著。
 
 | 檔案 | 套件 | 來源 |
 |---|---|---|

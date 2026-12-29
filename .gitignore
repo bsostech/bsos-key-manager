@@ -1,5 +1,7 @@
 # 依賴與建置產物
 node_modules
+# 後端映像檔建置時才放進去的後台頁面（backend/Dockerfile）
+backend/src/main/resources/console
 dist
 dist-ssr
 *.zip

@@ -8,11 +8,7 @@ services:
       context: ${HSM_SRC:-..}/backend
       additional_contexts:
         repo: ${HSM_SRC:-..}
-  frontend:
-    build:
-      context: ${HSM_SRC:-..}/frontend
-      additional_contexts:
-        repo: ${HSM_SRC:-..}
+        frontend: ${HSM_SRC:-..}/frontend
   migrate:
     build:
       context: ${HSM_SRC:-..}

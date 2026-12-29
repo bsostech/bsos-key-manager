@@ -26,7 +26,7 @@ function noDemoInProd(): Plugin {
 }
 
 // 後台頁面的 CSP：只在 prod 建置時加進 index.html（開發伺服器要內嵌腳本做熱更新，加了會壞）。
-// meta 不支援 frame-ancestors，防嵌入要由提供頁面的閘道加 X-Frame-Options 或 CSP 標頭。
+// meta 不支援 frame-ancestors，防嵌入由提供頁面的後端加 X-Frame-Options 與 CSP 標頭（backend 的 web/ConsolePages）。
 // 樣式放行 inline：元件的 style 屬性（彈出層定位等）與通知元件（sonner）執行期插入的 <style> 都需要；腳本仍只准本站。字型放行 data:：建置時把小的字型檔內嵌成 data URL。
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
 function cspInProd(): Plugin {

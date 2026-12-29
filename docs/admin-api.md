@@ -10,7 +10,7 @@
 - 所有回應附 `Cache-Control: no-store`。
 - 錯誤格式：`{"error":{"code":"…","message":"…"},"requestId":"req_…"}`；鎖定時另有 `lockedUntil`（ISO 8601）。每個回應（成功或失敗）都帶 `X-Request-Id` 標頭（閘道自己擋下的除外：限速的 429 見下面的錯誤碼表，來源 IP 不在名單的 403 與 Host 不符的 421 見 `deploy/README.md`「閘道」），和錯誤本文的 `requestId`、服務日誌每一行前面的 `[req_…]` 是同一個；不在請求裡的日誌（啟動、排程）前面是空的 `[]`。
 - 非預期的錯誤一律回 `500 INTERNAL_ERROR`，訊息固定是「系統內部錯誤」，不帶堆疊或內部訊息，細節只進服務日誌（以 `requestId` 對照）；路徑不存在回 `404 NOT_FOUND`、方法不對回 `405 METHOD_NOT_ALLOWED`，格式相同。
-- 所有回應（後台與客戶 API）附 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Strict-Transport-Security`、`Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`。後台頁面本身的 CSP 在前端 prod 建置時加進 `index.html`；meta 不支援 `frame-ancestors`，提供頁面的閘道要另加 `X-Frame-Options` 或 CSP 標頭。
+- 所有回應（後台與客戶 API）附 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Strict-Transport-Security`、`Referrer-Policy: no-referrer`、`Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`。後台頁面與客戶 API 文件的靜態檔也由後端送，CSP 只有 `frame-ancestors 'none'`：後台頁面本身的 CSP 在前端 prod 建置時加進 `index.html`（meta 不支援 `frame-ancestors`），客戶 API 文件有內嵌的樣式與程式。
 - 登入狀態失效（`UNAUTHENTICATED`、`SESSION_EXPIRED`、`SESSION_IP_CHANGED`）的回應不清瀏覽器上的 cookie：回應可能是上一次登入留在路上的請求晚到，這時清掉的會是新登入的 cookie。失效的 cookie 留著沒有作用，下次登入會換掉；只有 `POST /admin/logout` 會清。前端收到這三種回應（與 `ACCOUNT_LOCKED`）時，也只在請求是這一次登入送出的才回到登入頁。
 - 已登入的請求每次都算一次活動，閒置 15 分鐘自動登出。不算活動的只有兩種，照樣檢查登入、來源 IP 與閒置：`GET /admin/system-health`，以及帶 `X-Custody-Background: 1` 的客戶列表讀取（`GET /admin/institutions`、`GET /admin/institutions/details`；後台停在客戶管理時每 60 秒背景重抓）。這個標頭只在這兩支 `GET` 有效，其他端點或其他方法帶了照樣算活動；它只會讓登入狀態更早失效，不需要另外授權。背景讀取遇到閒置逾時一樣回 `401 SESSION_EXPIRED`。
 
