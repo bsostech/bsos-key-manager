@@ -194,6 +194,9 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # 跟後端一樣自己掛 tmpfs，RHEL 系的 Podman 就不會把主機的 rhsm 放進來（migrate 不是唯讀，但 rhsm 會被啟動時的祕密檢查擋下）
+    tmpfs:
+      - /run/secrets:mode=0755
     logging:
       driver: ${HSM_LOG_DRIVER:-journald}
       options:
