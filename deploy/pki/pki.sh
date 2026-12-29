@@ -231,9 +231,10 @@ cmd_revoke() {
     remote_target "$host"
     after="接著放上 ${host} 的 ${REMOTE_CONFIG}/tls/，$(remote_reload_note)"
     where=("$(remote_config_line)")
-    # 會接著 push，extra/ 有不合格的 CA 也先列出來
+    # 會接著 push，extra/ 與後台憑證的問題也先列出來。後台憑證有問題不擋撤銷：主機上 nginx -t 過了才 reload，沒過會換回舊檔並回報
+    check_remote_admin "$host" warn
     check_extra
-    while IFS= read -r line; do where+=("$line"); done < <(extra_skipped_lines)
+    while IFS= read -r line; do where+=("$line"); done < <(warning_lines)
   fi
   confirm "撤銷客戶端憑證 ${name}：$(cert_line "$crt")" \
     "重產撤銷清單（會要 client-ca 的私鑰密碼，有效 ${CLIENT_CRL_DAYS} 天），${after}" \
@@ -319,11 +320,17 @@ extra_crl_lines() {
 # openssl 印的日期（例如 Jan  1 00:00:00 2027 GMT）換成秒數：GNU date 與 macOS 的 date 寫法不同
 to_epoch() { date -u -d "$1" +%s 2>/dev/null || date -u -j -f '%b %e %T %Y %Z' "$1" +%s; }
 
-# extra_problem <.pem>：這個 CA 不能放進信任清單時印出原因，合格就什麼都不印。
+# 這份撤銷清單（檔案裡的第一份）還沒過期
+crl_fresh() {
+  local until; until="$(to_epoch "$(openssl crl -in "$1" -noout -nextupdate | cut -d= -f2)" 2>/dev/null)" || return 1
+  (( until > $(date -u +%s) ))
+}
+
+# extra_problem <.pem>：不符合「一張 CA 配一份撤銷清單」時印出原因，合格就什麼都不印。
 # .pem 只有一張 CA 憑證（CA:TRUE），有同名的 .crl，那份 .crl 只有一份、由這張 CA 簽、還沒過期。
 # 一個 .pem 只收一張：閘道對鏈上每個 CA 都要撤銷清單，根 CA 與中繼 CA 分成兩組檔案放，才能一對一檢查
 extra_problem() {
-  local p="$1" c="${1%.pem}.crl" n text next until
+  local p="$1" c="${1%.pem}.crl" n text
   n="$(grep -c -- '-----BEGIN' "$p" || true)"
   [[ "$n" == 1 ]] && grep -q -- '-----BEGIN CERTIFICATE-----' "$p" \
     || { echo "${p} 要剛好一張 CA 憑證（現在有 ${n} 個 PEM 區塊）；根 CA 與中繼 CA 各放一個 .pem，各配一個 .crl"; return; }
@@ -333,40 +340,88 @@ extra_problem() {
   n="$(grep -c -- '-----BEGIN' "$c" || true)"
   [[ "$n" == 1 ]] || { echo "${c} 要剛好一份撤銷清單（現在有 ${n} 個 PEM 區塊）"; return; }
   openssl crl -in "$c" -CAfile "$p" -noout >/dev/null 2>&1 || { echo "${c} 讀不出來，或不是 $(basename "$p") 這張 CA 簽的"; return; }
-  next="$(openssl crl -in "$c" -noout -nextupdate | cut -d= -f2)"
-  until="$(to_epoch "$next" 2>/dev/null)" || until=0
-  (( until > $(date -u +%s) )) || echo "${c} 已經過期（下次更新 ${next}），閘道會擋下這個 CA 發的所有憑證；向對方拿新的撤銷清單"
+  crl_fresh "$c" || echo "${c} 已經過期（下次更新 $(openssl crl -in "$c" -noout -nextupdate | cut -d= -f2)），閘道會擋下這個 CA 發的所有憑證；向對方拿新的撤銷清單"
 }
 
-# 推送前逐一檢查 extra/，合格的放進 EXTRA_PEMS、EXTRA_CRLS。有不合格的（含對不上 .pem 的 .crl）：
-# 只信任 extra/ 時信任清單全靠它，拒絕推送，也不能一個 CA 都沒有；信任自建 client-ca 時只略過那一個，原因放進 EXTRA_SKIPPED，
-# 其他照推：一家客戶的撤銷清單過期，不能擋住別家的撤銷
-EXTRA_PEMS=() EXTRA_CRLS=() EXTRA_SKIPPED=()
+# pem_split <檔案> <資料夾>：每個 PEM 區塊各存一個檔
+pem_split() { mkdir -p "$2"; awk -v d="$2" '/-----BEGIN /{f=d "/" ++i} f{print > f} /-----END /{close(f); f=""}' "$1"; }
+
+# extra_usable <.pem>：沒有照「一張配一份」放、但閘道收得下的（例如根 CA 與中繼 CA 放同一個檔）。
+# 每個區塊都要是 CA 憑證，至少一張在 extra/ 的某個 .crl 裡有它簽、還沒過期的撤銷清單；一張都沒有的話閘道本來就會擋。
+# 用到的 .crl 放進 USABLE_CRLS，沒有可用撤銷清單的 CA 放進 USABLE_LACKING
+USABLE_CRLS=() USABLE_LACKING=()
+extra_usable() {
+  local tmp ca c b text found good=0
+  USABLE_CRLS=() USABLE_LACKING=()
+  tmp="$(mktemp -d)"; CLEANUP+=("$tmp")
+  pem_split "$1" "$tmp/ca"
+  for c in "$ROOT"/extra/*.crl; do
+    [[ -f "$c" ]] || continue
+    pem_split "$c" "$tmp/crl/$(basename "$c")"
+    # 有一份讀不出來，閘道就整個檔都讀不了
+    for b in "$tmp/crl/$(basename "$c")"/*; do
+      openssl crl -in "$b" -noout >/dev/null 2>&1 || { rm -rf "$tmp/crl/$(basename "$c")"; break; }
+    done
+  done
+  for ca in "$tmp/ca"/*; do
+    text="$(openssl x509 -in "$ca" -noout -text 2>/dev/null || true)"
+    [[ "$text" == *CA:TRUE* ]] || return 1
+    found=0
+    for b in "$tmp/crl"/*/*; do
+      [[ -f "$b" ]] && openssl crl -in "$b" -CAfile "$ca" -noout >/dev/null 2>&1 && crl_fresh "$b" || continue
+      found=1; USABLE_CRLS+=("$ROOT/extra/$(basename "$(dirname "$b")")")
+    done
+    if (( found )); then good=1; else USABLE_LACKING+=("$(openssl x509 -in "$ca" -noout -subject | sed 's/^subject=//')"); fi
+  done
+  (( good ))
+}
+
+# 推送前逐一檢查 extra/，要推的放進 EXTRA_PEMS、EXTRA_CRLS。有不合格的（含對不上 .pem 的 .crl）：
+# 只信任 extra/ 時信任清單全靠它，拒絕推送，也不能一個 CA 都沒有。信任自建 client-ca 時：閘道收得下的照舊放進去、記在 EXTRA_WARNED，
+# 不然推出去就把連得進來的客戶斷線；閘道本來就會擋的略過、記在 EXTRA_SKIPPED。其他照推：一家客戶的撤銷清單過期，不能擋住別家的撤銷
+EXTRA_PEMS=() EXTRA_CRLS=() EXTRA_SKIPPED=() EXTRA_WARNED=()
+add_crl() { local c; for c in ${EXTRA_CRLS[@]+"${EXTRA_CRLS[@]}"}; do [[ "$c" != "$1" ]] || return 0; done; EXTRA_CRLS+=("$1"); }
 check_extra() {
-  local f why
-  EXTRA_PEMS=() EXTRA_CRLS=() EXTRA_SKIPPED=()
+  local f c why
+  EXTRA_PEMS=() EXTRA_CRLS=() EXTRA_SKIPPED=() EXTRA_WARNED=()
   if self_ca_off; then
     compgen -G "$ROOT/extra/*.pem" >/dev/null || die "已設定不信任自建 client-ca，但 ${ROOT}/extra/ 沒有任何 .pem，信任清單會是空的，拒絕推送"
   fi
-  for f in "$ROOT"/extra/*.crl "$ROOT"/extra/*.pem; do
+  for f in "$ROOT"/extra/*.pem; do
     [[ -f "$f" ]] || continue
-    why=""
-    if [[ "$f" == *.pem ]]; then why="$(extra_problem "$f")"
-    elif [[ ! -f "${f%.crl}.pem" ]]; then why="${f} 沒有同名的 CA 憑證 $(basename "${f%.crl}").pem"
-    fi
-    if [[ -n "$why" ]]; then
-      if self_ca_off; then die "${why}，拒絕推送"; fi
+    why="$(extra_problem "$f")"
+    if [[ -z "$why" ]]; then
+      EXTRA_PEMS+=("$f"); add_crl "${f%.pem}.crl"
+    elif self_ca_off; then
+      die "${why}，拒絕推送"
+    elif extra_usable "$f"; then
+      EXTRA_PEMS+=("$f"); for c in "${USABLE_CRLS[@]}"; do add_crl "$c"; done
+      EXTRA_WARNED+=("$why")
+      for c in ${USABLE_LACKING[@]+"${USABLE_LACKING[@]}"}; do EXTRA_WARNED+=("  其中「${c}」沒有可用的撤銷清單（沒有或已過期），閘道會擋下經過它的憑證"); done
+    else
       EXTRA_SKIPPED+=("$why")
-    elif [[ "$f" == *.pem ]]; then
-      EXTRA_PEMS+=("$f"); EXTRA_CRLS+=("${f%.pem}.crl")
     fi
   done
+  # 對不上 .pem 的 .crl；上面的合併檔用到的不算
+  for f in "$ROOT"/extra/*.crl; do
+    [[ -f "$f" && ! -f "${f%.crl}.pem" ]] || continue
+    for c in ${EXTRA_CRLS[@]+"${EXTRA_CRLS[@]}"}; do [[ "$c" != "$f" ]] || continue 2; done
+    why="${f} 沒有同名的 CA 憑證 $(basename "${f%.crl}").pem"
+    if self_ca_off; then die "${why}，拒絕推送"; fi
+    EXTRA_SKIPPED+=("$why")
+  done
 }
-# 確認畫面與推送結果共用：略過了哪些、會怎樣
-extra_skipped_lines() {
-  (( ${#EXTRA_SKIPPED[@]} )) || return 0
-  echo "extra/ 有 ${#EXTRA_SKIPPED[@]} 個不合格，不放進信任清單；這些 CA 發的憑證連不進來，改好再 push 一次："
-  printf '  %s\n' "${EXTRA_SKIPPED[@]}"
+# 確認畫面與推送結果共用：extra/ 略過了哪些、照舊放進去但要拆檔的，以及後台憑證的問題
+warning_lines() {
+  if (( ${#EXTRA_SKIPPED[@]} )); then
+    echo "警告：extra/ 有 ${#EXTRA_SKIPPED[@]} 個不合格，不放進信任清單；這些 CA 與它們往下的中繼 CA 發的憑證都連不進來，改好再 push 一次："
+    printf '  %s\n' "${EXTRA_SKIPPED[@]}"
+  fi
+  if (( ${#EXTRA_WARNED[@]} )); then
+    echo "警告：extra/ 有檔案沒有照「一個 .pem 一張 CA、同名的 .crl 一份撤銷清單」放，閘道收得下，這次照舊放進信任清單；請拆開："
+    printf '  %s\n' "${EXTRA_WARNED[@]}"
+  fi
+  [[ -z "$ADMIN_WARNING" ]] || echo "警告：${ADMIN_WARNING}"
 }
 
 # ssh 只用一般的設定，連線方式由 ~/.ssh/config 決定；共用一條連線，金鑰有密碼的話只問一次
@@ -397,9 +452,8 @@ denv() {
 
 # 問主機要寫到哪裡：有 .env 就照它的 HSM_CONFIG（沒填跟 compose 一樣用 /opt/hsm/config），還沒有 .env 時用預設位置。
 # 也先確認 sudo 不用密碼：要密碼時 sudo test 會失敗，不能當成「還沒有 .env」。有任何問題就停，什麼都不改。
-# 後台另用一張憑證（HSM_ADMIN_CERT）時也先檢查那張能不能用（host/check-admin-cert.sh）。
-# 設定 REMOTE_CONFIG（設定資料夾）與 REMOTE_ENV（1＝已有 .env）
-REMOTE_CONFIG="" REMOTE_ENV=""
+# 設定 REMOTE_CONFIG（設定資料夾）、REMOTE_ENV（1＝已有 .env）與 REMOTE_ADMIN（.env 的 HSM_ADMIN_CERT）
+REMOTE_CONFIG="" REMOTE_ENV="" REMOTE_ADMIN=""
 remote_target() {
   [[ -z "$REMOTE_CONFIG" ]] || return 0
   ssh_open "$1"
@@ -424,14 +478,31 @@ REMOTE
   esac
   # 路徑會放進遠端指令，只收單純的絕對路徑
   [[ "$path" =~ ^/[A-Za-z0-9._/-]*$ ]] || die "${1} 的 ${DEPLOY_DIR}/.env 裡 HSM_CONFIG 要是絕對路徑，而且只能有英數與 . _ - /：${path}"
-  # 後台另用一張憑證時，那張不能用的話閘道下次啟動就起不來；server-ip 由 push 自己放，不看主機上舊的那張
-  if [[ "$kind" == env && "$admin" != server-ip ]]; then
-    [[ "$admin" =~ ^[A-Za-z0-9._-]+$ ]] || die "${1} 的 ${DEPLOY_DIR}/.env 裡 HSM_ADMIN_CERT 只能有英數與 . _ -：${admin}。什麼都沒有改"
-    ssh "${SO[@]}" "$1" "sudo -n bash -s -- '${path}' '${admin}'" < "$HERE/../host/check-admin-cert.sh" \
-      || die "${1} 的後台憑證檢查沒過（原因見上面），什麼都沒有改"
-  fi
-  REMOTE_CONFIG="$path"
+  REMOTE_CONFIG="$path" REMOTE_ADMIN="${admin:-server-ip}"
   if [[ "$kind" == env ]]; then REMOTE_ENV=1; else REMOTE_ENV=0; fi
+}
+# check_remote_admin <主機> stop|warn：後台另用一張憑證時，檢查主機上那張能不能用（host/check-admin-cert.sh），先呼叫 remote_target。
+# 效期不對不影響閘道，一律只警告；其他問題閘道下次啟動會起不來，stop 時中止、warn 時也只警告。警告放進 ADMIN_WARNING。
+# server-ip 由 push 自己放，不看主機上舊的那張。只檢查一次：revoke 檢查過，接著的 push 不再擋
+ADMIN_CHECKED="" ADMIN_WARNING=""
+check_remote_admin() {
+  [[ -z "$ADMIN_CHECKED" ]] || return 0
+  ADMIN_CHECKED=1
+  [[ "$REMOTE_ENV" == 1 && "$REMOTE_ADMIN" != server-ip ]] || return 0
+  local why rc=0
+  if [[ "$REMOTE_ADMIN" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    why="$(ssh "${SO[@]}" "$1" "sudo -n bash -s -- '${REMOTE_CONFIG}' '${REMOTE_ADMIN}'" 2>&1 < "$HERE/../host/check-admin-cert.sh")" || rc=$?
+    why="${why#錯誤：}"
+  else
+    why="${DEPLOY_DIR}/.env 的 HSM_ADMIN_CERT 只能有英數與 . _ -：${REMOTE_ADMIN}" rc=1
+  fi
+  case $rc in
+    0) return 0 ;;
+    2) ADMIN_WARNING="${why}。閘道照常運作，但瀏覽器會擋後台，要換一張" ;;
+    255) die "連不上 ${1}（ssh 失敗：${why}），什麼都沒有改" ;;
+    *) [[ "$2" == warn ]] || die "${1} 的${why}。閘道下次啟動會起不來，什麼都沒有改"
+       ADMIN_WARNING="${why}。閘道下次啟動會起不來，客戶 API 會跟後台一起停，改好之前不要重建或重啟閘道" ;;
+  esac
 }
 remote_config_line() {
   if [[ "$REMOTE_ENV" == 1 ]]; then echo "主機的設定資料夾：${REMOTE_CONFIG}（${DEPLOY_DIR}/.env 的 HSM_CONFIG）"
@@ -475,21 +546,22 @@ cmd_push() {
     mkdir -p "$out/tls" "$out/tls-keys"; cp -p "$stage"/tls/* "$out/tls/"
     if (( has_key )); then cp -p "$stage"/tls-keys/* "$out/tls-keys/"; fi
     audit "push --out $out"
-    extra_skipped_lines >&2
+    warning_lines >&2
     echo "已整理到 ${out}/tls 與 ${out}/tls-keys，交給有主機權限的維運人員放進主機設定資料夾（.env 的 HSM_CONFIG，預設 /opt/hsm/config）底下同名的資料夾（步驟見 deploy/pki/README.md）"
     return
   fi
   remote_target "$host"
+  check_remote_admin "$host" stop
   local C="$REMOTE_CONFIG"
   if [[ $CONFIRMED == 0 ]]; then
     local srv="（沒有）"; [[ -f "$stage/tls/server-ip.crt" ]] && srv="$(cert_line "$stage/tls/server-ip.crt")"
     local trusted=() crl_lines=() line
     while IFS= read -r line; do trusted+=("  ${line#subject=}"); done < <(pem_each "$stage/tls/client-ca.pem" openssl x509 -noout -subject)
     while IFS= read -r line; do crl_lines+=("  ${line}"); done < <(crl_summary)
-    local skipped=()
-    while IFS= read -r line; do skipped+=("$line"); done < <(extra_skipped_lines)
+    local warnings=()
+    while IFS= read -r line; do warnings+=("$line"); done < <(warning_lines)
     confirm "$(remote_config_line)" \
-      ${skipped[@]+"${skipped[@]}"} \
+      ${warnings[@]+"${warnings[@]}"} \
       "放上 ${host} 的 ${C}/tls/：$(cd "$stage/tls" && echo *)" \
       "放上 ${host} 的 ${C}/tls-keys/：$( (( has_key )) && echo server-ip.key || echo （沒有）)" \
       "伺服器憑證：${srv}" \
@@ -561,7 +633,7 @@ REMOTE
   local result
   case $rc in 0) result=ok ;; 2) result=gateway-not-running ;; *) result="failed(exit $rc)" ;; esac
   audit "push $host config=$C result=$result crl-sha256=$crl_sha crl-next-update=$(crl_summary | paste -sd ' ' -)"
-  [[ $rc != 0 && $rc != 2 ]] || extra_skipped_lines >&2
+  warning_lines >&2
   case $rc in
     0) echo "已放上 ${host} 的 ${C}；撤銷清單下次更新："; crl_summary | sed 's/^/  /' ;;
     2) echo "pki.sh：已放上 ${host} 的 ${C}，但閘道沒有在執行，還沒 reload；閘道啟動時會讀到（結束碼 2）" >&2; exit 2 ;;

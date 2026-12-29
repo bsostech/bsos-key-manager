@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# install.sh 處理祕密資料夾的測試，以及它、luna-install.sh、pki.sh push 以 root 載入 .env 之前的權限檢查。
+# install.sh 處理祕密資料夾的測試，以及它、luna-install.sh、check-admin-cert.sh、pki.sh push 以 root 載入 .env 之前的權限檢查。
 # 這幾支都要 root、會改主機，所以在用完就刪的容器裡跑：要 Docker 或 Podman（HSM_CLI=podman）。
 # systemctl、auditctl、semodule 等換成假的指令，只驗腳本寫了什麼、停在哪裡；規則在真的主機上有沒有生效要另外驗。
 # 用法：deploy/host/test-setup.sh；全部通過回 0
@@ -119,6 +119,7 @@ check "連結與它指到的檔案都沒有動" test -L $S/PIN -a -f /srv/hsm/pi
 echo "== .env 的擁有者與權限：不符合就不載入"
 CA=/tmp/pki; mkdir -p "$CA/client-ca"; echo test > "$CA/client-ca/ca.crt"; echo test > "$CA/client-ca/crl.pem"
 luna() { "$D/host/luna-install.sh" /tmp/none; }    # 載入 .env 之後就因為沒有安裝檔而停
+admin_cert() { "$D/host/check-admin-cert.sh"; }    # 沒設 HSM_ADMIN_CERT：載入 .env 之後沒有要檢查的，回 0
 push() { HSM_PKI_DIR="$CA" HSM_PKI_YES=1 "$D/pki/pki.sh" push host; }
 # env_case <說明> <ok|bad> <擁有者:群組> <權限>：.env 被載入就會留下 /tmp/sourced
 env_case() {
@@ -131,14 +132,17 @@ env_case() {
     expect "pki.sh push：${name}" 1 "主機的設定資料夾：/srv/hsm/config" push    # 結束碼 1 是假的 scp
     check "pki.sh push：${name}，有載入" test -e /tmp/sourced; rm -f /tmp/sourced
     expect "luna-install.sh：${name}" 1 "缺 Chrystoki.conf" luna
-    check "luna-install.sh：${name}，有載入" test -e /tmp/sourced
+    check "luna-install.sh：${name}，有載入" test -e /tmp/sourced; rm -f /tmp/sourced
+    expect "check-admin-cert.sh：${name}" 0 "" admin_cert
+    check "check-admin-cert.sh：${name}，有載入" test -e /tmp/sourced
   else
     expect "install.sh：${name}" 1 "$fix" install_sh
     check "install.sh：${name}，沒有改主機" test ! -e "$RULES"
     expect "pki.sh push：${name}" 1 "$fix" push
     check "pki.sh push：${name}，說明是權限不對" grep -q "擁有者或權限不對" <<<"$OUT"
     expect "luna-install.sh：${name}" 1 "$fix" luna
-    check "${name}，三支都沒有載入" test ! -e /tmp/sourced
+    expect "check-admin-cert.sh：${name}" 1 "$fix" admin_cert
+    check "${name}，四支都沒有載入" test ! -e /tmp/sourced
     # 照印出的指令修正之後就能用，群組不變
     chown root "$ENV" && chmod go-w "$ENV"
     expect "install.sh：${name}，修正之後" 0 "" install_sh
@@ -155,8 +159,8 @@ env_case "其他人可寫" bad 0:0 646
 dir_case() {
   local c fix="sudo chown root \"$2\" && sudo chmod go-w \"$2\""
   chown "$3" "$2"; chmod "$4" "$2"; rm -f /tmp/sourced
-  for c in install_sh luna push; do expect "${c}：$1" 1 "$fix" "$c"; done
-  check "$1，三支都沒有載入" test ! -e /tmp/sourced
+  for c in install_sh luna admin_cert push; do expect "${c}：$1" 1 "$fix" "$c"; done
+  check "$1，四支都沒有載入" test ! -e /tmp/sourced
   chown root "$2" && chmod go-w "$2"
   expect "install_sh：$1，修正之後" 0 "" install_sh
 }

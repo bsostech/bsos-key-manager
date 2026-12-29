@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# install.sh 與 luna-install.sh 共用（用 source 載入，die 由它們定義）：以 root 載入 .env 之前的檢查。
+# install.sh、luna-install.sh 與 check-admin-cert.sh 共用（用 source 載入，die 由它們定義）：以 root 載入 .env 之前的檢查。
 # 載入等於以 root 執行 .env 的內容，所以部署資料夾、.env 實際所在的資料夾與 .env 本身，擁有者都要是 root、群組與其他人不能寫：
 # 只看 .env 不夠，能寫資料夾的人可以在檢查之後把它換掉。群組是誰不限，不能寫就好；再上層的資料夾不檢查。
 # pki.sh 的 denv 是同一個檢查（在遠端跑，不能共用這個檔），要一起改。

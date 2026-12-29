@@ -113,20 +113,50 @@ each_bad_extra() {
   with_extra "$1" "多出來的 .crl" "orphan.crl 沒有同名的 CA 憑證" cp "$T/ext-bank/ca.crl" "$X/orphan.crl"
   with_extra "$1" "缺 .crl" "other.pem 沒有同名的撤銷清單" rm "$X/other.crl"
   with_extra "$1" "撤銷清單過期" "old.crl 已經過期" sh -c "cp '$T/ext-old/ca.pem' '$X/old.pem'; cp '$T/ext-old/ca.crl' '$X/old.crl'"
+}
+# 沒有照一張配一份放，但閘道收得下：預設模式照舊放進去並警告，self-ca off 一樣拒絕
+each_merged_extra() {
   with_extra "$1" "一個 .pem 放兩張" "bank.pem 要剛好一張 CA 憑證" sh -c "echo >> '$X/bank.pem'; cat '$T/ext-other/ca.pem' >> '$X/bank.pem'"
   with_extra "$1" "一個 .crl 放兩份" "bank.crl 要剛好一份撤銷清單" sh -c "echo >> '$X/bank.crl'; cat '$T/ext-bank/ca.crl' >> '$X/bank.crl'"
 }
 # 推出去的 CA 剛好是這些：自建的加上 extra/ 裡名稱沒有出現在原因裡的（bank、other）
 skip() {
-  expect "預設模式，${1}：略過並寫出是哪一張" 0 "$2" "$PKI" push --out "$T/out3"
-  local want="pki test client-ca" got n
+  local want="pki test client-ca"
   [[ "$2" == *bank.* ]] || want+=",bank CA"
   [[ "$2" == *other.* ]] || want+=",other CA"
+  pushed "$1" "$2" "不放進信任清單" "$want"
+}
+# pushed <說明> <原因要包含的字> <怎麼處理> <信任清單的 CA，逗號分隔> [撤銷清單份數，預設跟 CA 一樣多]
+pushed() {
+  local want="$4" got n
+  expect "預設模式，${1}：寫出是哪一個檔" 0 "$2" "$PKI" push --out "$T/out3"
+  expect "預設模式，${1}：${3}" 0 "$3" "$PKI" push --out "$T/out3"
   got="$(awk '/BEGIN/{c=""} {c=c $0 "\n"} /END/{printf "%s", c | "openssl x509 -noout -subject"; close("openssl x509 -noout -subject")}' "$T/out3/tls/client-ca.pem" | sed 's/.*CN *= *//' | paste -sd , -)"
   n="$(grep -c 'BEGIN X509 CRL' "$T/out3/tls/client-ca.crl")"
-  [[ "$got" == "$want" && "$n" == "$(tr ',' '\n' <<<"$want" | wc -l | tr -d ' ')" ]] && ok "預設模式，${1}：其他照推" || bad "預設模式，${1}：信任清單「${got}」、撤銷清單 ${n} 份，預期「${want}」"
+  [[ "$got" == "$want" && "$n" == "${5:-$(tr ',' '\n' <<<"$want" | wc -l | tr -d ' ')}" ]] && ok "預設模式，${1}：信任清單與撤銷清單" || bad "預設模式，${1}：信任清單「${got}」、撤銷清單 ${n} 份，預期「${want}」"
 }
 each_bad_extra skip
+merged() {
+  case "$1" in
+    *.pem*) pushed "$1" "$2" "照舊放進信任清單" "pki test client-ca,bank CA,other CA,other CA" 3 ;;
+    *) pushed "$1" "$2" "照舊放進信任清單" "pki test client-ca,bank CA,other CA" 4 ;;
+  esac
+}
+each_merged_extra merged
+# 根 CA＋中繼 CA：放同一個 .pem，撤銷清單放同一個 .crl，或各放一個（其中一個沒有同名的 .pem）
+ext_ca root; ext_ca sub
+openssl req -new -key "$T/ext-sub/ca.key" -subj "/CN=sub CA" -out "$T/ext-sub/ca.csr" 2>/dev/null
+printf 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n' > "$T/ext-sub/ext"
+openssl x509 -req -in "$T/ext-sub/ca.csr" -CA "$T/ext-root/ca.pem" -CAkey "$T/ext-root/ca.key" -set_serial 7 -days 300 -extfile "$T/ext-sub/ext" -out "$T/ext-sub/ca.pem" 2>/dev/null
+openssl ca -batch -config "$T/ext-sub/ca.cnf" -keyfile "$T/ext-sub/ca.key" -cert "$T/ext-sub/ca.pem" -gencrl -out "$T/ext-sub/ca.crl" -crldays 30 2>/dev/null
+CHAIN="cat '$T/ext-root/ca.pem' '$T/ext-sub/ca.pem' > '$X/chain.pem'"
+ALL="pki test client-ca,bank CA,root CA,sub CA,other CA"
+chain() { pushed "$1" "$2" "照舊放進信任清單" "$ALL" "${N:-5}"; }
+with_extra chain "根＋中繼合併檔" "chain.pem 要剛好一張 CA 憑證" sh -c "$CHAIN; cat '$T/ext-root/ca.crl' '$T/ext-sub/ca.crl' > '$X/chain.crl'"
+with_extra chain "根＋中繼合併檔、撤銷清單分開放" "chain.pem 要剛好一張 CA 憑證" sh -c "$CHAIN; cp '$T/ext-root/ca.crl' '$X/chain.crl'; cp '$T/ext-sub/ca.crl' '$X/chain-sub.crl'"
+N=4 with_extra chain "合併檔缺中繼 CA 的撤銷清單" "sub CA」沒有可用的撤銷清單" sh -c "$CHAIN; cp '$T/ext-root/ca.crl' '$X/chain.crl'"
+with_extra skip "合併檔一份可用的撤銷清單都沒有" "chain.pem 要剛好一張 CA 憑證" sh -c "$CHAIN"
+with_extra skip "合併檔裡有讀不出來的" "chain.pem 要剛好一張 CA 憑證" sh -c "$CHAIN; cp '$T/ext-root/ca.crl' '$X/chain.crl'; printf -- '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n' >> '$X/chain.pem'"
 
 echo "== self-ca off：只信任 extra/ 的 CA"
 expect "self-ca off" 0 "已設定不信任自建 client-ca" "$PKI" self-ca off
@@ -142,6 +172,7 @@ cmp -s "$T/out2/tls/client-ca.crl" <(cat "$X/bank.crl"; echo; cat "$X/other.crl"
 
 refuse() { expect "self-ca off，${1}：拒絕推送" 1 "$2" "$PKI" push --out "$T/out3"; [[ ! -e "$T/out3" ]] || bad "self-ca off，${1}：拒絕了卻有輸出"; }
 each_bad_extra refuse
+each_merged_extra refuse
 with_extra refuse "extra/ 沒有 CA" "沒有任何 .pem" sh -c "rm '$X'/*"
 
 expect "self-ca on" 0 "已改回信任自建 client-ca" "$PKI" self-ca on
@@ -200,21 +231,39 @@ dated() {
 dated expired 20200101000000Z 20210101000000Z; dated future 20480101000000Z 20490101000000Z
 expect "沿用 server-ip 不檢查" 0 "" "$CHECK" "$H/config" server-ip
 expect "合格" 0 "" "$CHECK" "$H/config" good
+for t in pkcs8 traditional; do
+  pair "rsa-$t"
+  openssl genrsa -out "$H/config/tls-keys/rsa-$t.key" 2048 2>/dev/null
+  [[ "$t" == pkcs8 ]] || { openssl rsa -in "$H/config/tls-keys/rsa-$t.key" -traditional -out "$T/k" 2>/dev/null; cp "$T/k" "$H/config/tls-keys/rsa-$t.key"; }
+  chmod 644 "$H/config/tls-keys/rsa-$t.key"
+  expect "RSA（${t}）不成對" 1 "不成對" "$CHECK" "$H/config" "rsa-$t"
+  openssl req -x509 -key "$H/config/tls-keys/rsa-$t.key" -subj "/CN=rsa" -days 30 -out "$H/config/tls/rsa-$t.crt" 2>/dev/null
+  expect "RSA（${t}）合格" 0 "" "$CHECK" "$H/config" "rsa-$t"
+done
 expect "名稱打錯" 1 "找不到憑證 $H/config/tls/typo.crt" "$CHECK" "$H/config" typo
 expect "私鑰沒放" 1 "找不到私鑰 $H/config/tls-keys/nokey.key" "$CHECK" "$H/config" nokey
 expect "私鑰閘道讀不到" 1 "讀不到" "$CHECK" "$H/config" locked
 expect "私鑰有密碼" 1 "不能有密碼" "$CHECK" "$H/config" pass
 expect "憑證是 DER" 1 "要是 PEM 格式" "$CHECK" "$H/config" der
 expect "不成對" 1 "不成對" "$CHECK" "$H/config" mixed
-expect "已過期" 1 "已經過期" "$CHECK" "$H/config" expired
-expect "還沒生效" 1 "還沒生效" "$CHECK" "$H/config" future
+expect "已過期（結束碼 2）" 2 "已經過期" "$CHECK" "$H/config" expired
+expect "還沒生效（結束碼 2）" 2 "還沒生效" "$CHECK" "$H/config" future
 admin_env() { printf 'HSM_CONFIG=%s\nHSM_ADMIN_CERT=%s\n' "$H/config" "$1" > "$H/deploy/.env"; }
-admin_env good; expect "不帶參數讀 .env：合格" 0 "" "$H/deploy/host/check-admin-cert.sh"
-admin_env typo; expect "不帶參數讀 .env：名稱打錯" 1 "HSM_ADMIN_CERT=typo" "$H/deploy/host/check-admin-cert.sh"
+
+# 載入 .env 之前的權限檢查要 root 擁有才過，這裡不一定是 root：假的 find 讓它通過，檢查本身由 host/test-setup.sh 測
+mkdir -p "$T/fake" "$T/home"
+cat > "$T/fake/find" <<EOF
+#!/usr/bin/env bash
+[[ "\$*" == *"-maxdepth 0 -uid 0"* ]] && { echo "\$1"; exit; }
+exec "$(command -v find)" "\$@"
+EOF
+chmod +x "$T/fake/find"
+cp "$HERE/../host/check-env.sh" "$H/deploy/host/"
+admin_env good; expect "不帶參數讀 .env：合格" 0 "" env PATH="$T/fake:$PATH" "$H/deploy/host/check-admin-cert.sh"
+admin_env typo; expect "不帶參數讀 .env：名稱打錯" 1 "HSM_ADMIN_CERT=typo" env PATH="$T/fake:$PATH" "$H/deploy/host/check-admin-cert.sh"
 
 # push、revoke 到主機：假的 ssh 在本機執行遠端指令、假的 sudo 直接執行、假的 scp 只留記號就失敗，看有沒有在動主機之前停下
 (
-  mkdir -p "$T/fake" "$T/home"
   cat > "$T/fake/ssh" <<'SSH'
 #!/usr/bin/env bash
 while [[ "$1" == -* ]]; do [[ "$2" != exit ]] || exit 0; shift 2; done
@@ -226,20 +275,30 @@ SSH
   # HOME 換掉：push 會在遠端的家目錄建暫放資料夾，這裡的遠端就是本機
   export HOME="$T/home" PATH="$T/fake:$PATH" HSM_DEPLOY_DIR="$H/deploy"
   untouched() { [[ ! -e "$T/scp-called" ]] && ok "${1}：主機沒有動" || bad "${1}：已經開始放檔案"; rm -f "$T/scp-called"; }
+  started() { [[ -e "$T/scp-called" ]] && ok "${1}：有繼續放檔案" || bad "${1}：沒有往下做"; rm -f "$T/scp-called"; }
+  # 假的 scp 讓結束碼都是 1，有沒有往下做看 started
   for m in on off; do
     "$PKI" self-ca "$m" >/dev/null 2>&1 || bad "self-ca $m"
     admin_env typo; expect "self-ca ${m}，push：名稱打錯就中止" 1 "找不到憑證" "$PKI" push fakehost; untouched "名稱打錯"
     admin_env nokey; expect "self-ca ${m}，push：私鑰沒放就中止" 1 "找不到私鑰" "$PKI" push fakehost; untouched "私鑰沒放"
+    admin_env mixed; expect "self-ca ${m}，push：不成對就中止" 1 "不成對" "$PKI" push fakehost; untouched "不成對"
+    for n in expired future; do
+      admin_env "$n"; expect "self-ca ${m}，push：${n} 只警告" 1 "警告：後台憑證（.env 的 HSM_ADMIN_CERT=${n}）" "$PKI" push fakehost; started "$n"
+    done
     admin_env good; "$PKI" push fakehost >/dev/null 2>&1
     [[ -e "$T/scp-called" ]] && ok "self-ca ${m}，push：合格就繼續放檔案" || bad "self-ca ${m}，push：合格卻沒有往下做"
     rm -f "$T/scp-called"
   done
   "$PKI" self-ca on >/dev/null 2>&1 || bad "self-ca on"
-  admin_env expired; expect "revoke <主機>：後台憑證過期就中止" 1 "已經過期" "$PKI" revoke c1 fakehost; untouched "revoke"
-  grep -q '^R' "$HSM_PKI_DIR/client-ca/index.txt" && bad "中止了卻已經撤銷" || ok "中止時沒有撤銷"
-  # 不合格的 CA 在確認畫面就要看得到
+  # 後台憑證有問題、extra/ 有不合格的 CA 都不擋撤銷，只在確認畫面警告
   cp "$T/ext-old/ca.pem" "$X/old.pem"; cp "$T/ext-old/ca.crl" "$X/old.crl"
-  admin_env good; expect "revoke <主機>：確認畫面列出略過的 CA" 1 "old.crl 已經過期" "$PKI" revoke c1 fakehost
+  for n in good expired typo nokey mixed 'bad;name'; do
+    c="rv-${n//[^a-z]/}"; csr "$c"; "$PKI" issue-client "$T/$c.csr" "$c" >/dev/null 2>&1 || bad "issue-client $c"
+    want="old.crl 已經過期"; [[ "$n" == good ]] || want="HSM_ADMIN_CERT"
+    if [[ "$n" == 'bad;name' ]]; then admin_env "'$n'"; else admin_env "$n"; fi
+    expect "revoke <主機>，後台憑證 ${n}：警告" 1 "$want" "$PKI" revoke "$c" fakehost; started "revoke，後台憑證 ${n}"
+    grep -q "^R.*CN=$c\$" "$HSM_PKI_DIR/client-ca/index.txt" && ok "後台憑證 ${n}：有撤銷" || bad "後台憑證 ${n}：沒有撤銷"
+  done
   rm "$X/old.pem" "$X/old.crl"
   exit "$fail"
 ) || fail=1

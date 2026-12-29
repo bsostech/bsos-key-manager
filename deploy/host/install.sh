@@ -91,7 +91,12 @@ fi
 TLS_DIR="$CONFIG/tls" KEYS_DIR="$CONFIG/tls-keys"
 [[ -z "${HSM_API_DOMAIN:-}" || ! -f "$TLS_DIR/server-domain.crt" || -f "$KEYS_DIR/server-domain.key" ]] \
   || die "有 $TLS_DIR/server-domain.crt 但沒有 $KEYS_DIR/server-domain.key：把網域憑證的私鑰放進去再跑一次"
-"$HERE/check-admin-cert.sh" "$CONFIG" "${HSM_ADMIN_CERT:-server-ip}" || die "主機沒有更動；改好再跑一次，在那之前不要重建或重啟閘道，否則客戶 API 與後台會一起停"
+rc=0; "$HERE/check-admin-cert.sh" "$CONFIG" "${HSM_ADMIN_CERT:-server-ip}" || rc=$?
+case $rc in
+  0) ;;
+  2) die "主機沒有更動；換上在效期內的憑證再跑一次。閘道照常運作，但瀏覽器會擋後台" ;;
+  *) die "主機沒有更動；改好再跑一次，在那之前不要重建或重啟閘道，否則客戶 API 與後台會一起停" ;;
+esac
 
 # 這幾個資料夾在主機稽核的監看範圍內：已經存在就不再建，否則每次部署都會留下 success=no 的紀錄。
 # 755 不是保護用的權限，已存在時不再校正；祕密資料夾的 700 才要每次確認
