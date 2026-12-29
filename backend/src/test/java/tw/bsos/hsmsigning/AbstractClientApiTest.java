@@ -108,6 +108,44 @@ abstract class AbstractClientApiTest extends ClientApiTestBase {
     }
 
     @Test
+    void anActivationCodeAcrossTheLengthLimitIsMaskedBeforeItIsCut() throws Exception {
+        Seeded s = seed();
+        String code = "ACT-7K3M-9QWE-2XRT-5BNV";
+        // 啟用碼的最後 1 碼落在上限之外（客戶單號 64 字、Idempotency-Key 128 字、每個簽核鎖簽名 132 字）
+        String reference = "x".repeat(41) + " " + code, key = "k".repeat(105) + " " + code, approval = "y".repeat(109) + " " + code;
+        MvcResult r = mvc.perform(viaGateway(post("/v1/sign").contentType(MediaType.APPLICATION_JSON), s.secret(), s.fingerprint(), CLIENT_IP)
+            .header("Idempotency-Key", key).content("{\"reference\":\"" + reference + "\",\"approvals\":[\"" + approval + "\"]}")).andReturn();
+        assertError(r, 400, "INVALID_REQUEST");
+        assertThat(logOf(r).get("reference")).isEqualTo("x".repeat(41) + " ACT-…");
+        assertThat(logOf(r).toString()).contains("k".repeat(105) + " ACT-…").doesNotContain("7K3M");
+    }
+
+    @Test
+    void aSecretAfterAnEncodedCharacterInTheUrlIsMasked() throws Exception {
+        Seeded s = seed();
+        MvcResult r = mvc.perform(viaGateway(get(java.net.URI.create("/v1/x%20ACT-7K3M-9QWE-2XRT-5BNV/" + s.secret().replace("_", "%5F"))), s.secret(), s.fingerprint(), CLIENT_IP)).andReturn();
+        assertError(r, 404, "NOT_FOUND");
+        assertThat((String) logOf(r).get("path")).startsWith("/v1/x%20ACT-…/ak%5Flive%5F").endsWith("…");
+        assertThat(logOf(r).toString()).doesNotContain("7K3M").doesNotContain(s.secret().substring(8));
+    }
+
+    @Test
+    void malformedFieldsAreNotKeptInTheCallLog() throws Exception {
+        Seeded s = seed();
+        MvcResult sign = mvc.perform(viaGateway(post("/v1/sign").contentType(MediaType.APPLICATION_JSON), s.secret(), s.fingerprint(), CLIENT_IP)
+            .content("{\"address\":\"王小明 0912-345-678\",\"hash\":\"A123456789\",\"reference\":[\"王小明\"],\"approvals\":[\"王小明\",912345678,null]}")).andReturn();
+        assertThat(sign.getResponse().getStatus()).isEqualTo(400);
+        assertThat((String) logOf(sign).get("request_body"))
+            .contains("\"body\":{\"address\":\"…\",\"hash\":\"…\",\"reference\":\"…\",\"approvals\":[\"…\",\"…\",\"…\"]}");
+        for (String bad : java.util.List.of("\"王小明 0912\"", "912345678", "{\"a\":\"王小明\"}")) {
+            MvcResult rotate = mvc.perform(viaGateway(post("/v1/api-keys/rotate").contentType(MediaType.APPLICATION_JSON), s.secret(), s.fingerprint(), CLIENT_IP)
+                .content("{\"graceHours\":" + bad + "}")).andReturn();
+            assertError(rotate, 400, "INVALID_REQUEST");
+            assertThat((String) logOf(rotate).get("request_body")).contains("\"body\":{\"graceHours\":\"…\"}");
+        }
+    }
+
+    @Test
     void endpointsThatTakeNoBodyDoNotParseOne() throws Exception {
         Seeded s = seed();
         mvc.perform(ping(s).content("{not json").contentType(MediaType.APPLICATION_JSON)).andExpect(status().isOk());

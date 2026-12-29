@@ -487,6 +487,30 @@ function parseBody(req: ApiRequest): Record<string, unknown> {
   return parsed as Record<string, unknown>
 }
 
+/** 各端點寫進呼叫紀錄的請求欄位與格式，與後端 ClientApiController 相同：只留列出的欄位，格式不對的換成「…」。 */
+const LOGGED_FIELDS: Record<string, string[]> = {
+  sign: ['address', 'hash', 'reference', 'approvals'], 'api-keys-rotate': ['graceHours'], suspend: ['reason'], 'pending-changes-approve': ['approvals'],
+}
+const matching = (v: unknown, format: RegExp) => (typeof v === 'string' && format.test(v) ? v : '…')
+
+function loggedValue(field: string, v: unknown): unknown {
+  switch (field) {
+    case 'address': return matching(v, ADDRESS_RE)
+    case 'hash': return matching(v, DIGEST_RE)
+    case 'graceHours': return Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 168 ? v : '…'
+    case 'approvals': return Array.isArray(v) ? [...v.slice(0, MAX_APPROVALS).map((x) => matching(x, LOCK_SIGNATURE_RE)), ...(v.length > MAX_APPROVALS ? ['…'] : [])] : '…'
+    case 'reference': return typeof v === 'string' ? maskSecrets(v).slice(0, 500) : '…'
+    // 凍結原因是自由文字，只記有沒有填
+    case 'reason': return typeof v === 'string' && !v.trim() ? '' : LOG_MASKED
+    default: return '…'
+  }
+}
+
+function loggedBody(routeId: string, body: Record<string, unknown>): Record<string, unknown> | null {
+  const fields = LOGGED_FIELDS[routeId]
+  return fields ? Object.fromEntries(fields.filter((f) => f in body).map((f) => [f, body[f] === null ? null : loggedValue(f, body[f])])) : null
+}
+
 export async function handleInstitutionRequest(req: ApiRequest): Promise<ApiResponse> {
   const started = performance.now()
   const requestId = newId('req')
@@ -520,7 +544,7 @@ export async function handleInstitutionRequest(req: ApiRequest): Promise<ApiResp
       summary = r.summary
     } else if (route?.def.public) {
       const json = parseBody(req)
-      parsedBody = route.def.id === 'pending-changes-approve' ? { approvals: json.approvals } : null
+      parsedBody = loggedBody(route.def.id, json)
       const r = route.def.id === 'pending-changes' ? listPendingChanges(req) : await approvePendingChange(req, route.params.id, json)
       institution = r.institution
       body = r.response
@@ -533,8 +557,7 @@ export async function handleInstitutionRequest(req: ApiRequest): Promise<ApiResp
       apiKey = auth.apiKey
       if (!route) throw new ApiError('NOT_FOUND', `找不到 ${req.method.toUpperCase()} ${pathname}`)
       const json = ROUTES_WITH_BODY.has(route.def.id) ? parseBody(req) : {}
-      // 凍結原因是自由文字，只記有沒有填
-      parsedBody = route.def.id === 'suspend' ? ('reason' in json ? { reason: json.reason === null ? null : LOG_MASKED } : {}) : json
+      parsedBody = loggedBody(route.def.id, json)
       const ctx: Ctx = { institution, apiKey, params: route.params, query, body: json, rawBody: req.body ?? '', headers: req.headers, ip: req.ip, requestId, summary: route.def.name }
       body = await handlers[route.def.id](ctx)
       summary = ctx.summary

@@ -47,11 +47,11 @@ export function maskedActivationRequest(body: Record<string, unknown>): Record<s
 }
 /** 呼叫紀錄裡整個欄位都不留時的字樣，與後端 CallLogMask 相同。 */
 export const LOG_MASKED = '（已遮罩）'
-/** 任何文字裡的 API Key 與啟用碼明文（填錯位置）都遮掉，規則與後端 CallLogMask.secrets 相同。 */
+/** 任何文字裡的 API Key 與啟用碼明文（填錯位置）都遮掉，網址裡編碼過的也算，規則與後端 CallLogMask.secrets 相同。 */
 export function maskSecrets(text: string): string {
   return text
-    .replace(/(ak_live_[0-9A-Za-z]{4})[0-9A-Za-z]+/g, '$1…')
-    .replace(/(?:(?<![0-9A-Za-z])|(?<=\\[nrtbf]))ACT(?:-[A-HJ-NP-Z2-9]{4}){4}(?![0-9A-Za-z])/gi, 'ACT-…')
+    .replace(/(ak(?:_|%(?:25)*5[Ff])live(?:_|%(?:25)*5[Ff])[0-9A-Za-z]{4})[0-9A-Za-z]+/g, '$1…')
+    .replace(/(?:(?<![0-9A-Za-z])|(?<=\\[nrtbf])|(?<=\\u[0-9a-f]{4})|(?<=%(?:25){0,3}[0-9a-f]{2}))ACT(?:(?:-|%(?:25)*2D)[A-HJ-NP-Z2-9]{4}){4}(?![0-9A-Za-z])/gi, 'ACT-…')
 }
 /** 待生效變更的說明：移除簽核鎖位址時附的備註（常是人名）不進呼叫紀錄。 */
 export function maskChangeSummary(kind: string, summary: string): string {

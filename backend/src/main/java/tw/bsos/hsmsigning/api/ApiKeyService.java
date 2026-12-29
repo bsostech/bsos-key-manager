@@ -141,10 +141,14 @@ public class ApiKeyService {
         return logged;
     }
 
+    static boolean validGraceHours(JsonNode n) {
+        return n.isIntegralNumber() && n.canConvertToInt() && n.asInt() >= 0 && n.asInt() <= 168;
+    }
+
     private static int graceHours(JsonNode request) {
         JsonNode raw = request == null ? null : request.get("graceHours");
         if (raw == null || raw.isNull()) return 24;
-        if (!raw.isIntegralNumber() || !raw.canConvertToInt() || raw.asInt() < 0 || raw.asInt() > 168) {
+        if (!validGraceHours(raw)) {
             throw new ApiException(400, "INVALID_REQUEST", "graceHours 需為 0～168 的整數");
         }
         return raw.asInt();

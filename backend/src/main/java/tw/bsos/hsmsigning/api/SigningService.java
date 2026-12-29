@@ -55,8 +55,8 @@ import tw.bsos.hsmsigning.signlock.SignLockStore.Lock;
 public class SigningService {
     private static final Logger LOG = LoggerFactory.getLogger(SigningService.class);
     private static final Duration IDEMPOTENCY_TTL = Housekeeping.IDEMPOTENCY_TTL;
-    private static final Pattern ADDRESS = Pattern.compile("^0x[0-9a-fA-F]{40}$");
-    private static final Pattern DIGEST = Pattern.compile("^0x[0-9a-fA-F]{64}$");
+    static final Pattern ADDRESS = Pattern.compile("^0x[0-9a-fA-F]{40}$");
+    static final Pattern DIGEST = Pattern.compile("^0x[0-9a-fA-F]{64}$");
     private static final int HSM_RETRY_SECONDS = 5;
 
     /** HSM 這一步失敗：讓交易回滾，外層再另開小交易記一筆 rejected。 */

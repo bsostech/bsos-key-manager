@@ -198,6 +198,11 @@ abstract class AbstractAccountTest extends ClientApiTestBase {
         assertThat(logOf(r).toString()).as("整筆紀錄都沒有原因的內容").doesNotContain("王小明").doesNotContain("0912");
         assertThat(institution(s.institutionId()).get("suspend_reason")).as("客戶資料照樣留原文").isEqualTo("客戶自助凍結：請聯絡王小明 0912-345-678");
 
+        Seeded blank = seed();
+        MvcResult unfilled = mvc.perform(suspend(blank, "{\"reason\":\"  \"}")).andExpect(status().isOk()).andReturn();
+        assertThat((String) logOf(unfilled).get("request_body")).as("只有空白算沒填，本文與說明一致").contains("\"reason\":\"\"");
+        assertThat(logOf(unfilled).get("summary")).isEqualTo("自助凍結");
+
         Seeded t = seed();
         MvcResult rejected = mvc.perform(suspend(t, "{\"reason\":[\"王小明\"]}")).andReturn();
         assertError(rejected, 400, "INVALID_REQUEST");
