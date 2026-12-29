@@ -20,7 +20,7 @@ import java.util.stream.Stream;
 public final class SecretFiles {
     static final Path DEFAULT_DIR = Path.of("/run/secrets");
     /** 後端與 migrate 的祕密都用這個開頭（deploy/compose*.yaml） */
-    static final String PREFIX = "CUSTODY_";
+    static final String SECRET_NAME_PREFIX = "CUSTODY_";
 
     private SecretFiles() {}
 
@@ -35,7 +35,7 @@ public final class SecretFiles {
     static List<String> folders(Path dir) {
         if (!Files.isDirectory(dir)) return List.of();
         try (Stream<Path> entries = Files.list(dir)) {
-            return entries.filter(p -> p.getFileName().toString().startsWith(PREFIX))
+            return entries.filter(p -> p.getFileName().toString().startsWith(SECRET_NAME_PREFIX))
                 .filter(Files::isDirectory)
                 .map(p -> p.getFileName().toString())
                 .sorted()
