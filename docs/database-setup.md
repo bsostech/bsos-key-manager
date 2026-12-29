@@ -202,18 +202,20 @@ go
 
 | 帳號 | 需要的權限 | 說明 |
 |---|---|---|
-| `hsm_audit_reader`（腳本用它連線） | 連線（`CONNECT SQL`，建登入時就有）、`master` 裡 `dbo.hsm_audit_export` 的 `EXECUTE` | 不加任何伺服器角色，也不在 `custody` 建使用者：讀不到業務資料、不能直接讀稽核檔、不能停用稽核 |
+| `hsm_audit_reader`（腳本用它連線） | 連線（`CONNECT SQL`，建登入時就有）、`master` 裡 `dbo.hsm_audit_export` 的 `EXECUTE` | 不加任何伺服器角色，也不在 `custody` 建使用者：不能直接查業務資料表（稽核語句裡帶的值仍看得到）、不能直接讀稽核檔、不能停用稽核 |
 | `hsm_audit_export_signer`（憑證對應的登入） | 2019 是 `CONTROL SERVER`，2022 起是 `VIEW SERVER SECURITY AUDIT` | 不能登入，只在執行簽章過的預存程序時生效 |
 
 預存程序一改內容，簽章就失效，外拋會因為權限不足而失敗。要改的時候，把預存程序、`hsm_audit_export_signer` 與 `hsm_audit_export_cert` 刪掉，照上面重建，再重新授權 `EXECUTE`。
 
 **第二步，讓主機信任 SQL Server 的憑證。** 腳本以 TLS 連線並驗 SQL Server 的憑證，要符合兩件事：
 
-- **SQL Server 用營運單位 CA 發的伺服器憑證**，憑證的 SAN 有腳本 `-S` 填的那個名稱（例如 `sql.bank.example`）。沒有設憑證時，SQL Server 用自己產生的自簽憑證，驗不過。SQL Server on Linux 的設定方式（私鑰屬於 `mssql`、權限 400，重啟才生效）：
+- **SQL Server 用營運單位 CA 發的伺服器憑證**，憑證的 SAN 有腳本 `-S` 填的那個名稱（例如 `sql.bank.example`）。沒有設憑證時，SQL Server 用自己產生的自簽憑證，驗不過。SQL Server on Linux 的設定方式（重啟才生效）。憑證與私鑰要放在 `mssql` 帳號讀得到的資料夾：放 `/etc/ssl/private` 之類只有 root 能進的地方，SQL Server 重啟後會因為讀不到私鑰而自己關掉。
 
   ```bash
-  /opt/mssql/bin/mssql-conf set network.tlscert /etc/ssl/certs/mssql.pem
-  /opt/mssql/bin/mssql-conf set network.tlskey /etc/ssl/private/mssql.key
+  install -d -m 700 -o mssql /var/opt/mssql/tls
+  install -m 400 -o mssql mssql.pem mssql.key /var/opt/mssql/tls/
+  /opt/mssql/bin/mssql-conf set network.tlscert /var/opt/mssql/tls/mssql.pem
+  /opt/mssql/bin/mssql-conf set network.tlskey /var/opt/mssql/tls/mssql.key
   systemctl restart mssql-server
   ```
 
@@ -233,8 +235,9 @@ go
 ```bash
 #!/bin/bash
 set -euo pipefail
+umask 077                                          # 暫存檔是稽核內容（含完整語句），只有 root 讀得到
 SQLCMDPASSWORD=$(cat /etc/hsm-mssql-audit/password); export SQLCMDPASSWORD   # 不寫在指令列，同一台主機的其他人看得到
-state=/var/lib/hsm-mssql-audit/last; mkdir -p "${state%/*}"
+state=/var/lib/hsm-mssql-audit/last; install -d -m 700 "${state%/*}"
 exec 9> "$state.lock"; flock -n 9 || exit 0        # 上一次還沒跑完就跳過
 last=$(cat "$state" 2>/dev/null || echo 2000-01-01)
 # -N：一定加密，並驗 SQL Server 的憑證（CA 與名稱）
