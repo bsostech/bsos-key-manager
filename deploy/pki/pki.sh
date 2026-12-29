@@ -349,7 +349,23 @@ ssh_open() {
 }
 
 # 在主機的部署資料夾載入 .env 再執行後面的指令。只在主機上跑：兩段遠端腳本都用 declare -f 把它帶過去
-denv() { sudo -n sh -c 'cd "$1" && set -a && . ./.env >/dev/null && set +a && shift && exec "$@"' sh "$HSM_DEPLOY_DIR" "$@" </dev/null; }
+# 載入等於以 root 執行 .env 的內容：部署資料夾、.env 實際所在的資料夾與 .env 本身，有一個擁有者不是 root、或群組與其他人能寫就不載入，
+# 結束碼 3（host/check-env.sh 是同一個檢查，原因寫在那裡，要一起改）
+denv() {
+  sudo -n sh -c '
+    cd "$1" || exit 1
+    env="$(readlink -f ./.env)" bad="" now=""
+    for p in "$(pwd -P)" "$(dirname "$env")" "$env"; do
+      [ -z "$(find "$p" -maxdepth 0 -uid 0 ! -perm /022)" ] || continue
+      case "$bad" in *" \"$p\""*) continue ;; esac
+      bad="$bad \"$p\"" now="$now $(stat -c "%n（%U:%G %a）" "$p")"
+    done
+    if [ -n "$bad" ]; then
+      echo "pki.sh：主機上的 .env 與它所在的資料夾，擁有者要是 root、群組與其他人不能寫，沒有載入。不符合的：${now}。先確認內容沒有被別人改過，再到主機上執行：sudo chown root${bad} && sudo chmod go-w${bad}" >&2
+      exit 3
+    fi
+    set -a && . "$env" >/dev/null && set +a && shift && exec "$@"' sh "$HSM_DEPLOY_DIR" "$@" </dev/null
+}
 
 # 問主機要寫到哪裡：有 .env 就照它的 HSM_CONFIG（沒填跟 compose 一樣用 /opt/hsm/config），還沒有 .env 時用預設位置。
 # 也先確認 sudo 不用密碼：要密碼時 sudo test 會失敗，不能當成「還沒有 .env」。有任何問題就停，什麼都不改。
@@ -362,7 +378,7 @@ remote_target() {
   out="$({ declare -f denv; cat <<'REMOTE'; } | ssh "${SO[@]}" "$1" "HSM_DEPLOY_DIR='${DEPLOY_DIR}' bash -s"
     sudo -n true 2>/dev/null </dev/null || { echo nosudo; exit 0; }
     if sudo -n test -f "$HSM_DEPLOY_DIR/.env" </dev/null; then
-      c="$(denv sh -c 'printf %s "${HSM_CONFIG:-/opt/hsm/config}"')" || { echo badenv; exit 0; }
+      c="$(denv sh -c 'printf %s "${HSM_CONFIG:-/opt/hsm/config}"')" || { [ $? = 3 ] && echo envperm || echo badenv; exit 0; }
       printf 'env %s\n' "$c"
     else
       echo "none /opt/hsm/config"
@@ -373,6 +389,7 @@ REMOTE
   case "$kind" in
     env|none) ;;
     nosudo) die "${1} 上的 sudo 要密碼（或這個帳號不能用 sudo）：放檔案、進閘道都要用不必輸入密碼的 sudo。什麼都沒有改" ;;
+    envperm) die "${1} 上的 ${DEPLOY_DIR}/.env 或它所在的資料夾，擁有者或權限不對（修正的指令見上面），什麼都沒有改" ;;
     badenv) die "${1} 上的 ${DEPLOY_DIR}/.env 載入失敗（內容寫錯），什麼都沒有改" ;;
     *) die "看不懂 ${1} 的回應：${out}" ;;
   esac

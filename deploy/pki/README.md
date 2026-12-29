@@ -53,7 +53,7 @@ deploy/pki/pki.sh self-ca off                   # 信任清單不放自建 clien
 
 `issue-server-ip` 的位址：IPv4 每段 0 到 255；IPv6 用十六進位的寫法（例如 `2001:db8::1`），連線網址要加方括號（`https://[2001:db8::1]`）；其他當 DNS 名稱，只有數字與點的（例如 `10.0.0`）不收。先發新的，發成了才把舊的改存 `expired/`；位址不合或 CA 私鑰密碼打錯時，原本的 `server-ip` 不動。
 
-`push <主機>`（以及 `revoke <名稱> <主機>`）先讀主機上 `/opt/hsm/deploy/.env` 的 `HSM_CONFIG`，把檔案放進那個資料夾底下的 `tls/`、`tls-keys/`；`.env` 沒填 `HSM_CONFIG` 時跟 compose 一樣用 `/opt/hsm/config`。部署資料夾不在 `/opt/hsm/deploy` 時用環境變數 `HSM_DEPLOY_DIR` 指定。確認畫面會列出實際的路徑。主機上的 `sudo` 要不必輸入密碼；要密碼（或讀不到 `.env`、ssh 連不上）時在改任何東西之前就停，`revoke <名稱> <主機>` 也不會先在本機撤銷。
+`push <主機>`（以及 `revoke <名稱> <主機>`）先讀主機上 `/opt/hsm/deploy/.env` 的 `HSM_CONFIG`，把檔案放進那個資料夾底下的 `tls/`、`tls-keys/`；`.env` 沒填 `HSM_CONFIG` 時跟 compose 一樣用 `/opt/hsm/config`。部署資料夾不在 `/opt/hsm/deploy` 時用環境變數 `HSM_DEPLOY_DIR` 指定。確認畫面會列出實際的路徑。`.env` 在主機上以 root 載入，它、它實際所在的資料夾與部署資料夾，擁有者都要是 root、群組與其他人不能寫（群組是 root 或維運人員的群組都可以）；不符合就不載入，印出修正的指令。主機上的 `sudo` 要不必輸入密碼；要密碼（或讀不到 `.env`、`.env` 的權限不符、ssh 連不上）時在改任何東西之前就停，`revoke <名稱> <主機>` 也不會先在本機撤銷。
 
 放好之後照 `.env` 的 `HSM_COMPOSE` 進閘道容器，`nginx -t` 通過才 reload，再比對閘道容器裡讀到的 `client-ca.crl` 跟剛放上的是不是同一份。結束碼：
 
@@ -177,4 +177,4 @@ deploy/pki/pki.sh self-ca on      # 改回信任自建 client-ca
 deploy/pki/test.sh
 ```
 
-CI（`.github/workflows/ci.yml` 的 `pki` job）會跑它：Ubuntu 的 apt 只有 easy-rsa 3.1，所以 CI 從 easy-rsa 官方的 GitHub release 下載固定版本，核對 SHA-256 才用；換版本時 `EASYRSA_VERSION` 與 `EASYRSA_SHA256` 一起改。放上主機的部分（`push <主機>`、`revoke <名稱> <主機>`）不在範圍內，要在測試主機上照上面「指令」那一節試。
+CI（`.github/workflows/ci.yml` 的 `pki` job）會跑它：Ubuntu 的 apt 只有 easy-rsa 3.1，所以 CI 從 easy-rsa 官方的 GitHub release 下載固定版本，核對 SHA-256 才用；換版本時 `EASYRSA_VERSION` 與 `EASYRSA_SHA256` 一起改。放上主機的部分（`push <主機>`、`revoke <名稱> <主機>`）不在範圍內，只有「`.env` 的權限不符就停」由 `deploy/host/test-setup.sh` 測，其他要在測試主機上照上面「指令」那一節試。

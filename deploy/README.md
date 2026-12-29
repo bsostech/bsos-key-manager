@@ -111,7 +111,7 @@ HSM_NET_PREFIX=172.31 HSM_API_PORT=20443 HSM_ADMIN_PORT=28443 HSM_ACME_PORT=8081
 - **容器執行環境**：Docker Engine 加 Docker Compose v2，或 Podman 加 Docker Compose v2。Podman 要以 root 執行（原因見「參考」的「主機上的注意事項」）。
   - Podman 用 `podman compose` 下指令，背後交給 Docker Compose（Podman 兩個都裝時優先用它），透過 Podman 的 API 操作容器，所以要開 `podman.socket`。RHEL 從 Docker 的套件庫只裝 Compose 這一個外掛，不裝 Docker Engine：`dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo`、`dnf install docker-compose-plugin`，再 `systemctl enable --now podman.socket`（`host/install.sh` 也會開）。
   - 不用 `podman-compose`（EPEL 的那個）：它只等 migration 結束、不看成敗，migration 失敗時後端照樣啟動，也不支援這裡用到的幾個 compose 寫法。
-- **這個 repo**：clone 到要跑服務的機器上，例如 `/opt/hsm/src`，再把它的 `deploy/` 用符號連結接到 `/opt/hsm/deploy`（`ln -s src/deploy /opt/hsm/deploy`）。下面的指令與參考腳本都用 `/opt/hsm/deploy` 這個位置。compose 檔會掛載同一層的 `gateway/`、`postgres/`、`certbot/`。
+- **這個 repo**：clone 到要跑服務的機器上，例如 `/opt/hsm/src`，再把它的 `deploy/` 用符號連結接到 `/opt/hsm/deploy`（`ln -s src/deploy /opt/hsm/deploy`）。repo 要由 root 擁有、群組與其他人不能寫（用 root 或 `sudo` clone，之後也用 `sudo` 更新）：裡面的腳本、compose 檔與 `.env` 都以 root 執行或載入，能改它們就等於有主機的 root 權限。下面的指令與參考腳本都用 `/opt/hsm/deploy` 這個位置。compose 檔會掛載同一層的 `gateway/`、`postgres/`、`certbot/`。
 - **一個映像檔**：後端，含後台頁面；migration 也用它跑（`migrate` 指令）。目前沒有公開發布的映像檔，兩種做法擇一：
   - **從原始碼建**（預設的做法）：`.env` 的 `COMPOSE_FILE` 加上 `compose.build.yaml`、`HSM_SRC` 填 repo 的絕對路徑，啟動時用 `docker compose up -d --build`。Podman 改用 `deploy/build.sh`（照 `.env` 的 `HSM_CLI` 以 `podman build` 建映像檔，標籤是 `HSM_VERSION`），再 `podman compose up -d`：Docker Compose 透過 Podman 的 API 建置時用不到 BuildKit，後端的映像檔建不起來。建置要連外，見最上面的表；Docker 要有 buildx（Ubuntu 是 `docker-buildx` 套件）。
   - **自己建好放進內部的映像檔倉庫**：在能連外的電腦建好、推到倉庫，跑服務的機器只要 `deploy/` 這個資料夾，`.env` 的 `HSM_IMAGE_PREFIX` 填倉庫位置、`HSM_VERSION` 填版本，並把 `COMPOSE_FILE` 裡的 `compose.build.yaml` 拿掉。
@@ -207,6 +207,7 @@ deploy/pki/pki.sh push <主機>            # 用 ssh 放上去，主機名稱是
 ```bash
 cd /opt/hsm/deploy
 cp .env.example .env
+chown root .env; chmod go-w .env     # host/install.sh、host/luna-install.sh 與 pki.sh push 以 root 載入它；它或部署資料夾 root 以外的人能寫，就不載入
 ```
 
 至少要填：
@@ -409,9 +410,15 @@ read -rsp 'SMTP 密碼（不需要認證就直接按 Enter）：' P && printf '%
 
 不用裝 `acl`（祕密只用擁有者與權限，見第 3 步）、`policycoreutils-python-utils`（SELinux 標籤用 `semodule` 載入，見「SELinux」）、`chrony`（用主機原本的校時服務，見「校時」）。
 
-`host/install.sh` 在改主機之前先檢查，不過就中止：找不到 `HSM_CLI` 的容器執行環境或 `HSM_COMPOSE` 不能用、`HSM_BLOCK_METADATA` 或 `HSM_HOST_AUDIT` 不是 `on`／`off`、`HSM_CONFIG`、`HSM_DATA` 或 `HSM_SECRETS_DIR` 不是絕對路徑、用了英數字與 `.` `_` `-` `/` 以外的字、不到兩層（例如 `/var`），或 `HSM_CONFIG` 與 `HSM_DATA` 是同一個資料夾、一個在另一個裡面（稽核規則與 SELinux 標籤直接寫這些路徑）、要擋中繼資料（含設了 `off` 但判斷在雲端）卻沒有 `/usr/sbin/nft`、要留主機稽核（`HSM_HOST_AUDIT` 預設 `on`）卻沒有稽核工具、有網域憑證卻沒有私鑰。其他的（時鐘沒同步、SELinux 標籤模組載入失敗、稽核規則沒生效、記憶體裡的祕密資料夾不在 `/run/hsm` 底下）印警告、繼續做完，最後再把所有警告與注意事項（例如 `HSM_HOST_AUDIT=off`）列一次；也都進 journald（`journalctl -t hsm-deploy`）。預期外的指令失敗照樣中止。
+`host/install.sh` 在改主機之前先檢查，不過就中止：`.env`、`.env` 實際所在的資料夾或部署資料夾的擁有者不是 root、或群組與其他人能寫（它以 root 執行 `.env` 的內容；群組是 root 或維運人員的群組都可以，錯誤訊息會印出修正的指令；再上層的資料夾不檢查，也要自己確認只有 root 能改）、找不到 `HSM_CLI` 的容器執行環境或 `HSM_COMPOSE` 不能用、`HSM_BLOCK_METADATA` 或 `HSM_HOST_AUDIT` 不是 `on`／`off`、`HSM_CONFIG`、`HSM_DATA` 或 `HSM_SECRETS_DIR` 不是絕對路徑、用了英數字與 `.` `_` `-` `/` 以外的字、不到兩層（例如 `/var`），或 `HSM_CONFIG` 與 `HSM_DATA` 是同一個資料夾、一個在另一個裡面（稽核規則與 SELinux 標籤直接寫這些路徑）、要擋中繼資料（含設了 `off` 但判斷在雲端）卻沒有 `/usr/sbin/nft`、要留主機稽核（`HSM_HOST_AUDIT` 預設 `on`）卻沒有稽核工具、有網域憑證卻沒有私鑰。其他的（時鐘沒同步、SELinux 標籤模組載入失敗、稽核規則沒生效、記憶體裡的祕密資料夾不在 `/run/hsm` 底下）印警告、繼續做完，最後再把所有警告與注意事項（例如 `HSM_HOST_AUDIT=off`）列一次；也都進 journald（`journalctl -t hsm-deploy`）。預期外的指令失敗照樣中止。
 
-**這次改版之前部署的主機**：舊的設定照樣能用，不整理也可以。要整理成新的做法：祕密檔照「祕密」表 `chown root:<群組>`，有 `setfacl` 的話再 `setfacl -b` 拿掉舊的 ACL；之前用 `semanage fcontext` 加的標籤規則留著無妨，要拿掉的話（有裝 `semanage` 才需要）`semanage fcontext -d '/opt/hsm/config(/.*)?'`、`semanage fcontext -d '/opt/hsm/data(/.*)?'`。
+**這次改版之前部署的主機**：repo 或 `.env` 屬於別的帳號、或群組與其他人能寫的，要先改成只有 root 能改，否則 `host/install.sh`、`host/luna-install.sh` 與 `pki.sh push` 會停下來、不載入 `.env`。先確認內容沒有被別人改過，再執行（repo 在別處就換掉路徑；`.env` 是指到 repo 外面的符號連結時，那個檔案與它的資料夾也要改）：
+
+```bash
+chown -R root /opt/hsm/src; chmod -R go-w /opt/hsm/src
+```
+
+其他舊的設定照樣能用，不整理也可以。要整理成新的做法：祕密檔照「祕密」表 `chown root:<群組>`，有 `setfacl` 的話再 `setfacl -b` 拿掉舊的 ACL；之前用 `semanage fcontext` 加的標籤規則留著無妨，要拿掉的話（有裝 `semanage` 才需要）`semanage fcontext -d '/opt/hsm/config(/.*)?'`、`semanage fcontext -d '/opt/hsm/data(/.*)?'`。
 
 ### 資料要放在會留下來的儲存上
 
@@ -625,7 +632,7 @@ journalctl -u rsyslog --since -10min          # 不應該有 cannot connect、su
   data/     postgres/、health/（後端量資料磁碟用量的位置，空的）、acme/（用 Let's Encrypt 時）
 ```
 
-參考腳本（`host/luna-install.sh`、`host/hsm-cut`）、`compose.luna.yaml`，以及 `host/systemd/hsm-block-metadata.service`、`host/rsyslog-hsm-forward.conf.example` 寫死 `/opt/hsm`，路徑改了這幾支要跟著改或自己做同樣的事。`host/install.sh` 的資料夾、稽核規則與 SELinux 標籤照 `HSM_CONFIG`、`HSM_DATA`，只有部署檔假設在 `/opt/hsm/deploy`。`HSM_SECRETS_DIR` 沒填時 compose 與 `host/install.sh` 都用 `/opt/hsm/config/secrets`，不會跟著 `HSM_CONFIG`，改了 `HSM_CONFIG` 就一起填。
+參考腳本（`host/luna-install.sh`、`host/hsm-cut`）、`compose.luna.yaml`，以及 `host/systemd/hsm-block-metadata.service`、`host/rsyslog-hsm-forward.conf.example` 寫死 `/opt/hsm`，路徑改了這幾支要跟著改或自己做同樣的事。`host/install.sh` 的資料夾、稽核規則與 SELinux 標籤照 `HSM_CONFIG`、`HSM_DATA`，只有部署檔假設在 `/opt/hsm/deploy`。`HSM_SECRETS_DIR` 是符號連結時，權限、稽核規則與 SELinux 標籤都用它指到的實際路徑，改了連結要再跑一次。`HSM_SECRETS_DIR` 沒填時 compose 與 `host/install.sh` 都用 `/opt/hsm/config/secrets`，不會跟著 `HSM_CONFIG`，改了 `HSM_CONFIG` 就一起填。
 
 | 位置 | 內容 | 權限 |
 |---|---|---|
