@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.time.Duration;
 import java.time.Instant;
@@ -15,6 +17,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
@@ -164,6 +167,23 @@ abstract class AbstractSchemaTest {
         JdbcTemplate ro = as(TestDb.READONLY);
         assertThat(ro.queryForObject("select count(*) from custody.mail_delivery where message_id = ?", Integer.class, message)).isEqualTo(1);
         assertThatThrownBy(() -> ro.update("update custody.mail_delivery set status = 'sent' where message_id = ?", message)).isInstanceOf(DataAccessException.class);
+    }
+
+    /** 部署每次啟動都先跑 migrate：已經是最新版時什麼都不做。 */
+    @Test
+    void migratingAnUpToDateDatabaseDoesNothing() {
+        assertThat(Migrate.run(db().url(TestDb.OWNER), TestDb.OWNER, db().password(TestDb.OWNER)).migrationsExecuted).isZero();
+    }
+
+    /** migrate 指令從祕密檔讀設定（跟 compose 掛進來的一樣）：成功回 0，擁有者密碼錯回 1，部署就不會接著啟動服務。 */
+    @Test
+    void theMigrateCommandReadsSecretFilesAndReturnsOneOnFailure(@TempDir Path secrets) throws Exception {
+        Files.writeString(secrets.resolve(Migrate.DB_URL), db().url(TestDb.OWNER));
+        Files.writeString(secrets.resolve(Migrate.OWNER_USER), TestDb.OWNER + "\n");
+        Files.writeString(secrets.resolve(Migrate.OWNER_PASSWORD), db().password(TestDb.OWNER) + "\n");
+        assertThat(Migrate.command(secrets)).isZero();
+        Files.writeString(secrets.resolve(Migrate.OWNER_PASSWORD), "wrong-password");
+        assertThat(Migrate.command(secrets)).isEqualTo(1);
     }
 
     @Test

@@ -21,6 +21,7 @@ public class PostgresDb extends TestDb {
             alter role custody_app set search_path = custody;
             alter role custody_readonly set search_path = custody;
             """.formatted(OWNER_PW, APP_PW, RO_PW, container.getDatabaseName()));
+        migrate();
     }
 
     @Override

@@ -9,7 +9,6 @@ services:
       additional_contexts:
         repo: ${HSM_SRC:-..}
         frontend: ${HSM_SRC:-..}/frontend
+  # migrate 用同一個映像檔（compose.yaml），就是上面建的那個，不要去倉庫拉
   migrate:
-    build:
-      context: ${HSM_SRC:-..}
-      dockerfile: deploy/migrate/Dockerfile
+    pull_policy: never

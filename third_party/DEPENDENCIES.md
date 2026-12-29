@@ -136,7 +136,6 @@
 | `org.springframework.boot:spring-boot-actuator` | 4.1.2 | Apache-2.0 | backend |
 | `org.springframework.boot:spring-boot-actuator-autoconfigure` | 4.1.2 | Apache-2.0 | backend |
 | `org.springframework.boot:spring-boot-autoconfigure` | 4.1.2 | Apache-2.0 | backend |
-| `org.springframework.boot:spring-boot-flyway` | 4.1.2 | Apache-2.0 | backend |
 | `org.springframework.boot:spring-boot-health` | 4.1.2 | Apache-2.0 | backend |
 | `org.springframework.boot:spring-boot-http-converter` | 4.1.2 | Apache-2.0 | backend |
 | `org.springframework.boot:spring-boot-jackson` | 4.1.2 | Apache-2.0 | backend |
@@ -148,7 +147,6 @@
 | `org.springframework.boot:spring-boot-sql` | 4.1.2 | Apache-2.0 | backend |
 | `org.springframework.boot:spring-boot-starter` | 4.1.2 | Apache-2.0 | backend |
 | `org.springframework.boot:spring-boot-starter-actuator` | 4.1.2 | Apache-2.0 | backend |
-| `org.springframework.boot:spring-boot-starter-flyway` | 4.1.2 | Apache-2.0 | backend |
 | `org.springframework.boot:spring-boot-starter-jackson` | 4.1.2 | Apache-2.0 | backend |
 | `org.springframework.boot:spring-boot-starter-jdbc` | 4.1.2 | Apache-2.0 | backend |
 | `org.springframework.boot:spring-boot-starter-logging` | 4.1.2 | Apache-2.0 | backend |
