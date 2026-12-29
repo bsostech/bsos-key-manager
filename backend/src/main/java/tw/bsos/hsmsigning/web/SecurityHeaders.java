@@ -2,6 +2,8 @@ package tw.bsos.hsmsigning.web;
 
 import java.io.IOException;
 
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -15,6 +17,7 @@ import jakarta.servlet.http.HttpServletResponse;
  * 後台頁面與客戶 API 文件的靜態檔由 ConsolePages 換成只防嵌入。
  */
 @Component
+@Order(Ordered.HIGHEST_PRECEDENCE + 1)   // 緊接在 RequestIds 之後：後面的過濾器直接拒絕的回應也帶
 class SecurityHeaders extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain) throws ServletException, IOException {

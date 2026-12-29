@@ -32,14 +32,22 @@ class ErrorAdvice {
             return body(500, "INTERNAL_ERROR", "系統內部錯誤", requestId);
         }
         return switch (status) {
-            case 404 -> body(404, "NOT_FOUND", "找不到這個路徑", requestId);
+            case 404 -> ResponseEntity.status(404).cacheControl(CacheControl.noStore()).body(notFound(requestId));
             case 405 -> body(405, "METHOD_NOT_ALLOWED", "這個路徑不支援這個方法", requestId);
             default -> body(status, "INVALID_REQUEST", "請求格式不正確", requestId);
         };
     }
 
+    /** 路徑不存在的錯誤本文；PathParameterGuard 在進到 Spring MVC 之前拒絕時也用這個。 */
+    static Map<String, Object> notFound(String requestId) {
+        return error("NOT_FOUND", "找不到這個路徑", requestId);
+    }
+
+    private static Map<String, Object> error(String code, String message, String requestId) {
+        return Map.of("error", Map.of("code", code, "message", message), "requestId", requestId);
+    }
+
     private static ResponseEntity<Map<String, Object>> body(int status, String code, String message, String requestId) {
-        return ResponseEntity.status(status).cacheControl(CacheControl.noStore())
-            .body(Map.of("error", Map.of("code", code, "message", message), "requestId", requestId));
+        return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(error(code, message, requestId));
     }
 }

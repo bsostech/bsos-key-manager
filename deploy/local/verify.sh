@@ -29,6 +29,27 @@ check() {
   fi
 }
 
+# 安全標頭：後端每個回應都帶，閘道自己回的（錯誤、轉址）由閘道補；每個都要剛好一份，兩邊都加會出現兩份
+SEC_HEADERS=(X-Content-Type-Options X-Frame-Options Strict-Transport-Security Referrer-Policy Content-Security-Policy)
+# check_headers <說明> <預期狀態碼> <curl -D 印出的回應標頭>
+check_headers() {
+  local name="$1" want="$2" hdr="$3" code miss="" h
+  code="$(head -n 1 <<<"$hdr" | awk '{print $2}')"
+  for h in "${SEC_HEADERS[@]}"; do
+    [[ "$(grep -ci "^$h:" <<<"$hdr")" == 1 ]] || miss+=" $h"
+  done
+  if [[ "$code" == "$want" && -z "$miss" ]]; then
+    printf 'ok    %s\n' "$name"
+  else
+    printf 'FAIL  %s：預期 %s、5 個標頭各一份，實際 %s，缺或重複：%s\n' "$name" "$want" "$code" "${miss:- 無}"; fail=1
+  fi
+}
+# headers <說明> <預期狀態碼> <curl 參數…>
+headers() {
+  local name="$1" want="$2"; shift 2
+  check_headers "$name" "$want" "$(curl -s -o /dev/null -D - --cacert server-ca.pem "${D[@]}" "$@")"
+}
+
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout clients/rogue.key -out clients/rogue.crt -days 30 -subj /CN=rogue 2>/dev/null
 OTHER="$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(open("clients/revoked-test.crt").read(),safe=""))')"
 
@@ -49,6 +70,10 @@ check "客戶自己塞指紋標頭"           200 '"customerCode":"IN-9001"' "${
 check "打不到 /admin"               404 NOT_FOUND "${CERT[@]}" $API/admin/session
 check "打不到 /actuator"            404 NOT_FOUND "${CERT[@]}" $API/actuator/health
 check "打不到後台頁面"               404 NOT_FOUND "${CERT[@]}" $API/
+# 帶 ; 再用 %2f 跳回 /v1/：閘道正規化成 /v1/x 而轉給後端，後端看到的卻是 ; 前面的路徑
+check "帶 ;%2f 打不到後台 API"        404 NOT_FOUND --path-as-is "${CERT[@]}" -H "X-Custody-Admin: 1" "$API/admin/session;%2f..%2f..%2fv1%2fx"
+check "帶 ;%2f 打不到 /actuator"      404 NOT_FOUND --path-as-is "${CERT[@]}" "$API/actuator/health;%2f..%2f..%2fv1%2fx"
+check "帶編碼的 %3B 也不轉後端"        404 NOT_FOUND --path-as-is "${CERT[@]}" "$API/admin/session%3b%2f..%2f..%2fv1%2fx"
 
 echo "== 後台（用 IP 連）"
 check "不帶憑證開後台頁面"           200 '<div id="root">' $ADMIN/
@@ -85,16 +110,31 @@ for h in "X-Frame-Options: DENY" "frame-ancestors 'none'" "Cache-Control: no-cac
   if grep -qi "$h" <<<"$hdr"; then echo "ok    $h"; else echo "FAIL  缺 $h"; fail=1; fi
 done
 
+echo "== 閘道自己回的錯誤也帶安全標頭（轉給後端的回應不重複）"
+headers "客戶 API 轉給後端"            200 "${CERT[@]}" -H "X-API-Key: $K" $API/v1/ping
+headers "後台頁面轉給後端"             200 $ADMIN/
+headers "客戶 API 沒開放的路徑"         404 "${CERT[@]}" $API/nope
+headers "客戶 API 帶 ; 的路徑"          404 --path-as-is "${CERT[@]}" "$API/v1/ping;x"
+headers "客戶 API 沒帶憑證"             403 $API/v1/ping
+headers "後台沒開放的路徑"              404 $ADMIN/nope
+headers "後台 Host 不在白名單"          421 -H "Host: evil.example:$ADMIN_PORT" $ADMIN/
+headers "網域 SNI 與 Host 不一致"       421 -H "Host: sign-admin.localhost:$API_PORT" "${CERT[@]}" https://sign-api.localhost:$API_PORT/v1/ping
+
 echo "== 限速（客戶 API 每張憑證每秒 20 次、瞬間 40）"
-codes="$(for _ in $(seq 80); do curl -s -o /dev/null -w '%{http_code}\n' --cacert server-ca.pem "${CERT[@]}" -H "X-API-Key: $K" $API/v1/ping & done; wait)"
+hdrs="$(mktemp -d)"
+codes="$(for i in $(seq 80); do curl -s -o /dev/null -D "$hdrs/$i" -w '%{http_code}\n' --cacert server-ca.pem "${CERT[@]}" -H "X-API-Key: $K" $API/v1/ping & done; wait)"
 n429="$(grep -c 429 <<<"$codes")"
 if (( n429 > 0 )); then echo "ok    80 次同時呼叫有 $n429 次回 429"; else echo "FAIL  80 次同時呼叫沒有 429"; fail=1; fi
+first429="$(grep -l '^HTTP/[0-9.]* 429' "$hdrs"/* | head -n 1)"
+check_headers "限速的 429 也帶安全標頭" 429 "$(cat "${first429:-/dev/null}")"
+rm -rf "$hdrs"
 
 echo "== 後台來源 IP 名單（暫時換成全擋，結束後換回）"
 cp config/gateway/admin-allow.conf config/gateway/admin-allow.conf.verify
 echo 'deny all;' > config/gateway/admin-allow.conf
 "$HERE/compose.sh" exec -T gateway nginx -s reload >/dev/null 2>&1; sleep 2
 check "名單外：IP 後台"              403 '' $ADMIN/
+headers "名單外的 403 也帶安全標頭"     403 $ADMIN/
 check "名單外：網域後台"              403 '' https://sign-admin.localhost:$API_PORT/
 check "名單外：網域後台 API 文件"      403 '' https://sign-admin.localhost:$API_PORT/docs/institution-api.html
 check "名單外：客戶 API 不受影響"      200 '"customerCode":"IN-9001"' "${CERT[@]}" -H "X-API-Key: $K" https://sign-api.localhost:$API_PORT/v1/ping

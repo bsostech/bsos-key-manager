@@ -1,5 +1,7 @@
 package tw.bsos.hsmsigning;
 
+import java.net.URI;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -133,6 +135,24 @@ class ServiceBasicsTest {
         mvc.perform(get("/console/index.html")).andExpect(status().isNotFound());
         mvc.perform(get("/assets/../../application.properties")).andExpect(status().isNotFound());
         mvc.perform(get("/assets/%2e%2e/index.html")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void pathsWithASemicolonAreNotFoundBeforeTheyReachAnything() throws Exception {
+        // 不擋的話 Spring 會拿掉 ; 之後的部分，/v1/ping;x 進到 /v1/ping；前面的 proxy 卻把它當成另一個路徑。
+        // 用 URI.create 照原樣送：get(String) 會把 %3B 再編碼成 %253B
+        for (String path : new String[] {"/v1/ping;x", "/v1/ping%3Bx", "/admin;x/session", "/actuator/health;x"}) {
+            securityHeaders(mvc.perform(get(URI.create(path))))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("NOT_FOUND"))
+                .andExpect(jsonPath("$.requestId").isNotEmpty())
+                .andExpect(header().string("Cache-Control", "no-store"));
+        }
+    }
+
+    @Test
+    void aSemicolonInTheQueryStringIsNotAPathParameter() throws Exception {
+        mvc.perform(get("/v1/ping").queryParam("q", "a;b")).andExpect(status().is(not(404)));
     }
 
     @Test
