@@ -194,6 +194,9 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # 祕密掛在 /run/secrets/ 底下，原因見後端那段：沒有這個，RHEL 系的 Podman 會把主機的 rhsm 也放進來
+    tmpfs:
+      - /run/secrets:mode=0755
     logging:
       driver: ${HSM_LOG_DRIVER:-journald}
       options:

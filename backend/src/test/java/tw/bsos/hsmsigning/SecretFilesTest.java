@@ -34,8 +34,12 @@ class SecretFilesTest {
     }
 
     @Test
-    void hiddenFoldersAreIgnored() throws Exception {
-        Files.createDirectory(secrets.resolve("..data"));
+    void foldersThatAreNotOurSecretsAreIgnored() throws Exception {
+        Files.createDirectory(secrets.resolve("rhsm"));                 // RHEL 系的 Podman 掛進來的訂閱資料夾
+        Files.createDirectory(secrets.resolve("etc-pki-entitlement"));
+        Files.createDirectory(secrets.resolve("..data"));               // Kubernetes 的祕密資料夾
+        Files.writeString(secrets.resolve("CUSTODY_APP_PASSWORD"), "App#Pass123");
         assertThat(SecretFiles.folders(secrets)).isEmpty();
+        assertThatCode(() -> SecretFiles.check(secrets)).doesNotThrowAnyException();
     }
 }
