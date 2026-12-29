@@ -169,23 +169,78 @@ from sys.fn_get_audit_file('/var/opt/mssql/audit/hsm_audit_*.sqlaudit', default,
 order by event_time;
 ```
 
-**外拋**：SQL Server on Linux 的稽核只能寫到檔案（`TO APPLICATION_LOG`、`TO SECURITY_LOG` 建得起來，但一啟動就因為寫不進事件記錄而停止）。稽核檔是二進位格式，rsyslog 不能直接讀，所以定時用上面的查詢取出新的紀錄、一筆一行寫進 journald，再由外拋的設定送出。例如在有 `sqlcmd` 與外拋設定的主機上，用 systemd timer 或 cron 每分鐘跑一次：
+**外拋**：SQL Server on Linux 的稽核只能寫到檔案（`TO APPLICATION_LOG`、`TO SECURITY_LOG` 建得起來，但一啟動就因為寫不進事件記錄而停止）。稽核檔是二進位格式，rsyslog 不能直接讀，所以定時用上面的查詢取出新的紀錄、一筆一行寫進 journald，再由外拋的設定送出。下面分三步：建只能讀稽核紀錄的帳號、讓主機信任 SQL Server 的憑證、定時跑腳本。在 SQL Server 2019 與 2022（Linux 容器）測過。
 
-```bash
-#!/bin/bash
-# 讀稽核檔的帳號：SQL Server 2019 要 CONTROL SERVER，2022 起 VIEW SERVER SECURITY AUDIT 就夠；密碼放 SQLCMDPASSWORD
-set -euo pipefail
-state=/var/lib/hsm-mssql-audit/last; mkdir -p "${state%/*}"
-exec 9> "$state.lock"; flock -n 9 || exit 0        # 上一次還沒跑完就跳過
-last=$(cat "$state" 2>/dev/null || echo 2000-01-01)
-# 時間是 UTC。只取 5 秒以前的：SQL Server 寫進稽核檔有延遲，太新的可能還沒寫完
-# -b：查詢出錯時結束碼不是 0（錯誤訊息印在標準輸出，不加會被當成稽核紀錄送出）
-sqlcmd -b -C -S <SQL Server> -U <帳號> -h -1 -W -s '|' -Q "set nocount on;
+**第一步，建外拋用的帳號。** 直接讀稽核檔的權限很大（SQL Server 2019 要 `CONTROL SERVER`，等於能管整台伺服器；2022 起是 `VIEW SERVER SECURITY AUDIT`），不要給外拋的帳號。改成把查詢包成一支預存程序，用憑證簽章，讀檔的權限只給憑證對應的登入（這種登入不能用來連線）；外拋的帳號只能執行這支預存程序。以 sysadmin 執行：
+
+```sql
+use master;
+go
+create procedure dbo.hsm_audit_export @after datetime2(7) as
+begin
+  set nocount on;
+  -- 時間是 UTC。只取 5 秒以前的：SQL Server 寫進稽核檔有延遲，太新的可能還沒寫完
   select convert(varchar(27), event_time, 121), action_id, succeeded, server_principal_name, client_ip,
          database_name, object_name, replace(replace(statement, char(13), ' '), char(10), ' ')
   from sys.fn_get_audit_file('/var/opt/mssql/audit/hsm_audit_*.sqlaudit', default, default)
-  where event_time > '$last' and event_time < dateadd(second, -5, sysutcdatetime())
-  order by event_time" > "$state.new"
+  where event_time > @after and event_time < dateadd(second, -5, sysutcdatetime())
+  order by event_time;
+end
+go
+-- <簽章密碼> 只在這一段用，隨機產生，不用留：簽完就刪掉私鑰，之後沒有人能用這張憑證再簽別的程式
+create certificate hsm_audit_export_cert
+  encryption by password = '<簽章密碼>' with subject = 'hsm_audit_export', expiry_date = '2099-12-31';
+add signature to dbo.hsm_audit_export by certificate hsm_audit_export_cert with password = '<簽章密碼>';
+alter certificate hsm_audit_export_cert remove private key;
+create login hsm_audit_export_signer from certificate hsm_audit_export_cert;
+grant control server to hsm_audit_export_signer;   -- SQL Server 2022 起改成 grant view server security audit
+create login hsm_audit_reader with password = '<外拋帳號的密碼>';
+create user hsm_audit_reader for login hsm_audit_reader;
+grant execute on dbo.hsm_audit_export to hsm_audit_reader;
+go
+```
+
+| 帳號 | 需要的權限 | 說明 |
+|---|---|---|
+| `hsm_audit_reader`（腳本用它連線） | 連線（`CONNECT SQL`，建登入時就有）、`master` 裡 `dbo.hsm_audit_export` 的 `EXECUTE` | 不加任何伺服器角色，也不在 `custody` 建使用者：讀不到業務資料、不能直接讀稽核檔、不能停用稽核 |
+| `hsm_audit_export_signer`（憑證對應的登入） | 2019 是 `CONTROL SERVER`，2022 起是 `VIEW SERVER SECURITY AUDIT` | 不能登入，只在執行簽章過的預存程序時生效 |
+
+預存程序一改內容，簽章就失效，外拋會因為權限不足而失敗。要改的時候，把預存程序、`hsm_audit_export_signer` 與 `hsm_audit_export_cert` 刪掉，照上面重建，再重新授權 `EXECUTE`。
+
+**第二步，讓主機信任 SQL Server 的憑證。** 腳本以 TLS 連線並驗 SQL Server 的憑證，要符合兩件事：
+
+- **SQL Server 用營運單位 CA 發的伺服器憑證**，憑證的 SAN 有腳本 `-S` 填的那個名稱（例如 `sql.bank.example`）。沒有設憑證時，SQL Server 用自己產生的自簽憑證，驗不過。SQL Server on Linux 的設定方式（私鑰屬於 `mssql`、權限 400，重啟才生效）：
+
+  ```bash
+  /opt/mssql/bin/mssql-conf set network.tlscert /etc/ssl/certs/mssql.pem
+  /opt/mssql/bin/mssql-conf set network.tlskey /etc/ssl/private/mssql.key
+  systemctl restart mssql-server
+  ```
+
+- **跑腳本的主機信任簽它的 CA**。把 CA 憑證（PEM）放進系統的信任清單。憑證是中繼 CA 簽的，根 CA 與中繼 CA 都要放，一個檔案一張：SQL Server 連線時只送自己的憑證，把中繼 CA 接在它的憑證檔後面也不會送出來：
+
+  ```bash
+  # RHEL
+  cp sql-ca.pem /etc/pki/ca-trust/source/anchors/hsm-sql-ca.pem && update-ca-trust
+  # Ubuntu（副檔名一定要是 .crt）
+  cp sql-ca.pem /usr/local/share/ca-certificates/hsm-sql-ca.crt && update-ca-certificates
+  ```
+
+確認驗得過（會問密碼，要印出 `1`）：`sqlcmd -N -S sql.bank.example -U hsm_audit_reader -Q "select 1"`。出現 `unable to get local issuer certificate` 是主機缺了根 CA 或中繼 CA，`self-signed certificate`（舊版 OpenSSL 是 `self signed certificate`）是 SQL Server 還在用自簽憑證，`subject name does not match host name` 是 `-S` 的名稱不在憑證上。
+
+**第三步，定時跑腳本。** 在有 `sqlcmd`（`mssql-tools18`）與外拋設定的主機上，把密碼放進只有 root 讀得到的檔案（`/etc/hsm-mssql-audit/password`，權限 600，只有一行），用 systemd timer 或 cron 以 root 每分鐘跑一次：
+
+```bash
+#!/bin/bash
+set -euo pipefail
+SQLCMDPASSWORD=$(cat /etc/hsm-mssql-audit/password); export SQLCMDPASSWORD   # 不寫在指令列，同一台主機的其他人看得到
+state=/var/lib/hsm-mssql-audit/last; mkdir -p "${state%/*}"
+exec 9> "$state.lock"; flock -n 9 || exit 0        # 上一次還沒跑完就跳過
+last=$(cat "$state" 2>/dev/null || echo 2000-01-01)
+# -N：一定加密，並驗 SQL Server 的憑證（CA 與名稱）
+# -b：查詢出錯時結束碼不是 0（錯誤訊息印在標準輸出，不加會被當成稽核紀錄送出）
+sqlcmd -b -N -S sql.bank.example -U hsm_audit_reader -h -1 -W -s '|' \
+  -Q "exec master.dbo.hsm_audit_export @after = '$last'" > "$state.new"
 [[ -s "$state.new" ]] || exit 0
 next=$(tail -n 1 "$state.new" | cut -d'|' -f1)
 [[ $next =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7}$ ]] || { echo "unexpected sqlcmd output: $next" >&2; exit 1; }
@@ -193,7 +248,11 @@ logger -t mssql-audit --size 65536 < "$state.new"  # logger 預設一行最多 1
 echo "$next" > "$state.tmp" && mv "$state.tmp" "$state"
 ```
 
-日誌伺服器上每一筆是一行 `mssql-audit: <時間（UTC）>|<action_id>|<succeeded>|<帳號>|<來源 IP>|<資料庫>|<物件>|<語句>`。這個帳號每次查詢的登入也會被記下，下一次一起送出。查詢失敗（密碼錯、權限被拿掉、連不上）時腳本以非 0 結束、不送也不前進，修好後從上次送到的地方接著送。`-C` 是不驗 SQL Server 的憑證，SQL Server 用的是主機信任的 CA 發的憑證時拿掉。SQL Server 裝在 Windows 上時，稽核可以改寫到 Windows 的事件記錄（`TO APPLICATION_LOG` 或 `TO SECURITY_LOG`），由營運單位既有的事件轉送送出。
+日誌伺服器上每一筆是一行 `mssql-audit: <時間（UTC）>|<action_id>|<succeeded>|<帳號>|<來源 IP>|<資料庫>|<物件>|<語句>`。這個帳號每次查詢的登入也會被記下，下一次一起送出。查詢失敗（密碼錯、權限被拿掉、憑證驗不過、連不上）時腳本以非 0 結束、不送也不前進，修好後從上次送到的地方接著送。
+
+**僅測試環境**：測試用的 SQL Server 只有自簽憑證時，可以在 `sqlcmd` 加 `-C`，連線仍然加密但不驗憑證。正式環境不要加：網路上的其他機器可以冒充 SQL Server，拿到帳號的密碼，或回傳假的稽核紀錄。
+
+SQL Server 裝在 Windows 上時，稽核可以改寫到 Windows 的事件記錄（`TO APPLICATION_LOG` 或 `TO SECURITY_LOG`），由營運單位既有的事件轉送送出。
 
 ### 還原到另一台資料庫
 
