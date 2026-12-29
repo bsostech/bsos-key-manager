@@ -58,6 +58,7 @@ Nothing has been released yet. The first release will be 0.0.1.
 - The host audit packages (`audit-rules` on RHEL 10, `auditd` on Ubuntu) are still required by default. Hosts whose baseline already audits the configuration and secrets can set `HSM_HOST_AUDIT=off`; `host/install.sh` then skips the audit rules, removes rules it installed before, and shows a note at the end.
 - Hosts outside a cloud can set `HSM_BLOCK_METADATA=off` to skip blocking the metadata address. `host/install.sh` then removes a block it installed before.
 - Hosts deployed before this change keep working with their ACLs and `semanage` rules; `deploy/README.md` describes how to tidy them up.
+- The backend image now serves the admin console and the customer API documentation, so the separate `frontend` image, container and `edge` network are gone. The console keeps its response headers, and API responses now also carry `Referrer-Policy: no-referrer`. On the admin entry, the gateway forwards only the console paths and `/admin/`, and answers everything else with 404 itself. Callers on the same host now reach the gateway from `<HSM_NET_PREFIX>.0.1`.
 
 ### Fixed
 

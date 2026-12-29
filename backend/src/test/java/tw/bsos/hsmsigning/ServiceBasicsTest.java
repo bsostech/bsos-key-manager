@@ -22,7 +22,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.forwardedUrl;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -95,10 +97,54 @@ class ServiceBasicsTest {
         securityHeaders(mvc.perform(get("/actuator/health")));
     }
 
+    @Test
+    void apiResponsesAllowNothingToLoad() throws Exception {
+        mvc.perform(get("/admin/session")).andExpect(header().string("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"));
+        mvc.perform(get("/v1/ping")).andExpect(header().string("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"));
+    }
+
+    @Test
+    void consolePagesAreServedFromTheJarWithTheirOwnHeaders() throws Exception {
+        securityHeaders(mvc.perform(get("/index.html")))
+            .andExpect(status().isOk())
+            .andExpect(content().string(containsString("<title>console</title>")))
+            .andExpect(header().string("Content-Security-Policy", "frame-ancestors 'none'"))
+            .andExpect(header().string("Cache-Control", "no-cache"));
+        securityHeaders(mvc.perform(get("/assets/app-abc123.js")))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Cache-Control", containsString("immutable")));
+        securityHeaders(mvc.perform(get("/docs/institution-api.html")))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Content-Security-Policy", "frame-ancestors 'none'"))
+            .andExpect(header().string("Cache-Control", "no-cache"));
+        // MockMvc 不會真的 forward，/ 實際拿到的標頭由 deploy/local/verify.sh 透過閘道檢查
+        mvc.perform(get("/")).andExpect(status().isOk()).andExpect(forwardedUrl("/index.html"));
+    }
+
+    @Test
+    void pagesWithoutAHashInTheirNameAreNeverAnsweredWithNotModified() throws Exception {
+        // 退版換回較舊的映像檔時，瀏覽器帶的時間比檔案新，也要拿到完整的舊版頁面
+        mvc.perform(get("/index.html").header("If-Modified-Since", "Fri, 01 Jan 2099 00:00:00 GMT")).andExpect(status().isOk());
+        mvc.perform(get("/docs/institution-api.html").header("If-Modified-Since", "Fri, 01 Jan 2099 00:00:00 GMT")).andExpect(status().isOk());
+    }
+
+    @Test
+    void onlyTheListedConsolePathsAreServed() throws Exception {
+        mvc.perform(get("/console/index.html")).andExpect(status().isNotFound());
+        mvc.perform(get("/assets/../../application.properties")).andExpect(status().isNotFound());
+        mvc.perform(get("/assets/%2e%2e/index.html")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void consolePagesOnlyAnswerReads() throws Exception {
+        mvc.perform(post("/index.html")).andExpect(status().isMethodNotAllowed());
+    }
+
     static ResultActions securityHeaders(ResultActions r) throws Exception {
         return r.andExpect(header().string("X-Content-Type-Options", "nosniff"))
             .andExpect(header().string("X-Frame-Options", "DENY"))
             .andExpect(header().string("Strict-Transport-Security", containsString("max-age=")))
+            .andExpect(header().string("Referrer-Policy", "no-referrer"))
             .andExpect(header().string("Content-Security-Policy", containsString("frame-ancestors 'none'")));
     }
 }

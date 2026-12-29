@@ -8,4 +8,4 @@
 | `OFL-Noto-Sans-TC.txt` | Noto Sans TC | 上游 google/fonts 的 `ofl/notosanstc/OFL.txt`。`@fontsource-variable/noto-sans-tc` 附的 `LICENSE` 開頭是通用字樣，不是這個字型的著作權行 |
 | `OFL-Outfit.txt` | Outfit | `@fontsource-variable/outfit` 套件附的 `LICENSE` |
 
-字型檔本身不在 repo 裡，建置時由 npm 套件打包進產物。照 `frontend/Dockerfile` 建的映像檔已經把這個資料夾與 `NOTICE` 放在 `/licenses/`；只散布建置產物（`dist/`）時，請連同這個資料夾與 `NOTICE` 一起提供。
+字型檔本身不在 repo 裡，建置時由 npm 套件打包進產物。照 `backend/Dockerfile` 建的映像檔已經把這個資料夾與 `NOTICE` 放在 `/licenses/`；只散布建置產物（`dist/`）時，請連同這個資料夾與 `NOTICE` 一起提供。

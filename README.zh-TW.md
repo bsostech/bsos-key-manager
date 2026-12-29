@@ -31,7 +31,7 @@ BSOS Key Manager 是給營運單位用的簽名服務：用自己的 HSM 替客�
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
-  <img alt="架構：客戶的系統以 mTLS 443、管理員的瀏覽器以 HTTPS 8443 連到營運單位主機上的閘道；閘道把客戶 API 與後台 API 轉給後端，其餘轉給後台頁面；後端連 PostgreSQL，並以 PKCS#11 連主機外的 HSM。" src="docs/assets/architecture-light.svg" width="720">
+  <img alt="架構：客戶的系統以 mTLS 443、管理員的瀏覽器以 HTTPS 8443 連到營運單位主機上的閘道；閘道把客戶 API、後台 API 與後台頁面都轉給後端；後端連 PostgreSQL，並以 PKCS#11 連主機外的 HSM。" src="docs/assets/architecture-light.svg" width="720">
 </picture>
 
 閘道只認 CA，後端認是哪一家：閘道確認憑證是信任的 CA 發的、沒被撤銷、沒過期，再把整張憑證轉給後端；後端自己算指紋，比對這家客戶登記的那一張。後端只信任從閘道來的請求。
@@ -54,7 +54,7 @@ npm run dev        # http://localhost:5187
 
 **2. 在本機跑整套**
 
-用容器起閘道、後端、後台頁面與資料庫，連本機用的 CA 與憑證都幫你產生。需要 Docker 與 Docker Compose v2、easy-rsa 3.2 以上、openssl、python3、curl。步驟在 [`deploy/README.md`](deploy/README.md) 的「本機跑一次」。
+用容器起閘道、後端（也送後台頁面）與資料庫，連本機用的 CA 與憑證都幫你產生。需要 Docker 與 Docker Compose v2、easy-rsa 3.2 以上、openssl、python3、curl。步驟在 [`deploy/README.md`](deploy/README.md) 的「本機跑一次」。
 
 本機沒有 HSM，簽名、新增客戶與變更地址會回 `503 HSM_UNAVAILABLE`，其他功能都能試。要在本機也簽得出名，照 [`deploy/README.md`](deploy/README.md) 的「本機接 SoftHSM」接上軟體的 HSM。
 
@@ -120,4 +120,4 @@ BSOS Key Manager 由 [BSOS](https://www.bsos.co) 開發與維護；BSOS 提供�
 
 ## 授權
 
-採用 [Apache License 2.0](LICENSE)。Copyright 2026 BSOS。授權不包含 BSOS 的名稱與標誌，見 [`TRADEMARKS.md`](TRADEMARKS.md)。用到的第三方軟體與字型列在 [`NOTICE`](NOTICE) 與 [`third_party/`](third_party/)；後端與後台頁面的映像檔裡也帶著一份，在 `/licenses/`。
+採用 [Apache License 2.0](LICENSE)。Copyright 2026 BSOS。授權不包含 BSOS 的名稱與標誌，見 [`TRADEMARKS.md`](TRADEMARKS.md)。用到的第三方軟體與字型列在 [`NOTICE`](NOTICE) 與 [`third_party/`](third_party/)；後端的映像檔裡也帶著一份，在 `/licenses/`。

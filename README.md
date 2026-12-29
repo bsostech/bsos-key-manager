@@ -33,7 +33,7 @@ The full rules for each feature are in [`docs/design.md`](docs/design.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-en-dark.svg">
-  <img alt="Architecture: the customer's system reaches the gateway on the operator's host over mTLS 443, and the administrator's browser over HTTPS 8443; the gateway passes the customer API and the admin API to the backend and everything else to the console pages; the backend talks to PostgreSQL, and to an HSM outside the host over PKCS#11." src="docs/assets/architecture-en-light.svg" width="720">
+  <img alt="Architecture: the customer's system reaches the gateway on the operator's host over mTLS 443, and the administrator's browser over HTTPS 8443; the gateway passes the customer API, the admin API and the console pages to the backend; the backend talks to PostgreSQL, and to an HSM outside the host over PKCS#11." src="docs/assets/architecture-en-light.svg" width="720">
 </picture>
 
 The gateway checks the CA, and the backend checks which customer it is. The gateway confirms that the certificate was issued by a trusted CA, is not revoked and has not expired, then passes the whole certificate to the backend. The backend computes the fingerprint itself and compares it with the one registered for that customer. The backend trusts only requests that come from the gateway.
@@ -56,7 +56,7 @@ This is demo mode: the backend, the HSM and the customer API are simulated in th
 
 **2. Run the whole stack locally**
 
-Containers start the gateway, the backend, the console pages and the database, and a local CA and certificates are generated for you. You need Docker with Docker Compose v2, easy-rsa 3.2 or later, openssl, python3 and curl. The steps are under 「本機跑一次」 in [`deploy/README.md`](deploy/README.md).
+Containers start the gateway, the backend (which also serves the console pages) and the database, and a local CA and certificates are generated for you. You need Docker with Docker Compose v2, easy-rsa 3.2 or later, openssl, python3 and curl. The steps are under 「本機跑一次」 in [`deploy/README.md`](deploy/README.md).
 
 There is no HSM on your machine, so signing, adding a customer and changing an address return `503 HSM_UNAVAILABLE`. Everything else works. To sign locally too, plug in SoftHSM (a software HSM) as described under 「本機接 SoftHSM」 in [`deploy/README.md`](deploy/README.md).
 
@@ -122,4 +122,4 @@ BSOS Key Manager is developed and maintained by [BSOS](https://www.bsos.co): Tru
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE). Copyright 2026 BSOS. The license does not cover the BSOS name and logo; see [`TRADEMARKS.md`](TRADEMARKS.md). Third-party software and fonts are listed in [`NOTICE`](NOTICE) and [`third_party/`](third_party/); the backend and console images carry a copy under `/licenses/`.
+Licensed under the [Apache License 2.0](LICENSE). Copyright 2026 BSOS. The license does not cover the BSOS name and logo; see [`TRADEMARKS.md`](TRADEMARKS.md). Third-party software and fonts are listed in [`NOTICE`](NOTICE) and [`third_party/`](third_party/); the backend image carries a copy under `/licenses/`.

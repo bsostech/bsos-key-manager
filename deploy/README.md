@@ -1,6 +1,6 @@
 # 部署
 
-BSOS Key Manager 用 compose 起五個容器（用 Let's Encrypt 時多一個），Docker 與 Podman 都能跑。拿到這個資料夾的 compose 檔、備好憑證與祕密，一個 `docker compose up -d` 就照順序啟動；排程在容器與後端裡，不靠主機的 systemd 或 cron。
+BSOS Key Manager 用 compose 起四個容器（用 Let's Encrypt 時多一個），Docker 與 Podman 都能跑。拿到這個資料夾的 compose 檔、備好憑證與祕密，一個 `docker compose up -d` 就照順序啟動；排程在容器與後端裡，不靠主機的 systemd 或 cron。
 
 部署不綁任何雲端或機房。服務跑起來之後不呼叫任何雲端的 API，但有幾個地方要連外：
 
@@ -96,7 +96,7 @@ HSM_NET_PREFIX=172.31 HSM_API_PORT=20443 HSM_ADMIN_PORT=28443 HSM_ACME_PORT=8081
 
 `setup.sh` 把這些值寫進狀態資料夾的 `env`，之後 `compose.sh`、`softhsm.sh`、`seed-test-client.sh`、`verify.sh` 只要 `HSM_LOCAL_STATE` 就好，用法跟上面一樣（撤銷 `revoked-test`、`curl` 的範例也看 `HSM_LOCAL_STATE`，埠換成這套的）；重跑 `setup.sh` 也沿用，不必再帶一次。
 
-- `HSM_NET_PREFIX` 是容器網段的前兩段，三個網段是 `<前綴>.0.0/24`、`.1.0/24`、`.2.0/24`，預設 `172.30`。兩套的網段重疊時，Docker 建網路會直接失敗。用 `172.16` 到 `172.31` 之間的前綴，本機後台的來源名單不用改；`setup.sh` 也會把換過的網段加進名單。
+- `HSM_NET_PREFIX` 是容器網段的前兩段，兩個網段是 `<前綴>.0.0/24`、`.2.0/24`，預設 `172.30`。兩套的網段重疊時，Docker 建網路會直接失敗。用 `172.16` 到 `172.31` 之間的前綴，本機後台的來源名單不用改；`setup.sh` 也會把換過的網段加進名單。
 - 資料庫的允許來源（`postgres/pg_hba.conf`）跟著網段換：`setup.sh` 產生一份換過前綴的放在狀態資料夾，`HSM_PG_HBA` 指過去，仍然只准後端與 migration 兩個容器的 IP。
 - `HSM_ACME_PORT` 是網域版給 Let's Encrypt 用的 80 埠，本機不會真的申請憑證，換掉不影響功能；`HSM_MAILPIT_PORT` 是 Mailpit 看信的埠。
 - 兩套各有自己的 SoftHSM token，金鑰代號不會互相沿用。接同一個 Luna 分割區時，`HSM_KEY_LABEL_PREFIX` 一定要不同（見第 7 步）。
@@ -112,8 +112,8 @@ HSM_NET_PREFIX=172.31 HSM_API_PORT=20443 HSM_ADMIN_PORT=28443 HSM_ACME_PORT=8081
   - Podman 用 `podman compose` 下指令，背後交給 Docker Compose（Podman 兩個都裝時優先用它），透過 Podman 的 API 操作容器，所以要開 `podman.socket`。RHEL 從 Docker 的套件庫只裝 Compose 這一個外掛，不裝 Docker Engine：`dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo`、`dnf install docker-compose-plugin`，再 `systemctl enable --now podman.socket`（`host/install.sh` 也會開）。
   - 不用 `podman-compose`（EPEL 的那個）：它只等 migration 結束、不看成敗，migration 失敗時後端照樣啟動，也不支援這裡用到的幾個 compose 寫法。
 - **這個 repo**：clone 到要跑服務的機器上，例如 `/opt/hsm/src`，再把它的 `deploy/` 用符號連結接到 `/opt/hsm/deploy`（`ln -s src/deploy /opt/hsm/deploy`）。下面的指令與參考腳本都用 `/opt/hsm/deploy` 這個位置。compose 檔會掛載同一層的 `gateway/`、`postgres/`、`certbot/`。
-- **三個映像檔**（後端、後台頁面、migration）。目前沒有公開發布的映像檔，兩種做法擇一：
-  - **從原始碼建**（預設的做法）：`.env` 的 `COMPOSE_FILE` 加上 `compose.build.yaml`、`HSM_SRC` 填 repo 的絕對路徑，啟動時用 `docker compose up -d --build`。Podman 改用 `deploy/build.sh`（照 `.env` 的 `HSM_CLI` 以 `podman build` 建三個映像檔，標籤是 `HSM_VERSION`），再 `podman compose up -d`：Docker Compose 透過 Podman 的 API 建置時用不到 BuildKit，後端與後台頁面的映像檔建不起來。建置要連外，見最上面的表；Docker 要有 buildx（Ubuntu 是 `docker-buildx` 套件）。
+- **兩個映像檔**（後端，含後台頁面；migration）。目前沒有公開發布的映像檔，兩種做法擇一：
+  - **從原始碼建**（預設的做法）：`.env` 的 `COMPOSE_FILE` 加上 `compose.build.yaml`、`HSM_SRC` 填 repo 的絕對路徑，啟動時用 `docker compose up -d --build`。Podman 改用 `deploy/build.sh`（照 `.env` 的 `HSM_CLI` 以 `podman build` 建兩個映像檔，標籤是 `HSM_VERSION`），再 `podman compose up -d`：Docker Compose 透過 Podman 的 API 建置時用不到 BuildKit，後端的映像檔建不起來。建置要連外，見最上面的表；Docker 要有 buildx（Ubuntu 是 `docker-buildx` 套件）。
   - **自己建好放進內部的映像檔倉庫**：在能連外的電腦建好、推到倉庫，跑服務的機器只要 `deploy/` 這個資料夾，`.env` 的 `HSM_IMAGE_PREFIX` 填倉庫位置、`HSM_VERSION` 填版本，並把 `COMPOSE_FILE` 裡的 `compose.build.yaml` 拿掉。
 - **維運人員的電腦**（發憑證用，不是跑服務的那一台）：easy-rsa 3.2 以上、openssl。CA 的私鑰留在這台，不放到跑服務的機器上。
 
@@ -412,7 +412,7 @@ Docker 對外開的埠不經過主機的 firewalld／ufw，所以要靠主機以
 客戶 API 只給同一台主機上的程式呼叫時，`.env` 的 `HSM_API_BIND` 填 `127.0.0.1`，客戶 API 的埠就只聽主機自己，從外面連不到：
 
 - 有網域時，後台網域（`sign-admin.<網域>`）也在客戶 API 的埠上，會一起只剩這個位址連得到。管理員改用 IP 連後台（`HSM_ADMIN_PORT`）。
-- 從主機上連時，閘道看到的來源 IP 不是 `127.0.0.1`，而是容器網路的位址，Docker 與 Podman 實測都是 `<HSM_NET_PREFIX>.1.1`（預設 `172.30.1.1`，閘道與後台頁面那個網路的閘道位址）。容器執行環境的版本不同時可能不一樣，以閘道日誌的 `remote` 欄位為準。客戶的 IP 白名單要填這個位址。同一台主機上的呼叫者都是這個來源 IP，以來源 IP 計的同時連線上限（20 條）與自助凍結的限速是大家一起算的；客戶 API 本身的限速以客戶端憑證計，不受影響。
+- 從主機上連時，閘道看到的來源 IP 不是 `127.0.0.1`，而是容器網路的位址，是 `<HSM_NET_PREFIX>.0.1`（預設 `172.30.0.1`，閘道與後端那個網路的閘道位址；OrbStack 實測，Linux 上的 Docker、Podman 未實測）。容器執行環境的版本不同時可能不一樣，以閘道日誌的 `remote` 欄位為準。客戶的 IP 白名單要填這個位址。同一台主機上的呼叫者都是這個來源 IP，以來源 IP 計的同時連線上限（20 條）與自助凍結的限速是大家一起算的；客戶 API 本身的限速以客戶端憑證計，不受影響。
 
 ### 校時
 
@@ -573,14 +573,13 @@ journalctl -u rsyslog --since -10min          # 不應該有 cannot connect、su
 
 | 容器 | 做什麼 | 對外 |
 |---|---|---|
-| `gateway` | nginx：TLS、客戶端憑證驗證與撤銷檢查、Host 白名單、限速，轉給後端或後台頁面 | 主機 443（客戶 API）、8443（後台）；有網域時另開 80 |
-| `frontend` | 後台頁面與客戶 API 文件的靜態檔 | 無 |
+| `gateway` | nginx：TLS、客戶端憑證驗證與撤銷檢查、Host 白名單、限速，轉給後端 | 主機 443（客戶 API）、8443（後台）；有網域時另開 80 |
 | `backend` | 後端服務，含每日系統檢查與呼叫紀錄的清理 | 無（開啟寄出通知信時連 SMTP 伺服器；填了 `HSM_NTP_SERVER` 時問校時伺服器） |
 | `postgres` | PostgreSQL 18，資料放在 `HSM_DATA` | 無 |
 | `migrate` | 資料庫好了就跑一次 Flyway，結束後後端才啟動 | 無 |
 | `certbot` | 有網域且用 Let's Encrypt 時才有：憑證申請與續期 | 連 Let's Encrypt |
 
-容器用固定 IP，分三個內部網路（下面是預設的網段；跟主機所在的網路衝突，或同一台主機要起第二套時，用 `.env` 的 `HSM_NET_PREFIX` 換前兩段）：`172.30.0.0/24` 放閘道 `.10` 與後端 `.20`；`172.30.1.0/24` 放閘道 `.10` 與後台頁面 `.30`；`172.30.2.0/24` 放後端 `.20`、migration `.30`、資料庫 `.40`，設成 `internal`（連不出容器網路）。後台頁面只放靜態檔案，連不到後端與資料庫；閘道連不到資料庫。資料庫另外以 `deploy/postgres/pg_hba.conf` 只接受後端與 migration 容器的 IP，就算容器環境沒有擋住跨網路的連線（例如 OrbStack），其他容器也登不進資料庫。後端只信任閘道 `172.30.0.10` 帶的標頭。
+容器用固定 IP，分兩個內部網路（下面是預設的網段；跟主機所在的網路衝突，或同一台主機要起第二套時，用 `.env` 的 `HSM_NET_PREFIX` 換前兩段）：`172.30.0.0/24` 放閘道 `.10` 與後端 `.20`；`172.30.2.0/24` 放後端 `.20`、migration `.30`、資料庫 `.40`，設成 `internal`（連不出容器網路）。後台頁面與客戶 API 文件的靜態檔打包在後端的 jar 裡，由後端送；閘道連不到資料庫。資料庫另外以 `deploy/postgres/pg_hba.conf` 只接受後端與 migration 容器的 IP，就算容器環境沒有擋住跨網路的連線（例如 OrbStack），其他容器也登不進資料庫。後端只信任閘道 `172.30.0.10` 帶的標頭。
 
 #### 兩種連法同時開
 
@@ -666,7 +665,7 @@ journalctl -u rsyslog --since -10min          # 不應該有 cannot connect、su
 - 來源 IP 不在 `admin-allow.conf` 的回 `403`。閘道自己檢查，因為用網域連時後台跟客戶 API 共用對全網開放的 443，防火牆擋不到。
 - 不要求客戶端憑證，`Client-Cert` 清掉。
 - Host 白名單：用 IP 連只接受 `主機 IP:8443`，用網域連只接受後台網域，其他回 `421`。
-- `/admin/` 轉後端（原樣帶 Host 含埠號，後端要比對 Origin），其他轉後台頁面；`/v1/`、`/actuator/` 回 `404`。
+- 只轉 `/admin/`（原樣帶 Host 含埠號，後端要比對 Origin）與後台頁面、客戶 API 文件的 `/`、`/index.html`、`/assets/`、`/docs/` 給後端，其他一律回 `404`（含 `/v1/`、`/actuator/`、source map 與點檔）。
 
 限速（超過回 `429 RATE_LIMITED`，附 `Retry-After`）：
 

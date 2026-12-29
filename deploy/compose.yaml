@@ -40,7 +40,7 @@ services:
       NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx/rendered
       # 後台 Host 白名單（用 IP 連時）：主機 IP 加後台埠，例如 203.0.113.10:8443
       HSM_ADMIN_HOST: ${HSM_ADMIN_HOST:?設定主機 IP:後台埠}
-      # upstream 的後端與後台頁面位址（templates/ip.conf.template）跟著容器網段走
+      # upstream 的後端位址（templates/ip.conf.template）跟著容器網段走
       HSM_NET_PREFIX: ${HSM_NET_PREFIX:-172.30}
       # 用 IP 連時後台用的伺服器憑證：tls/<名稱>.crt 與 tls-keys/<名稱>.key，預設跟客戶 API 共用 server-ip
       HSM_ADMIN_CERT: ${HSM_ADMIN_CERT:-server-ip}
@@ -74,23 +74,9 @@ services:
     depends_on:
       backend:
         condition: service_healthy
-      frontend:
-        condition: service_started
     networks:
       hsm:
         ipv4_address: ${HSM_NET_PREFIX:-172.30}.0.10
-      edge:
-        ipv4_address: ${HSM_NET_PREFIX:-172.30}.1.10
-
-  frontend:
-    <<: *hardened
-    image: ${HSM_IMAGE_PREFIX:-localhost/hsm-signing}/frontend:${HSM_VERSION:?設定映像檔標籤（版本或 git commit）}
-    tmpfs:
-      - /tmp
-    # 只放後台的靜態頁面，跟後端、資料庫不同網路：被攻破也連不到後端與資料庫，只能經閘道
-    networks:
-      edge:
-        ipv4_address: ${HSM_NET_PREFIX:-172.30}.1.30
 
   backend:
     <<: *hardened
@@ -230,11 +216,6 @@ networks:
     ipam:
       config:
         - subnet: ${HSM_NET_PREFIX:-172.30}.0.0/24
-  # 閘道與後台頁面
-  edge:
-    ipam:
-      config:
-        - subnet: ${HSM_NET_PREFIX:-172.30}.1.0/24
   # 後端、資料庫、migration；閘道不在這裡，被攻破也連不到資料庫。internal：資料庫連不出容器網路
   db:
     internal: true

@@ -1,2 +1,4 @@
 target
+# 後台頁面由 Dockerfile 的 console 階段建，不用本機手動放的舊檔
+src/main/resources/console
 **/.omc
