@@ -16,6 +16,8 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 
+import tw.bsos.hsmsigning.Migrate;
+
 public abstract class TestDb {
     public static final ZoneId TAIPEI = ZoneId.of("Asia/Taipei");
     public static final String OWNER = "custody_owner", APP = "custody_app", READONLY = "custody_readonly";
@@ -44,8 +46,11 @@ public abstract class TestDb {
         r.add("spring.datasource.url", () -> url(APP));
         r.add("spring.datasource.username", () -> APP);
         r.add("spring.datasource.password", () -> APP_PW);
-        r.add("spring.flyway.user", () -> OWNER);
-        r.add("spring.flyway.password", () -> OWNER_PW);
+    }
+
+    /** 跟部署一樣用 migrate 指令建表：每個測試類別的服務啟動前，結構就已經在了。 */
+    void migrate() {
+        Migrate.run(url(OWNER), OWNER, OWNER_PW);
     }
 
     void runAsAdmin(String url, String script) {

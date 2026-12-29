@@ -112,8 +112,8 @@ HSM_NET_PREFIX=172.31 HSM_API_PORT=20443 HSM_ADMIN_PORT=28443 HSM_ACME_PORT=8081
   - Podman 用 `podman compose` 下指令，背後交給 Docker Compose（Podman 兩個都裝時優先用它），透過 Podman 的 API 操作容器，所以要開 `podman.socket`。RHEL 從 Docker 的套件庫只裝 Compose 這一個外掛，不裝 Docker Engine：`dnf config-manager --add-repo https://download.docker.com/linux/rhel/docker-ce.repo`、`dnf install docker-compose-plugin`，再 `systemctl enable --now podman.socket`（`host/install.sh` 也會開）。
   - 不用 `podman-compose`（EPEL 的那個）：它只等 migration 結束、不看成敗，migration 失敗時後端照樣啟動，也不支援這裡用到的幾個 compose 寫法。
 - **這個 repo**：clone 到要跑服務的機器上，例如 `/opt/hsm/src`，再把它的 `deploy/` 用符號連結接到 `/opt/hsm/deploy`（`ln -s src/deploy /opt/hsm/deploy`）。下面的指令與參考腳本都用 `/opt/hsm/deploy` 這個位置。compose 檔會掛載同一層的 `gateway/`、`postgres/`、`certbot/`。
-- **兩個映像檔**（後端，含後台頁面；migration）。目前沒有公開發布的映像檔，兩種做法擇一：
-  - **從原始碼建**（預設的做法）：`.env` 的 `COMPOSE_FILE` 加上 `compose.build.yaml`、`HSM_SRC` 填 repo 的絕對路徑，啟動時用 `docker compose up -d --build`。Podman 改用 `deploy/build.sh`（照 `.env` 的 `HSM_CLI` 以 `podman build` 建兩個映像檔，標籤是 `HSM_VERSION`），再 `podman compose up -d`：Docker Compose 透過 Podman 的 API 建置時用不到 BuildKit，後端的映像檔建不起來。建置要連外，見最上面的表；Docker 要有 buildx（Ubuntu 是 `docker-buildx` 套件）。
+- **一個映像檔**：後端，含後台頁面；migration 也用它跑（`migrate` 指令）。目前沒有公開發布的映像檔，兩種做法擇一：
+  - **從原始碼建**（預設的做法）：`.env` 的 `COMPOSE_FILE` 加上 `compose.build.yaml`、`HSM_SRC` 填 repo 的絕對路徑，啟動時用 `docker compose up -d --build`。Podman 改用 `deploy/build.sh`（照 `.env` 的 `HSM_CLI` 以 `podman build` 建映像檔，標籤是 `HSM_VERSION`），再 `podman compose up -d`：Docker Compose 透過 Podman 的 API 建置時用不到 BuildKit，後端的映像檔建不起來。建置要連外，見最上面的表；Docker 要有 buildx（Ubuntu 是 `docker-buildx` 套件）。
   - **自己建好放進內部的映像檔倉庫**：在能連外的電腦建好、推到倉庫，跑服務的機器只要 `deploy/` 這個資料夾，`.env` 的 `HSM_IMAGE_PREFIX` 填倉庫位置、`HSM_VERSION` 填版本，並把 `COMPOSE_FILE` 裡的 `compose.build.yaml` 拿掉。
 - **維運人員的電腦**（發憑證用，不是跑服務的那一台）：easy-rsa 3.2 以上、openssl。CA 的私鑰留在這台，不放到跑服務的機器上。
 
@@ -576,7 +576,7 @@ journalctl -u rsyslog --since -10min          # 不應該有 cannot connect、su
 | `gateway` | nginx：TLS、客戶端憑證驗證與撤銷檢查、Host 白名單、限速，轉給後端 | 主機 443（客戶 API）、8443（後台）；有網域時另開 80 |
 | `backend` | 後端服務，含每日系統檢查與呼叫紀錄的清理 | 無（開啟寄出通知信時連 SMTP 伺服器；填了 `HSM_NTP_SERVER` 時問校時伺服器） |
 | `postgres` | PostgreSQL 18，資料放在 `HSM_DATA` | 無 |
-| `migrate` | 資料庫好了就跑一次 Flyway，結束後後端才啟動 | 無 |
+| `migrate` | 資料庫好了就用擁有者帳號跑一次 migration（後端映像檔的 `migrate` 指令，不啟動服務），結束後後端才啟動 | 無 |
 | `certbot` | 有網域且用 Let's Encrypt 時才有：憑證申請與續期 | 連 Let's Encrypt |
 
 容器用固定 IP，分兩個內部網路（下面是預設的網段；跟主機所在的網路衝突，或同一台主機要起第二套時，用 `.env` 的 `HSM_NET_PREFIX` 換前兩段）：`172.30.0.0/24` 放閘道 `.10` 與後端 `.20`；`172.30.2.0/24` 放後端 `.20`、migration `.30`、資料庫 `.40`，設成 `internal`（連不出容器網路）。後台頁面與客戶 API 文件的靜態檔打包在後端的 jar 裡，由後端送；閘道連不到資料庫。資料庫另外以 `deploy/postgres/pg_hba.conf` 只接受後端與 migration 容器的 IP，就算容器環境沒有擋住跨網路的連線（例如 OrbStack），其他容器也登不進資料庫。後端只信任閘道 `172.30.0.10` 帶的標頭。
@@ -641,7 +641,7 @@ journalctl -u rsyslog --since -10min          # 不應該有 cannot connect、su
 | `HSM_LUNA_CLIENT_KEY` | backend | 10001 | 接 Luna 時：連 HSM 的客戶端私鑰（NTLS）。後端容器把它掛在主機上同一個路徑，`Chrystoki.conf` 指向這裡 |
 | `gateway_secret.conf` | gateway | 101 | 同一個共用祕密，寫成 `proxy_set_header X-Gateway-Secret "…";` 一行。共用祕密只用十六進位字元（例如 `openssl rand -hex 32`）：`$`、`"` 會被 nginx 當成變數或弄壞設定 |
 
-檔案都是 `root:<群組>`、440。資料庫與 migration、資料庫與後端共用的兩個密碼，群組設成資料庫的 999，migration 與後端在 `compose.yaml` 以 `group_add` 加入群組 999。反過來讓資料庫加入 10001、10002 不行：資料庫的映像檔以 root 啟動後用 gosu 換成 999，換的時候只保留映像檔裡登記的群組，`group_add` 加的會掉。每個容器只掛得到自己用的祕密，加入 999 不會多讀到別的檔案。祕密不進映像檔、compose 檔、repo。
+檔案都是 `root:<群組>`、440。資料庫與 migration、資料庫與後端共用的兩個密碼，群組設成資料庫的 999，migration 與後端在 `compose.yaml` 以 `group_add` 加入群組 999。反過來讓資料庫加入 10001 不行：資料庫的映像檔以 root 啟動後用 gosu 換成 999，換的時候只保留映像檔裡登記的群組，`group_add` 加的會掉。每個容器只掛得到自己用的祕密，加入 999 不會多讀到別的檔案。祕密不進映像檔、compose 檔、repo。
 
 不放在這裡的：自建 CA 的私鑰（維運人員的電腦）、伺服器憑證私鑰（`/opt/hsm/config/tls-keys/`）、簽名私鑰（永遠在 HSM 裡）。
 

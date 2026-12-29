@@ -71,6 +71,17 @@ backend/src/main/resources/db/migration/
 3. 初始管理員帳號不在 migration 裡：一次性初始密碼不能寫進腳本，由環境變數提供。
 4. 已經發布的檔案不能再改（連註解也算，Flyway 會比對內容），只能新增更大的編號。
 
+服務本身不跑 migration，也不拿擁有者密碼。第一次部署與每次升級，在啟動服務之前用同一個 jar 跑一次 `migrate` 指令（建置出來的是 `backend/target/hsm-signing-backend-<版本>.jar`，映像檔裡是 `/app/app.jar`）：
+
+```
+java -jar hsm-signing-backend-<版本>.jar migrate
+```
+
+- 只讀 `CUSTODY_DB_URL`、`CUSTODY_OWNER_USER`、`CUSTODY_OWNER_PASSWORD` 三個設定：環境變數有值就用，沒有就讀 `/run/secrets/` 底下同名的檔案。擁有者密碼建議放檔案（只有執行的帳號讀得到），不要寫在指令列或環境變數：前者留在 shell 的歷史紀錄，後者同一台主機上的其他程式看得到（`docker inspect`、`/proc`）。
+- 依 JDBC 網址套用 `common` 加上 `postgresql` 或 `sqlserver` 的腳本，跑到最新版就結束，不啟動服務。
+- 成功以 0 結束；失敗印出原因，以 1 結束，這時不要啟動服務。已經是最新版時什麼都不做，所以每次啟動前都跑也可以。
+- 擁有者密碼只給這一次，不要放進服務的環境變數或祕密資料夾。用 `deploy/` 部署時由 `migrate` 容器做（後端的映像檔，`command: ["migrate"]`）。
+
 ## 4. 呼叫紀錄的保存期限
 
 呼叫紀錄表 `call_log` 是一般的資料表，只能新增。超過保存期限的資料由後端自己清掉，兩種資料庫都一樣，不用另外排程：
@@ -202,7 +213,7 @@ ALTER USER custody_readonly WITH LOGIN = custody_readonly;
 |---|---|---|
 | `CUSTODY_DB_URL` | JDBC 網址 | 是 |
 | `CUSTODY_APP_USER`、`CUSTODY_APP_PASSWORD` | 應用程式執行期的帳號 | 是 |
-| `CUSTODY_OWNER_USER`、`CUSTODY_OWNER_PASSWORD` | Flyway 用的帳號。用 `deploy/` 部署時 migration 由另一個容器跑，後端不拿這組 | 後端自己跑 migration 時 |
+| `CUSTODY_OWNER_USER`、`CUSTODY_OWNER_PASSWORD` | 擁有者帳號，只有 `migrate` 指令用（第 3 節）。服務本身不讀，不要給它 | 跑 `migrate` 時 |
 | `CUSTODY_ADMIN_TOTP_KEY` | 驗證器密鑰的加密鑰匙，Base64 的 32 bytes。沒設定服務不啟動 | 是 |
 | `CUSTODY_ADMIN_INITIAL_PASSWORD` | 管理員的一次性初始密碼。第一次部署才給，綁定驗證器後清掉（用 `deploy/` 部署時是把祕密檔的內容清空，見 `deploy/README.md`「管理員第一次登入」） | 第一次 |
 | `CUSTODY_ADMIN_TOTPISSUER` | 驗證器 App 顯示的服務名稱，預設 `BSOS Key Manager`，用自己的品牌時換掉（跟前端品牌的 `mfaIssuer` 相同）。只在綁定驗證器時寫進 QR code，改了只影響之後綁定的帳號；不能是空的、不能有冒號，否則服務不啟動 | 否 |

@@ -59,6 +59,7 @@ Nothing has been released yet. The first release will be 0.0.1.
 - Hosts outside a cloud can set `HSM_BLOCK_METADATA=off` to skip blocking the metadata address. `host/install.sh` then removes a block it installed before.
 - Hosts deployed before this change keep working with their ACLs and `semanage` rules; `deploy/README.md` describes how to tidy them up.
 - The backend image now serves the admin console and the customer API documentation, so the separate `frontend` image, container and `edge` network are gone. The console keeps its response headers, and API responses now also carry `Referrer-Policy: no-referrer`. On the admin entry, the gateway forwards only the console paths and `/admin/`, and answers everything else with 404 itself. Callers on the same host now reach the gateway from `<HSM_NET_PREFIX>.0.1`.
+- Migrations run from the backend image with `java -jar app.jar migrate` (in compose, the `migrate` container with `command: ["migrate"]`), so the separate `migrate` image and `deploy/migrate/` are gone. The command applies the PostgreSQL or the SQL Server scripts with the owner account and exits without starting the service. The service no longer includes Flyway auto-configuration and never runs migrations itself. On SQL Server, migrations can now run apart from the service too, so the owner password never has to reach it.
 
 ### Fixed
 

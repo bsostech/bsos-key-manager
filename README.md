@@ -103,6 +103,7 @@ npm run build        # build that talks to the backend; npm run build:demo build
 # Backend
 cd backend
 ./mvnw test              # runs once on PostgreSQL and once on SQL Server
+./mvnw spring-boot:run -Dspring-boot.run.arguments=migrate   # create or update the tables with the owner account first, see docs/database-setup.md
 ./mvnw spring-boot:run   # needs a database and environment variables first, see docs/database-setup.md
 ```
 

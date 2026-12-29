@@ -189,6 +189,17 @@ if [[ " $bgroups " == *" 999 "* ]]; then echo "ok    後端的群組有 999（${
 mgroups="$("$HERE/compose.sh" run --rm --no-deps -T --entrypoint id migrate -G 2>/dev/null)"
 if [[ " $mgroups " == *" 999 "* ]]; then echo "ok    migrate 的群組有 999（${mgroups}）"; else echo "FAIL  migrate 的群組沒有 999：${mgroups:-compose run 沒有輸出}"; fail=1; fi
 
+echo "== migration 由 migrate 容器用後端的映像檔跑，後端拿不到擁有者密碼"
+mstate="$("$HERE/compose.sh" ps -a --format '{{.State}} {{.ExitCode}}' migrate 2>/dev/null)"
+if [[ "$mstate" == "exited 0" ]]; then echo "ok    migrate 跑完以 0 結束"; else echo "FAIL  migrate 的狀態：${mstate:-compose ps 沒有輸出}"; fail=1; fi
+mimage="$("$HERE/compose.sh" config --format json 2>/dev/null | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; print(s["migrate"]["image"] == s["backend"]["image"], s["migrate"].get("command"))')"
+if [[ "$mimage" == "True ['migrate']" ]]; then echo "ok    migrate 用後端的映像檔，指令是 migrate"; else echo "FAIL  migrate 的映像檔或指令不對：${mimage:-compose config 沒有輸出}"; fail=1; fi
+# 同時列出應用程式帳號的密碼檔，確定真的看到了後端的祕密資料夾（exec 失敗時輸出是空的，不能算通過）
+bnames="$("$HERE/compose.sh" exec -T backend sh -c 'ls /run/secrets; env | cut -d= -f1' 2>/dev/null)"
+if [[ "$bnames" != *CUSTODY_APP_PASSWORD* ]]; then echo "FAIL  看不到後端的祕密檔：${bnames:-compose exec 沒有輸出}"; fail=1
+elif [[ "$bnames" == *CUSTODY_OWNER* ]]; then echo "FAIL  後端拿得到擁有者帳號的設定：$(grep CUSTODY_OWNER <<<"$bnames" | tr '\n' ' ')"; fail=1
+else echo "ok    後端的祕密檔與環境變數都沒有擁有者帳號"; fi
+
 echo "== 資料庫稽核：擁有者停用觸發器再改一筆（交易最後撤銷，不動到資料）"
 mark="verify-$(date +%s)"
 "$HERE/compose.sh" exec -T -e PGPASSWORD="$(cat config/secrets/CUSTODY_OWNER_PASSWORD)" postgres psql -h 127.0.0.1 -U custody_owner -d custody -q \

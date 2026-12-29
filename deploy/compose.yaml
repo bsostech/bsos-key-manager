@@ -86,8 +86,6 @@ services:
     environment:
       CUSTODY_DB_URL: jdbc:postgresql://${HSM_NET_PREFIX:-172.30}.2.40:5432/custody
       CUSTODY_APP_USER: custody_app
-      # migration 由 migrate 容器在後端啟動前跑，服務不拿擁有者密碼
-      SPRING_FLYWAY_ENABLED: "false"
       # nginx 轉整張客戶端憑證，後端算 SHA-256 指紋；只信任閘道容器帶的標頭
       CUSTODY_GATEWAY_CERTSOURCE: certificate
       CUSTODY_GATEWAY_TRUSTEDSOURCES: ${HSM_NET_PREFIX:-172.30}.0.10/32
@@ -183,9 +181,11 @@ services:
       db:
         ipv4_address: ${HSM_NET_PREFIX:-172.30}.2.40
 
-  # 一次性：資料庫好了就跑，成功結束後端才啟動；失敗的話後端、閘道都不會起來
+  # 一次性：資料庫好了就跑，成功結束後端才啟動；失敗的話後端、閘道都不會起來。
+  # 用後端的映像檔，以 migrate 指令用擁有者帳號跑完 Flyway 就結束（不啟動服務）；擁有者密碼只掛給這個容器，後端拿不到
   migrate:
-    image: ${HSM_IMAGE_PREFIX:-localhost/hsm-signing}/migrate:${HSM_VERSION:?設定映像檔標籤（版本或 git commit）}
+    image: ${HSM_IMAGE_PREFIX:-localhost/hsm-signing}/backend:${HSM_VERSION:?設定映像檔標籤（版本或 git commit）}
+    command: ["migrate"]
     restart: "no"
     security_opt:
       - no-new-privileges:true

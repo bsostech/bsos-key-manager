@@ -101,6 +101,7 @@ npm run build        # 產出接後端的版本；npm run build:demo 產出示�
 # 後端
 cd backend
 ./mvnw test              # PostgreSQL 與 SQL Server 各跑一遍
+./mvnw spring-boot:run -Dspring-boot.run.arguments=migrate   # 先用擁有者帳號建表或升級，見 docs/database-setup.md
 ./mvnw spring-boot:run   # 要先有資料庫與環境變數，見 docs/database-setup.md
 ```
 

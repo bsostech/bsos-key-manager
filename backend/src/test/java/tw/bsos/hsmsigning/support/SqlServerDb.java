@@ -42,6 +42,7 @@ public class SqlServerDb extends TestDb {
             ALTER USER custody_owner WITH DEFAULT_SCHEMA = custody;
             GO
             """.formatted(OWNER_PW, APP_PW, RO_PW));
+        migrate();
     }
 
     @Override
