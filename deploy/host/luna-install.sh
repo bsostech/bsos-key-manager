@@ -15,7 +15,13 @@ die() { echo "luna-install.sh: $*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || die "要用 root 跑（sudo）"
 SRC="${1:?用法：luna-install.sh <放安裝檔與憑證的資料夾>}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-set -a; . "$HERE/../.env"; set +a
+# shellcheck source=deploy/host/check-env.sh
+. "$HERE/check-env.sh"
+ENV_FILE="$(checked_env "$(dirname "$HERE")/.env")"
+set -a
+# shellcheck source=/dev/null
+. "$ENV_FILE"
+set +a
 SECRETS_DIR="${HSM_SECRETS_DIR:-/opt/hsm/config/secrets}"
 LUNA=/usr/safenet/lunaclient
 CONF_DIR=/opt/hsm/config/luna

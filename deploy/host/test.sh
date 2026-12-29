@@ -11,7 +11,7 @@ if [[ "${1:-}" != --inside ]]; then
 fi
 
 mkdir -p /t/host /t/bin
-cp /src/install.sh /t/host/
+cp /src/install.sh /src/check-env.sh /t/host/
 printf '#!/bin/sh\n' > /t/bin/logger    # 容器裡沒有 journald
 chmod +x /t/bin/logger
 export PATH="/t/bin:$PATH"
