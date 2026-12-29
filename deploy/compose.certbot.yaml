@@ -4,7 +4,7 @@
 # ${HSM_CONFIG}/letsencrypt 與 ${HSM_DATA}/acme 兩個資料夾的擁有者也是 101。指令見 deploy/README.md「用網域連」；參考做法 host/install.sh 會一起做
 services:
   certbot:
-    image: docker.io/certbot/certbot:v5.1.0@sha256:bb72eb98a32ecc5dcef8eeeb8fb6a2a8c50d4d93e2a2c3542f8cb679840c990c
+    image: docker.io/certbot/certbot:v5.12.1@sha256:413b8d8eecba42541b89c2e0fa9bcc858ac110447371a7f4fd79b789283344dc
     # 跟閘道同一個使用者：寫出來的私鑰只有閘道讀得到
     user: "101:101"
     read_only: true
