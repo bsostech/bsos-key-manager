@@ -729,8 +729,14 @@ docker compose exec gateway nginx -t && docker compose exec gateway nginx -s rel
 
 用 IP 連時，後台預設跟客戶 API 共用 `server-ip.crt`。後台要用另一張（例如銀行 CA 發的）時：
 
-1. 憑證放 `tls/<名稱>.crt`（644），私鑰放 `tls-keys/<名稱>.key`（600，擁有者 uid 101）。憑證的 SAN 要有 `HSM_ADMIN_HOST` 的 IP。`pki.sh push` 只放 `server-ip`，這兩個檔自己放。
-2. `.env` 填 `HSM_ADMIN_CERT=<名稱>`，再 `docker compose up -d`（閘道與後端會重建）。
+1. 憑證放 `tls/<名稱>.crt`（644），私鑰放 `tls-keys/<名稱>.key`（600，擁有者 uid 101）。憑證的 SAN 要有 `HSM_ADMIN_HOST` 的 IP（檢查不看這一項）。`pki.sh push` 只放 `server-ip`，這兩個檔自己放。
+2. `.env` 填 `HSM_ADMIN_CERT=<名稱>`，先檢查再重建（閘道與後端會重建）。檢查沒過就不要重建：名稱打錯或私鑰沒放時 nginx 起不來，客戶 API 會跟後台一起停。
+
+```bash
+sudo /opt/hsm/deploy/host/check-admin-cert.sh && docker compose up -d
+```
+
+`check-admin-cert.sh` 看兩個檔都在、閘道讀得到、憑證與私鑰成對、在效期內，不符合就印出原因、結束碼 1；它只讀檔案，不動閘道。`host/install.sh` 與 `pki.sh push`、`pki.sh revoke <名稱> <主機>` 也會先跑同一個檢查，沒過就在改任何東西之前中止。
 
 客戶 API 仍出示 `server-ip.crt`。每日系統檢查多一項「後台憑證（用 IP 連）」。之後換新放上同樣的檔名就好，閘道會自己 reload。用網域連的後台仍用 `server-domain.crt`，不受影響。
 

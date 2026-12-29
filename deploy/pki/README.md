@@ -53,7 +53,7 @@ deploy/pki/pki.sh self-ca off                   # 信任清單不放自建 clien
 
 `issue-server-ip` 的位址：IPv4 每段 0 到 255；IPv6 用十六進位的寫法（例如 `2001:db8::1`），連線網址要加方括號（`https://[2001:db8::1]`）；其他當 DNS 名稱，只有數字與點的（例如 `10.0.0`）不收。先發新的，發成了才把舊的改存 `expired/`；位址不合或 CA 私鑰密碼打錯時，原本的 `server-ip` 不動。
 
-`push <主機>`（以及 `revoke <名稱> <主機>`）先讀主機上 `/opt/hsm/deploy/.env` 的 `HSM_CONFIG`，把檔案放進那個資料夾底下的 `tls/`、`tls-keys/`；`.env` 沒填 `HSM_CONFIG` 時跟 compose 一樣用 `/opt/hsm/config`。部署資料夾不在 `/opt/hsm/deploy` 時用環境變數 `HSM_DEPLOY_DIR` 指定。確認畫面會列出實際的路徑。`.env` 在主機上以 root 載入，它、它實際所在的資料夾與部署資料夾，擁有者都要是 root、群組與其他人不能寫（群組是 root 或維運人員的群組都可以）；不符合就不載入，印出修正的指令。主機上的 `sudo` 要不必輸入密碼；要密碼（或讀不到 `.env`、`.env` 的權限不符、ssh 連不上）時在改任何東西之前就停，`revoke <名稱> <主機>` 也不會先在本機撤銷。
+`push <主機>`（以及 `revoke <名稱> <主機>`）先讀主機上 `/opt/hsm/deploy/.env` 的 `HSM_CONFIG`，把檔案放進那個資料夾底下的 `tls/`、`tls-keys/`；`.env` 沒填 `HSM_CONFIG` 時跟 compose 一樣用 `/opt/hsm/config`。部署資料夾不在 `/opt/hsm/deploy` 時用環境變數 `HSM_DEPLOY_DIR` 指定。確認畫面會列出實際的路徑。`.env` 在主機上以 root 載入，它、它實際所在的資料夾與部署資料夾，擁有者都要是 root、群組與其他人不能寫（群組是 root 或維運人員的群組都可以）；不符合就不載入，印出修正的指令。主機上的 `sudo` 要不必輸入密碼；要密碼（或讀不到 `.env`、`.env` 的權限不符、ssh 連不上）時在改任何東西之前就停，`revoke <名稱> <主機>` 也不會先在本機撤銷。`.env` 的 `HSM_ADMIN_CERT` 不是 `server-ip` 時，也先檢查主機上那張後台憑證能不能用（`deploy/README.md`「後台另用一張憑證」），沒過一樣在改任何東西之前就停。
 
 放好之後照 `.env` 的 `HSM_COMPOSE` 進閘道容器，`nginx -t` 通過才 reload，再比對閘道容器裡讀到的 `client-ca.crl` 跟剛放上的是不是同一份。結束碼：
 
@@ -129,7 +129,13 @@ sudo docker compose exec -T gateway cat /etc/nginx/tls/client-ca.crl | sha256sum
 
 ## 客戶自帶憑證
 
-客戶若用自己 CA 發的憑證：把對方的 CA 憑證放 `~/hsm-pki/extra/<名稱>.pem`、對方的撤銷清單放 `~/hsm-pki/extra/<名稱>.crl`，`pki.sh push` 會併進信任清單與撤銷清單。後台照樣登記那張憑證的指紋，安全靠後端比對指紋。對方的撤銷清單要定期取得更新，過期時只影響那個 CA 發的憑證。
+客戶若用自己 CA 發的憑證：把對方的 CA 憑證放 `~/hsm-pki/extra/<名稱>.pem`、對方的撤銷清單放 `~/hsm-pki/extra/<名稱>.crl`，`pki.sh push` 檢查合格才併進信任清單與撤銷清單。後台照樣登記那張憑證的指紋，安全靠後端比對指紋。對方的撤銷清單要定期取得更新，過期時只影響那個 CA 發的憑證。
+
+`push` 每次都逐一檢查 `extra/`：
+
+- 每個 `.pem` 剛好一張 CA 憑證（`CA:TRUE`）；每個 `.pem` 都有同名的 `.crl`（例如 `bank.pem` 配 `bank.crl`），裡面剛好一份撤銷清單、由那張 CA 簽、還沒過期；沒有對不上 `.pem` 的 `.crl`。閘道對沒有撤銷清單、或撤銷清單過期的 CA，會擋下它發的所有憑證。
+- 一個 `.pem` 只收一張：根 CA 加中繼 CA 的，分成兩組檔案（例如 `bank-root.pem`／`bank-root.crl`、`bank-issuing.pem`／`bank-issuing.crl`）。閘道對鏈上的每個 CA 都要撤銷清單，一張配一份才檢查得出缺了哪一份。
+- 不合格的 CA 不放進信任清單，確認畫面與執行結果寫出是哪一個檔、什麼原因，其他照推：一家客戶的撤銷清單過期，不會擋住別家的撤銷。**被略過的 CA 發的憑證，push 之後連不進來**，在確認畫面看到就先改好再推。`self-ca off` 時改成整個拒絕推送（見下一節）。
 
 **加入前要有人核准**：多信任一個 CA，就多一個發得出進得了閘道的憑證的單位。加入前由營運單位指定的人核准（例如資安負責人）；核准人不能是動手的那位維運人員，也不能是後台管理員（持有 `admin` 或 `backup` 帳號的人），否則管理員可以自己核准 CA、再把那個 CA 發的憑證登記給客戶。營運單位裡找不到這樣的人時，這道核准就不成立，請在核准紀錄寫明，加入外部 CA 只剩冷卻期與通知信這一層把關（見 `docs/design.md`「信任模型與殘餘風險」）。
 
@@ -161,8 +167,7 @@ deploy/pki/pki.sh self-ca on      # 改回信任自建 client-ca
 設定之後：
 
 - `push` 的信任清單 `client-ca.pem` 只有 `extra/*.pem`，撤銷清單 `client-ca.crl` 只有 `extra/*.crl`，不再需要自建的 client-ca（沒跑過 `init` 也能 push）。自建 client-ca 發的憑證都連不進來。
-- `push` 先檢查 `extra/`，不合就拒絕執行，主機不動：至少要有一個 `.pem`；每個 `.pem` 剛好一張 CA 憑證（`CA:TRUE`）；每個 `.pem` 都有同名的 `.crl`（例如 `bank.pem` 配 `bank.crl`），裡面剛好一份撤銷清單、由那張 CA 簽、還沒過期；沒有對不上 `.pem` 的 `.crl`。閘道對沒有撤銷清單、或撤銷清單過期的 CA，會擋下它發的所有憑證。
-- 一個 `.pem` 只收一張：根 CA 加中繼 CA 的，分成兩組檔案（例如 `bank-root.pem`／`bank-root.crl`、`bank-issuing.pem`／`bank-issuing.crl`）。閘道對鏈上的每個 CA 都要撤銷清單，一張配一份才檢查得出缺了哪一份。
+- `push` 對 `extra/` 的檢查跟上一節相同，但有任何一個不合格就拒絕執行、主機不動，也至少要有一個 `.pem`：信任清單全靠 `extra/`，不能少推一個。
 - `issue-client`、`revoke`、`crl` 拒絕執行並說明原因：客戶端憑證由 `extra/` 的 CA 發，撤銷也由那個 CA 做，拿到新的撤銷清單放進 `extra/` 再 `push`。
 - `init` 只建 `server-ca`；`server-ip` 的伺服器憑證照常由 `server-ca` 發。
 - 確認畫面與 `status` 列出 `extra/` 每一份撤銷清單的下次更新。它們由對方 CA 簽，到期前要向對方拿新的。
@@ -171,10 +176,10 @@ deploy/pki/pki.sh self-ca on      # 改回信任自建 client-ca
 
 ## 測試
 
-`deploy/pki/test.sh`（pki.sh 的離線測試）在暫存資料夾建 CA 跑一遍，只要 easy-rsa 3.2 以上與 openssl，不連主機、不用 ssh。範圍是在維運人員電腦上做的事：效期設定、發伺服器憑證、整理信任清單（含 `extra/` 與 `self-ca`）。全部通過回 0，失敗的項目印 `FAIL`。
+`deploy/pki/test.sh`（pki.sh 的離線測試）在暫存資料夾建 CA 跑一遍，只要 easy-rsa 3.2 以上與 openssl，不連主機、不用 ssh。範圍是在維運人員電腦上做的事：效期設定、發伺服器憑證、整理信任清單（含 `extra/` 與 `self-ca`），以及後台憑證的檢查（`host/check-admin-cert.sh`，`push`、`revoke` 的部分用假的 ssh）。全部通過回 0，失敗的項目印 `FAIL`。
 
 ```bash
 deploy/pki/test.sh
 ```
 
-CI（`.github/workflows/ci.yml` 的 `pki` job）會跑它：Ubuntu 的 apt 只有 easy-rsa 3.1，所以 CI 從 easy-rsa 官方的 GitHub release 下載固定版本，核對 SHA-256 才用；換版本時 `EASYRSA_VERSION` 與 `EASYRSA_SHA256` 一起改。放上主機的部分（`push <主機>`、`revoke <名稱> <主機>`）不在範圍內，只有「`.env` 的權限不符就停」由 `deploy/host/test-setup.sh` 測，其他要在測試主機上照上面「指令」那一節試。
+CI（`.github/workflows/ci.yml` 的 `pki` job）會跑它：Ubuntu 的 apt 只有 easy-rsa 3.1，所以 CI 從 easy-rsa 官方的 GitHub release 下載固定版本，核對 SHA-256 才用；換版本時 `EASYRSA_VERSION` 與 `EASYRSA_SHA256` 一起改。真的放上主機的部分（`push <主機>`、`revoke <名稱> <主機>`）不在範圍內，只有「`.env` 的權限不符就停」由 `deploy/host/test-setup.sh` 測，其他要在測試主機上照上面「指令」那一節試。
