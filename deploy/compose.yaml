@@ -1,5 +1,6 @@
 # BSOS Key Manager 的部署：docker compose up -d 就照順序起來（資料庫 → migration → 後端 → 閘道）。
 # 映像檔預設用本機建好的（疊 compose.build.yaml 從原始碼建）；要從映像檔倉庫拉就設 HSM_IMAGE_PREFIX。
+# 閘道與資料庫的映像檔從 Docker Hub 拉；不能連外的主機改用載入的，設 HSM_GATEWAY_IMAGE、HSM_POSTGRES_IMAGE（README「離線主機」）。
 #
 # 主機上的固定位置（本機測試用 deploy/local/ 產生的資料夾代替，見 README）：
 #   ${HSM_CONFIG}/tls/      公開的憑證檔：伺服器憑證、client-ca.pem、client-ca.crl
@@ -26,7 +27,8 @@ x-hardened: &hardened
 services:
   gateway:
     <<: *hardened
-    image: docker.io/nginx/nginx-unprivileged:1.30.7-alpine@sha256:0c53a1f2890c3526bfd201440f0fd3970e5b78f80630f58284aad0d34b5ec7bd
+    # 預設用 digest 釘版本。離線主機用 save／load 帶進來的映像檔沒有這個 digest，在 .env 填只有標籤的名稱（deploy/README.md「離線主機」）
+    image: ${HSM_GATEWAY_IMAGE:-docker.io/nginx/nginx-unprivileged:1.30.7-alpine@sha256:0c53a1f2890c3526bfd201440f0fd3970e5b78f80630f58284aad0d34b5ec7bd}
     ports:
       # 只聽 IPv4：Docker 轉 IPv6 連線時會把來源改成內部閘道的位址，限速、客戶 IP 白名單與日誌的來源 IP 都會錯。
       # 客戶 API 埠可只綁特定位址（HSM_API_BIND），例如同機的呼叫者只從主機上連時綁 127.0.0.1
@@ -139,7 +141,8 @@ services:
 
   postgres:
     # 這個映像檔的資料庫使用者與群組是 999：祕密檔的群組（deploy/README.md「祕密」）與後端、migrate 的 group_add: "999" 都靠它，換映像檔時要確認
-    image: docker.io/library/postgres:18@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+    # 離線主機改用載入的映像檔，同閘道
+    image: ${HSM_POSTGRES_IMAGE:-docker.io/library/postgres:18@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true

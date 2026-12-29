@@ -6,7 +6,7 @@ BSOS Key Manager 用 compose 起四個容器（用 Let's Encrypt 時多一個）
 
 | 什麼時候 | 連到哪裡 | 連不到時 |
 |---|---|---|
-| 第一次啟動、換版本 | Docker Hub：閘道（nginx）與資料庫（PostgreSQL）的映像檔 | 改從內部的映像檔倉庫或鏡像站拉（設定 Docker／Podman 的 registry mirror）。`compose.yaml` 用 digest 釘版本，用 `docker load` 載入的映像檔對不上 digest，compose 還是會去拉 |
+| 第一次啟動、換版本 | Docker Hub：閘道（nginx）與資料庫（PostgreSQL）的映像檔 | 改從內部的映像檔倉庫或鏡像站拉（設定 Docker／Podman 的 registry mirror），或在能連外的電腦存成檔案帶進去（見「離線主機」） |
 | 從原始碼建映像檔 | Docker Hub（基底映像檔）、Maven Central、npm registry、Ubuntu 與 Debian 的套件庫 | 用內部的鏡像站，或在能連外的電腦建好再推到內部的倉庫 |
 | 用網域連、憑證用 Let's Encrypt | Docker Hub（certbot 映像檔）、Let's Encrypt；Let's Encrypt 也要從外面連得到 80 埠 | 只用 IP 連，或用自有 CA 發的網域憑證 |
 | 校時 | 環境裡的 NTP | 指向內部的 NTP |
@@ -116,6 +116,25 @@ HSM_NET_PREFIX=172.31 HSM_API_PORT=20443 HSM_ADMIN_PORT=28443 HSM_ACME_PORT=8081
   - **從原始碼建**（預設的做法）：`.env` 的 `COMPOSE_FILE` 加上 `compose.build.yaml`、`HSM_SRC` 填 repo 的絕對路徑，啟動時用 `docker compose up -d --build`。Podman 改用 `deploy/build.sh`（照 `.env` 的 `HSM_CLI` 以 `podman build` 建映像檔，標籤是 `HSM_VERSION`），再 `podman compose up -d`：Docker Compose 透過 Podman 的 API 建置時用不到 BuildKit，後端的映像檔建不起來。建置要連外，見最上面的表；Docker 要有 buildx（Ubuntu 是 `docker-buildx` 套件）。
   - **自己建好放進內部的映像檔倉庫**：在能連外的電腦建好、推到倉庫，跑服務的機器只要 `deploy/` 這個資料夾，`.env` 的 `HSM_IMAGE_PREFIX` 填倉庫位置、`HSM_VERSION` 填版本，並把 `COMPOSE_FILE` 裡的 `compose.build.yaml` 拿掉。
 - **維運人員的電腦**（發憑證用，不是跑服務的那一台）：easy-rsa 3.2 以上、openssl。CA 的私鑰留在這台，不放到跑服務的機器上。
+
+#### 離線主機
+
+不能連外、也沒有內部映像檔倉庫的主機，閘道與資料庫的映像檔在能連外的電腦存成檔案帶進去。`compose.yaml` 用 digest 釘這兩個映像檔的版本，但存檔再載入的映像檔沒有這個 digest（Docker 與 Podman 都一樣），所以改在 `.env` 填只有標籤的名稱，並自己核對載入的是同一版：
+
+```bash
+# 能連外的電腦：用 compose.yaml 裡含 digest 的名稱拉（主機的 CPU 架構，例如 linux/amd64），加上標籤再存檔，記下每一層的雜湊
+G=docker.io/nginx/nginx-unprivileged:1.30.7-alpine     # 換成 compose.yaml 裡 @ 前面的部分
+docker pull --platform linux/amd64 "$G@sha256:<compose.yaml 裡的 digest>"
+docker tag "$G@sha256:<同上>" "$G"
+docker image inspect -f '{{json .RootFS.Layers}}' "$G" > gateway.layers
+docker save -o gateway.tar "$G"                        # 資料庫照做一次：docker.io/library/postgres:18
+
+# 主機：載入，核對每一層的雜湊跟帶進來的一樣，再填 .env
+docker load -i gateway.tar
+[ "$(docker image inspect -f '{{json .RootFS.Layers}}' "$G")" = "$(cat gateway.layers)" ] && echo 一致
+```
+
+`.env` 填 `HSM_GATEWAY_IMAGE=docker.io/nginx/nginx-unprivileged:1.30.7-alpine`、`HSM_POSTGRES_IMAGE=docker.io/library/postgres:18`，啟動時加 `--pull never`，找不到映像檔就停下，不會去連 Docker Hub。Podman 把上面的 `docker` 換成 `podman`。後端的映像檔本來就只用標籤，同樣存檔帶進去載入就好。換版本時（`compose.yaml` 的 digest 變了）照做一次。
 
 ### 2. 準備資料夾
 
