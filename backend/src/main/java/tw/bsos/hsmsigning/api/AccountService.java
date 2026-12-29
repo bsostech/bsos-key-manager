@@ -77,7 +77,7 @@ public class AccountService {
     Reply suspend(Authenticated auth, JsonNode request, Audit audit) {
         String reason = reason(request);
         String stored = reason == null ? REASON_PREFIX : REASON_PREFIX + "：" + reason;
-        String summary = "自助凍結" + (reason == null ? "" : "：" + reason);
+        String summary = "自助凍結" + (reason == null ? "" : "（有填原因）");   // 原因是自由文字，不進呼叫紀錄；內容在客戶資料與通知信
         Map<String, Object> out = ApiKeyService.locked(() -> tx.execute(s -> {
             lock.lock(auth.institutionId());
             InstitutionRow ins = store.findInstitution(auth.institutionId());

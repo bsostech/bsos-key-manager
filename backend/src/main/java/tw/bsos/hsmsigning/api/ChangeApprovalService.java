@@ -32,7 +32,8 @@ import tw.bsos.hsmsigning.signlock.SignLockStore.Lock;
  */
 @Service
 public class ChangeApprovalService {
-    record Result(Object body, String summary, String institutionId) {}
+    /** logged 是寫進呼叫紀錄的版本（簽核鎖位址的備註已遮掉）。 */
+    record Result(Object body, String summary, Object logged, String institutionId) {}
 
     private final ClientAuthenticator authenticator;
     private final PendingChangeStore changes;
@@ -58,8 +59,10 @@ public class ChangeApprovalService {
         Identified caller = authenticator.identifyByCertificate(cert, clientIp);
         String address = changes.activeAddress(caller.institutionId());
         Lock signLock = address == null ? null : signLocks.lock(address);
-        List<Map<String, Object>> data = changes.pending(caller.institutionId()).stream().map(c -> view(c, signLock)).toList();
-        return new Result(Map.of("data", data), "查詢待生效的變更（" + data.size() + " 筆）", caller.institutionId());
+        List<Change> pending = changes.pending(caller.institutionId());
+        List<Map<String, Object>> data = pending.stream().map(c -> view(c, signLock)).toList();
+        List<Map<String, Object>> logged = pending.stream().map(c -> logged(view(c, signLock), c)).toList();
+        return new Result(Map.of("data", data), "查詢待生效的變更（" + data.size() + " 筆）", Map.of("data", logged), caller.institutionId());
     }
 
     Result approve(String changeId, JsonNode request, PresentedCert cert, String clientIp, Audit audit) {
@@ -92,13 +95,19 @@ public class ChangeApprovalService {
                 out.put("status", status);
                 out.put("closedAt", now.toString());
                 String summary = "提早同意待生效的變更 " + c.id() + (status.equals("applied") ? "，已生效" : "，條件已不成立、沒有生效");
-                audit.record(caller.institutionId(), null, summary, out, null);
-                return new Result(out, summary, caller.institutionId());
+                audit.record(caller.institutionId(), null, summary, out, logged(out, c));
+                return new Result(out, summary, logged(out, c), caller.institutionId());
             }));
         } catch (ApiException e) {
             if (e.institutionId() == null) e.attributedTo(caller.institutionId(), null, null);
             throw e;
         }
+    }
+
+    private static Map<String, Object> logged(Map<String, Object> out, Change c) {
+        Map<String, Object> m = new LinkedHashMap<>(out);
+        m.put("summary", CallLogMask.changeSummary(c.kind(), c.summary()));
+        return m;
     }
 
     private static Map<String, Object> view(Change c, Lock signLock) {

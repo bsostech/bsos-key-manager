@@ -5,6 +5,7 @@ import java.time.Clock;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -43,6 +44,9 @@ public class ClientApiController {
     private static final int LOGGED_TEXT_MAX = 500;
     /** 陣列欄位（簽名的 approvals）寫進呼叫紀錄的上限：前 10 個，每個最多 132 字（65 bytes 簽章的十六進位）。 */
     private static final int LOGGED_LIST_MAX = Approvals.MAX, LOGGED_ITEM_MAX = 132;
+    private static final Pattern TAX_ID = Pattern.compile("[0-9]{8}");
+    /** 客戶可以隨意填寫的說明文字，可能有人名或電話：只記有沒有填，不留內容。 */
+    private static final Set<String> FREE_TEXT = Set.of("reason");
     private static final Pattern APPROVE_CHANGE = Pattern.compile("/v1/pending-changes/([^/]+)/approve");
 
     @FunctionalInterface
@@ -116,7 +120,7 @@ public class ClientApiController {
         String apiKeyHeader = req.getHeader("X-API-Key");
 
         CallState call = new CallState();
-        call.endpoint = cut(method + " " + path, 64);
+        call.endpoint = cut(CallLogMask.secrets(method + " " + path), 64);
         call.hint = apiKeyHeader == null || apiKeyHeader.isBlank() ? NO_KEY : UNKNOWN_KEY;
         Audit audit = (institutionId, apiKeyId, summary, body, logged) -> {
             store.insertCallLog(new CallLogEntry(requestId, institutionId, apiKeyId, method, path, call.endpoint, 200, null, null,
@@ -163,6 +167,7 @@ public class ClientApiController {
                 }
                 institutionId = r.institutionId();
                 body = r.body();
+                loggedBody = r.logged();
                 summary = r.summary();
             } else {
                 Authenticated auth = authenticator.authenticate(apiKeyHeader, trust.cert(), trust.clientIp(), !suspendCall);
@@ -266,7 +271,10 @@ public class ClientApiController {
         return node;
     }
 
-    /** 啟用碼只留最後 4 碼（ACT-…XXXX）才進呼叫紀錄；統一編號是公開資料，照記。 */
+    /**
+     * 啟用碼只留最後 4 碼（ACT-…XXXX）才進呼叫紀錄；統一編號是公開資料，照記。
+     * 不是 8 位數字的統一編號不留內容：誤填的可能是個人的身分證字號。
+     */
     private static Object maskedActivation(JsonNode request) {
         if (request == null) return null;
         Map<String, Object> m = new LinkedHashMap<>();
@@ -276,12 +284,12 @@ public class ClientApiController {
             m.put("activationCode", trimmed.length() >= 4 ? ActivationCodes.hint(trimmed) : "…");
         }
         JsonNode taxId = request.get("taxId");
-        if (taxId != null) m.put("taxId", taxId.isString() ? cut(taxId.asString(), 20) : "…");
+        if (taxId != null) m.put("taxId", taxId.isString() && TAX_ID.matcher(taxId.asString().trim()).matches() ? taxId.asString().trim() : "…");
         return m;
     }
 
     /**
-     * 請求本文裡只留指定的欄位；文字截短、物件換成「…」，不讓客戶塞進紀錄的內容沒有上限。
+     * 請求本文裡只留指定的欄位；自由文字（{@link #FREE_TEXT}）換成「（已遮罩）」，其他文字截短、物件換成「…」，不讓客戶塞進紀錄的內容沒有上限。
      * 陣列（簽名的 approvals）只留前 10 個、每個截短，不是單一值的元素換成「…」，超過的以一個「…」表示。
      */
     private static Object pickLogged(JsonNode request, List<String> fields) {
@@ -290,7 +298,11 @@ public class ClientApiController {
         for (String f : fields) {
             JsonNode v = request.get(f);
             if (v == null) continue;
-            m.put(f, v.isString() ? cut(v.asString(), LOGGED_TEXT_MAX) : v.isValueNode() ? v : v.isArray() ? loggedList(v) : "…");
+            if (FREE_TEXT.contains(f)) {
+                m.put(f, v.isNull() ? null : CallLogMask.MASKED);
+                continue;
+            }
+            m.put(f, v.isString() ? cut(CallLogMask.secrets(v.asString()), LOGGED_TEXT_MAX) : v.isValueNode() ? v : v.isArray() ? loggedList(v) : "…");
         }
         return m;
     }

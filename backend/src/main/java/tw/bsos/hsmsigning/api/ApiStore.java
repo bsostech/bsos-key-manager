@@ -156,6 +156,7 @@ class ApiStore {
             .param("at", utc(at)).param("id", keyId).param("before", utc(before)).update();
     }
 
+    /** 呼叫紀錄唯一的寫入點：文字欄位一律先換掉 API Key 與啟用碼明文再截短（{@link CallLogMask#secrets}）。 */
     void insertCallLog(CallLogEntry e) {
         jdbc.sql("""
             insert into custody.call_log (request_id, institution_id, api_key_id, method, path, endpoint, http_status,
@@ -163,10 +164,10 @@ class ApiStore {
             values (:requestId, :institutionId, :apiKeyId, :method, :path, :endpoint, :httpStatus,
               :errorCode, :errorMessage, :latencyMs, :ip, :reference, :summary, :requestBody, :responseBody)""")
             .param("requestId", e.requestId()).param("institutionId", e.institutionId()).param("apiKeyId", e.apiKeyId())
-            .param("method", cut(e.method(), 8)).param("path", cut(e.path(), 1000)).param("endpoint", cut(e.endpoint(), 64))
-            .param("httpStatus", e.httpStatus()).param("errorCode", e.errorCode()).param("errorMessage", cut(e.errorMessage(), 500))
-            .param("latencyMs", e.latencyMs()).param("ip", cut(e.ip(), 45)).param("reference", cut(e.reference(), 64)).param("summary", cut(e.summary(), 300))
-            .param("requestBody", e.requestBody()).param("responseBody", e.responseBody())
+            .param("method", cut(e.method(), 8)).param("path", cut(CallLogMask.secrets(e.path()), 1000)).param("endpoint", cut(CallLogMask.secrets(e.endpoint()), 64))
+            .param("httpStatus", e.httpStatus()).param("errorCode", e.errorCode()).param("errorMessage", cut(CallLogMask.secrets(e.errorMessage()), 500))
+            .param("latencyMs", e.latencyMs()).param("ip", cut(e.ip(), 45)).param("reference", cut(CallLogMask.secrets(e.reference()), 64)).param("summary", cut(CallLogMask.secrets(e.summary()), 300))
+            .param("requestBody", CallLogMask.secrets(e.requestBody())).param("responseBody", CallLogMask.secrets(e.responseBody()))
             .update();
     }
 

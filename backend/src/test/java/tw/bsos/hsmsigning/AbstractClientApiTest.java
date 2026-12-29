@@ -79,6 +79,35 @@ abstract class AbstractClientApiTest extends ClientApiTestBase {
     }
 
     @Test
+    void aTaxIdThatIsNotEightDigitsIsNotKeptInTheCallLog() throws Exception {
+        Seeded s = seed();
+        MvcResult r = mvc.perform(viaGateway(post("/v1/activate").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"activationCode\":\"ACT-7K3M-9QWE-2XRT-5BNV\",\"taxId\":\"A123456789\"}"), null, s.fingerprint(), CLIENT_IP)).andReturn();
+        assertError(r, 400, "INVALID_REQUEST");
+        assertThat((String) logOf(r).get("request_body")).contains("\"taxId\":\"…\"", "ACT-…5BNV");
+        assertThat(logOf(r).toString()).doesNotContain("A123456789").doesNotContain("7K3M");
+    }
+
+    @Test
+    void aKeyOrActivationCodeInTheWrongPlaceIsMaskedInEveryColumnOfTheCallLog() throws Exception {
+        Seeded s = seed();
+        String code = "ACT-7K3M-9QWE-2XRT-5BNV", maskedKey = s.secret().substring(0, 12) + "…";
+        // 網址填了 API Key 明文（應該填 API Key 的編號）；沒有這條路由的錯誤訊息還會重複一次網址
+        MvcResult revoke = mvc.perform(viaGateway(post("/v1/api-keys/" + s.secret() + "/revoke"), s.secret(), s.fingerprint(), CLIENT_IP)).andReturn();
+        assertError(revoke, 404, "KEY_NOT_FOUND");
+        assertThat(logOf(revoke).get("path")).isEqualTo("/v1/api-keys/" + maskedKey + "/revoke");
+        MvcResult unknown = mvc.perform(viaGateway(get("/v1/" + s.secret() + "/" + code), s.secret(), s.fingerprint(), CLIENT_IP)).andReturn();
+        assertError(unknown, 404, "NOT_FOUND");
+        assertThat(unknown.getResponse().getContentAsString()).as("回給客戶的不變").contains(s.secret());
+        MvcResult sign = mvc.perform(viaGateway(post("/v1/sign").contentType(MediaType.APPLICATION_JSON), s.secret(), s.fingerprint(), CLIENT_IP)
+            .header("Idempotency-Key", s.secret()).content("{\"address\":\"" + s.secret() + "\",\"hash\":\"x\",\"reference\":\"" + code + "\"}")).andReturn();
+        assertThat(logOf(sign).get("reference")).isEqualTo("ACT-…");
+        for (MvcResult r : java.util.List.of(revoke, unknown, sign)) {
+            assertThat(logOf(r).toString()).contains(maskedKey).doesNotContain(s.secret()).doesNotContain(code);
+        }
+    }
+
+    @Test
     void endpointsThatTakeNoBodyDoNotParseOne() throws Exception {
         Seeded s = seed();
         mvc.perform(ping(s).content("{not json").contentType(MediaType.APPLICATION_JSON)).andExpect(status().isOk());

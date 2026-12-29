@@ -6,7 +6,7 @@ import { expireGraceKey } from '@/api/shared'
 import { clampPage, ipAllowed, todayTpe, tpeDayEnd, tpeDayStart } from '@/lib/format'
 import { ENDPOINTS, type EndpointDef } from './endpoints'
 import { DIGEST_RE, hsm, HsmError } from './hsm'
-import { keyHint, maskedActivationRequest, newApiKeySecret, newId, normalizeActivationCode, sha256Hex } from './ids'
+import { keyHint, LOG_MASKED, maskChangeSummary, maskedActivationRequest, maskSecrets, newApiKeySecret, newId, normalizeActivationCode, sha256Hex } from './ids'
 import { recoverApprovers, recoverBindingSigner } from './sign-lock'
 import { getState, setState } from './store'
 import { applyDueChanges, applyPendingChange } from './admin-api'
@@ -333,7 +333,7 @@ const handlers: Record<string, (ctx: Ctx) => Promise<unknown>> = {
     const reason = str(ctx.body.reason, 'reason', 200, false)?.trim() || undefined
     const ts = now()
     setState((s) => ({ ...s, institutions: s.institutions.map((t) => (t.id === ctx.institution.id ? { ...t, status: 'suspended', suspendedAt: ts, suspendReason: reason ? `客戶自助凍結：${reason}` : '客戶自助凍結', suspendedBy: 'institution', updatedAt: ts } : t)) }))
-    ctx.summary = `自助凍結${reason ? `：${reason}` : ''}`
+    ctx.summary = `自助凍結${reason ? '（有填原因）' : ''}`
     return { customerCode: ctx.institution.code, status: 'suspended', suspendedAt: ts, message: '已凍結，所有 API 呼叫將被拒絕；請聯繫服務窗口核身後恢復' }
   },
 
@@ -368,7 +368,7 @@ function identifyByCertificate(req: ApiRequest): Institution {
 }
 
 /** 還在等生效的變更，附提早同意時簽核鎖要簽的文字與位址（與後端 ChangeApprovalService 相同）。 */
-function listPendingChanges(req: ApiRequest): { institution: Institution; response: unknown; summary: string } {
+function listPendingChanges(req: ApiRequest): { institution: Institution; response: unknown; logged: unknown; summary: string } {
   const institution = identifyByCertificate(req)
   const addr = getState().addresses.find((a) => a.institutionId === institution.id && a.status === 'active')
   const required = !!addr?.signLock?.required
@@ -376,11 +376,12 @@ function listPendingChanges(req: ApiRequest): { institution: Institution; respon
     id: c.id, kind: c.kind, summary: c.summary, requestedAt: c.requestedAt, effectiveAt: c.effectiveAt,
     approval: { message: c.approvalMessage, signLockRequired: required, lockAddresses: required ? addr!.signLock!.keys.map((k) => k.lockAddress) : [] },
   }))
-  return { institution, response: { data }, summary: `查詢待生效的變更（${data.length} 筆）` }
+  const logged = { data: data.map((d) => ({ ...d, summary: maskChangeSummary(d.kind, d.summary) })) }
+  return { institution, response: { data }, logged, summary: `查詢待生效的變更（${data.length} 筆）` }
 }
 
 /** 提早同意：目前的憑證，加上（開啟簽核鎖時）每一個簽核鎖對這筆變更的簽名。同意後立即生效。 */
-async function approvePendingChange(req: ApiRequest, changeId: string, body: Record<string, unknown>): Promise<{ institution: Institution; response: unknown; summary: string }> {
+async function approvePendingChange(req: ApiRequest, changeId: string, body: Record<string, unknown>): Promise<{ institution: Institution; response: unknown; logged: unknown; summary: string }> {
   const institution = identifyByCertificate(req)
   const approvals = approvalsOf(body)
   const c = getState().pendingChanges.find((x) => x.id === changeId)
@@ -404,7 +405,8 @@ async function approvePendingChange(req: ApiRequest, changeId: string, body: Rec
   }
   const status = applyPendingChange(c, 'institution')
   const summary = `提早同意待生效的變更 ${c.id}${status === 'applied' ? '，已生效' : '，條件已不成立、沒有生效'}`
-  return { institution, response: { id: c.id, kind: c.kind, summary: c.summary, status, closedAt: now() }, summary }
+  const response = { id: c.id, kind: c.kind, summary: c.summary, status, closedAt: now() }
+  return { institution, response, logged: { ...response, summary: maskChangeSummary(c.kind, c.summary) }, summary }
 }
 
 /** 以一次性啟用碼換取第一把 API Key（不需認證；成功後啟用碼即作廢）。 */
@@ -502,7 +504,8 @@ export async function handleInstitutionRequest(req: ApiRequest): Promise<ApiResp
   let errorMessage: string | undefined
   let summary = ''
   let reference: string | undefined
-  let parsedBody: unknown = req.body
+  let parsedBody: unknown = null
+  let logged: unknown
 
   try {
     // 示範模式沒有排程：先套用冷卻期已到的變更
@@ -521,6 +524,7 @@ export async function handleInstitutionRequest(req: ApiRequest): Promise<ApiResp
       const r = route.def.id === 'pending-changes' ? listPendingChanges(req) : await approvePendingChange(req, route.params.id, json)
       institution = r.institution
       body = r.response
+      logged = r.logged
       summary = r.summary
     } else {
       const auth = await authenticate(req)
@@ -529,7 +533,8 @@ export async function handleInstitutionRequest(req: ApiRequest): Promise<ApiResp
       apiKey = auth.apiKey
       if (!route) throw new ApiError('NOT_FOUND', `找不到 ${req.method.toUpperCase()} ${pathname}`)
       const json = ROUTES_WITH_BODY.has(route.def.id) ? parseBody(req) : {}
-      parsedBody = json
+      // 凍結原因是自由文字，只記有沒有填
+      parsedBody = route.def.id === 'suspend' ? ('reason' in json ? { reason: json.reason === null ? null : LOG_MASKED } : {}) : json
       const ctx: Ctx = { institution, apiKey, params: route.params, query, body: json, rawBody: req.body ?? '', headers: req.headers, ip: req.ip, requestId, summary: route.def.name }
       body = await handlers[route.def.id](ctx)
       summary = ctx.summary
@@ -558,8 +563,8 @@ export async function handleInstitutionRequest(req: ApiRequest): Promise<ApiResp
     headers['X-RateLimit-Remaining'] = String(RATE_LIMIT - 1)
   }
   // 回應裡的 API Key 明文不落日誌。
-  const loggedResponse = body && typeof body === 'object' && 'secret' in (body as Record<string, unknown>) ? { ...(body as Record<string, unknown>), secret: '（僅回傳一次，不留存）' } : body
-  const log: CallLog = {
+  const loggedResponse = body && typeof body === 'object' && 'secret' in (body as Record<string, unknown>) ? { ...(body as Record<string, unknown>), secret: '（僅回傳一次，不留存）' } : status < 400 && logged ? logged : body
+  const entry: CallLog = {
     id: requestId, at: now(), institutionId: institution?.id, apiKeyId: apiKey?.id,
     method: req.method.toUpperCase(), path: req.path, endpoint: route?.def.name ?? `${req.method.toUpperCase()} ${pathname}`,
     status, ok: status < 400, errorCode, errorMessage, latencyMs, ip: req.ip, reference, summary,
@@ -568,10 +573,11 @@ export async function handleInstitutionRequest(req: ApiRequest): Promise<ApiResp
         ...(route?.def.public ? {} : { 'X-API-Key': apiKeyHeader ? (apiKey ? apiKey.hint : '（無效的 API Key）') : '（未提供）' }),
         ...(route?.def.name === 'POST /v1/sign' && header(req.headers, 'Idempotency-Key') ? { 'Idempotency-Key': header(req.headers, 'Idempotency-Key') } : {}),
       },
-      body: typeof parsedBody === 'string' ? parsedBody.slice(0, 2000) : parsedBody ?? null,
+      body: parsedBody ?? null,
     },
     response: loggedResponse,
   }
+  const log = JSON.parse(maskSecrets(JSON.stringify(entry))) as CallLog
   setState((s) => ({
     ...s,
     callLogs: [log, ...s.callLogs],

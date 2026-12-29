@@ -85,8 +85,13 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
     }
 
     void addLock(Customer c, TestSigner lock) throws Exception {
+        addLock(c, lock, null);
+    }
+
+    void addLock(Customer c, TestSigner lock, String note) throws Exception {
         String challenge = String.join("\n", "Key Manager sign-lock binding", "Customer: " + c.code(), "Address: " + c.address(), "Lock: " + lock.address(), "Nonce: " + hex(16));
         ObjectNode n = JSON.createObjectNode().put("password", PASSWORD).put("lockAddress", lock.address()).put("challenge", challenge).put("signature", lock.signText(challenge));
+        if (note != null) n.put("note", note);
         ok(adminPost("/admin/institutions/" + c.id() + "/sign-lock/keys", n.toString()));
     }
 
@@ -278,6 +283,24 @@ abstract class AbstractPendingChangeTest extends AdminTestBase {
         in = afterCooldown();
         assertThat(detail(c.id()).get("signLock").get("required").asBoolean()).isFalse();
         assertThat(changeStatus(disable)).isEqualTo("applied");
+    }
+
+    @Test
+    void theNoteOfASignLockAddressReachesTheCustomerButNotTheCallLog() throws Exception {
+        Customer c = customer();
+        addLock(c, A, "王小明（財務主管）");
+        String fp = c.client().fingerprint();
+        String changeId = onlyPending(ok(adminPost("/admin/institutions/" + c.id() + "/sign-lock/keys/" + keyIdOf(c, A) + "/remove", pw())), "sign-lock-key-remove");
+
+        MvcResult listed = listChanges(fp), approved = approveChange(fp, changeId, null);
+        for (MvcResult r : List.of(listed, approved)) {
+            assertThat(r.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8)).as("回給客戶的不變").contains("王小明（財務主管）");
+            assertThat((String) logOf(r).get("response_body")).contains("移除簽核鎖位址 " + A.address() + "（已遮罩）", changeId);
+            assertThat(logOf(r).toString()).doesNotContain("王小明").doesNotContain("財務主管");
+            JsonNode shown = ok(mvc.perform(admin(get("/admin/call-logs/" + r.getResponse().getHeader("X-Request-Id")), in)).andReturn());
+            assertThat(shown.get("responseBody").asString()).as("後台看到的也是遮過的").contains("（已遮罩）").doesNotContain("王小明");
+        }
+        assertThat(ok(approved).get("status").asString()).isEqualTo("applied");
     }
 
     @Test
