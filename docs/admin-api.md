@@ -215,7 +215,7 @@ Nonce: <16 碼小寫十六進位>
 |---|---|
 | `GET /admin/call-logs` | 客戶 API 呼叫紀錄。篩選：`keyword`（請求編號、客戶單號、說明、錯誤碼、來源 IP）、`institutionId`、`endpoint`、`result`（`ok` 是 HTTP 狀態未滿 400，`failed` 是 400 以上）、`errorCode`（完全相同，大寫英文與底線）、`from`、`to`；分頁：`page`、`pageSize`（預設 20、最多 100）。回 `data` 與 `page`（`page`、`pageSize`、`total`、`more`）；每筆的 `signRequestId` 見下方 |
 | `GET /admin/call-logs/error-codes` | 錯誤碼下拉選單的清單：`data` 是客戶 API 會寫進呼叫紀錄的錯誤碼，與客戶 API 文件列的相同 |
-| `GET /admin/call-logs/{requestId}` | 單筆呼叫紀錄，附請求與回應本文（寫入時祕密已遮蔽：啟用碼只留最後 4 碼，API Key 明文換成固定字串） |
+| `GET /admin/call-logs/{requestId}` | 單筆呼叫紀錄，附請求與回應本文（寫入時已遮罩，查詢與匯出拿不到原文；遮哪些欄位見 `docs/design.md`「呼叫紀錄的遮罩」） |
 | `GET /admin/admin-logs` | 管理員操作紀錄。篩選：`keyword`（對象、說明、管理員）、`institutionId`、`action`（操作代碼）、`from`、`to`；分頁同上。每筆的 `action` 是 `{code, label}`，`label` 是中文名稱；沒有對應中文名稱的代碼（例如退回前一版後，新版留下的紀錄），`label` 就直接顯示代碼 |
 | `POST /admin/call-logs/export` | 匯出呼叫紀錄 CSV，請求本文是上面的篩選欄位（沒有分頁） |
 | `POST /admin/admin-logs/export` | 匯出管理員操作紀錄 CSV |

@@ -41,8 +41,9 @@ public class ClientApiController {
     private static final String UNKNOWN_KEY = "（無效的 API Key）", NO_KEY = "（未提供）";
     private static final int MAX_BODY_BYTES = 64 * 1024;
     private static final int LOGGED_TEXT_MAX = 500;
-    /** 陣列欄位（簽名的 approvals）寫進呼叫紀錄的上限：前 10 個，每個最多 132 字（65 bytes 簽章的十六進位）。 */
-    private static final int LOGGED_LIST_MAX = Approvals.MAX, LOGGED_ITEM_MAX = 132;
+    /** 格式不對、不留內容的欄位在呼叫紀錄裡的字樣。 */
+    private static final String HIDDEN = "…";
+    private static final Pattern TAX_ID = Pattern.compile("[0-9]{8}");
     private static final Pattern APPROVE_CHANGE = Pattern.compile("/v1/pending-changes/([^/]+)/approve");
 
     @FunctionalInterface
@@ -116,7 +117,7 @@ public class ClientApiController {
         String apiKeyHeader = req.getHeader("X-API-Key");
 
         CallState call = new CallState();
-        call.endpoint = cut(method + " " + path, 64);
+        call.endpoint = cut(CallLogMask.secrets(method + " " + path), 64);
         call.hint = apiKeyHeader == null || apiKeyHeader.isBlank() ? NO_KEY : UNKNOWN_KEY;
         Audit audit = (institutionId, apiKeyId, summary, body, logged) -> {
             store.insertCallLog(new CallLogEntry(requestId, institutionId, apiKeyId, method, path, call.endpoint, 200, null, null,
@@ -163,6 +164,7 @@ public class ClientApiController {
                 }
                 institutionId = r.institutionId();
                 body = r.body();
+                loggedBody = r.logged();
                 summary = r.summary();
             } else {
                 Authenticated auth = authenticator.authenticate(apiKeyHeader, trust.cert(), trust.clientIp(), !suspendCall);
@@ -266,7 +268,10 @@ public class ClientApiController {
         return node;
     }
 
-    /** 啟用碼只留最後 4 碼（ACT-…XXXX）才進呼叫紀錄；統一編號是公開資料，照記。 */
+    /**
+     * 啟用碼只留最後 4 碼（ACT-…XXXX）才進呼叫紀錄；統一編號是公開資料，照記。
+     * 不是 8 位數字的統一編號不留內容：誤填的可能是個人的身分證字號。
+     */
     private static Object maskedActivation(JsonNode request) {
         if (request == null) return null;
         Map<String, Object> m = new LinkedHashMap<>();
@@ -276,39 +281,54 @@ public class ClientApiController {
             m.put("activationCode", trimmed.length() >= 4 ? ActivationCodes.hint(trimmed) : "…");
         }
         JsonNode taxId = request.get("taxId");
-        if (taxId != null) m.put("taxId", taxId.isString() ? cut(taxId.asString(), 20) : "…");
+        if (taxId != null) m.put("taxId", taxId.isString() && TAX_ID.matcher(taxId.asString().trim()).matches() ? taxId.asString().trim() : "…");
         return m;
     }
 
-    /**
-     * 請求本文裡只留指定的欄位；文字截短、物件換成「…」，不讓客戶塞進紀錄的內容沒有上限。
-     * 陣列（簽名的 approvals）只留前 10 個、每個截短，不是單一值的元素換成「…」，超過的以一個「…」表示。
-     */
+    /** 請求本文裡只留指定的欄位，每個欄位怎麼留見 {@link #loggedValue}。 */
     private static Object pickLogged(JsonNode request, List<String> fields) {
         if (request == null || fields == null) return null;
         Map<String, Object> m = new LinkedHashMap<>();
         for (String f : fields) {
             JsonNode v = request.get(f);
-            if (v == null) continue;
-            m.put(f, v.isString() ? cut(v.asString(), LOGGED_TEXT_MAX) : v.isValueNode() ? v : v.isArray() ? loggedList(v) : "…");
+            if (v != null) m.put(f, v.isNull() ? null : loggedValue(f, v));
         }
         return m;
     }
 
-    private static List<Object> loggedList(JsonNode array) {
+    /**
+     * 有固定格式的欄位，格式對才留，不對就換成「…」：填錯的內容可能是人名、電話或身分證字號，錯誤訊息已經說明是哪個欄位不對。
+     * 沒有在這裡寫規則的欄位一律換成「…」，以後新增欄位得先決定怎麼留。
+     */
+    private static Object loggedValue(String field, JsonNode v) {
+        return switch (field) {
+            case "address" -> matching(v, SigningService.ADDRESS);
+            case "hash" -> matching(v, SigningService.DIGEST);
+            case "graceHours" -> ApiKeyService.validGraceHours(v) ? v : HIDDEN;
+            case "approvals" -> v.isArray() ? loggedApprovals(v) : HIDDEN;
+            case "reference" -> v.isString() ? cut(CallLogMask.secrets(v.asString()), LOGGED_TEXT_MAX) : HIDDEN;
+            // 凍結原因是客戶隨意填寫的文字，可能有人名或電話：只記有沒有填，不留內容
+            case "reason" -> v.isString() && v.asString().isBlank() ? "" : CallLogMask.MASKED;
+            default -> HIDDEN;
+        };
+    }
+
+    private static String matching(JsonNode v, Pattern format) {
+        return v.isString() && format.matcher(v.asString()).matches() ? v.asString() : HIDDEN;
+    }
+
+    /** 簽核鎖簽名只留前 10 個，超過的以一個「…」表示。 */
+    private static List<Object> loggedApprovals(JsonNode array) {
         List<Object> out = new java.util.ArrayList<>();
-        for (int i = 0; i < array.size() && i < LOGGED_LIST_MAX; i++) {
-            JsonNode e = array.get(i);
-            out.add(e.isString() ? cut(e.asString(), LOGGED_ITEM_MAX) : e.isValueNode() ? e : "…");
-        }
-        if (array.size() > LOGGED_LIST_MAX) out.add("…");
+        for (int i = 0; i < array.size() && i < Approvals.MAX; i++) out.add(matching(array.get(i), Approvals.SIGNATURE));
+        if (array.size() > Approvals.MAX) out.add(HIDDEN);
         return out;
     }
 
-    /** 請求本文裡的客戶單號（字串、最多 64 字）；沒有或格式不對就是 null，驗證留給各端點。 */
+    /** 請求本文裡的客戶單號（字串、最多 64 字）；沒有或格式不對就是 null，驗證留給各端點。先遮再截短：反過來會留下半組啟用碼。 */
     private static String referenceOf(JsonNode request) {
         JsonNode n = request == null ? null : request.get("reference");
-        return n != null && n.isString() && !n.asString().isBlank() ? cut(n.asString(), 64) : null;
+        return n != null && n.isString() && !n.asString().isBlank() ? cut(CallLogMask.secrets(n.asString()), 64) : null;
     }
 
     private static Map<String, String> queryOf(HttpServletRequest req) {
@@ -322,7 +342,7 @@ public class ClientApiController {
     private static String requestLog(String hint, String idempotencyKey, Object body) {
         Map<String, Object> headers = new LinkedHashMap<>();
         if (hint != null) headers.put("X-API-Key", hint);
-        if (idempotencyKey != null) headers.put("Idempotency-Key", cut(idempotencyKey, 128));
+        if (idempotencyKey != null) headers.put("Idempotency-Key", cut(CallLogMask.secrets(idempotencyKey), 128));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("headers", headers);
         if (body != null) out.put("body", body);

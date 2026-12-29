@@ -38,12 +38,25 @@ export function maskActivationCode(code: unknown): string {
   const trimmed = typeof code === 'string' ? code.trim() : ''
   return trimmed.length >= 4 ? `ACT-…${trimmed.slice(-4)}` : '…'
 }
-/** 啟用請求寫進呼叫紀錄的本文，跟後端一致：只留啟用碼（遮過）與統一編號（最多 20 個字），其他欄位不記。 */
+/** 啟用請求寫進呼叫紀錄的本文，跟後端一致：只留啟用碼（遮過）與統一編號（不是 8 位數字就換成「…」），其他欄位不記。 */
 export function maskedActivationRequest(body: Record<string, unknown>): Record<string, unknown> {
   const masked: Record<string, unknown> = {}
   if ('activationCode' in body) masked.activationCode = maskActivationCode(body.activationCode)
-  if ('taxId' in body) masked.taxId = typeof body.taxId === 'string' ? body.taxId.slice(0, 20) : '…'
+  if ('taxId' in body) masked.taxId = typeof body.taxId === 'string' && /^[0-9]{8}$/.test(body.taxId.trim()) ? body.taxId.trim() : '…'
   return masked
+}
+/** 呼叫紀錄裡整個欄位都不留時的字樣，與後端 CallLogMask 相同。 */
+export const LOG_MASKED = '（已遮罩）'
+/** 任何文字裡的 API Key 與啟用碼明文（填錯位置）都遮掉，網址裡編碼過的也算，規則與後端 CallLogMask.secrets 相同。 */
+export function maskSecrets(text: string): string {
+  return text
+    .replace(/(ak(?:_|%(?:25)*5[Ff])live(?:_|%(?:25)*5[Ff])[0-9A-Za-z]{4})[0-9A-Za-z]+/g, '$1…')
+    .replace(/(?:(?<![0-9A-Za-z])|(?<=\\[nrtbf])|(?<=\\u[0-9a-f]{4})|(?<=%(?:25){0,3}[0-9a-f]{2}))ACT(?:(?:-|%(?:25)*2D)[A-HJ-NP-Z2-9]{4}){4}(?![0-9A-Za-z])/gi, 'ACT-…')
+}
+/** 待生效變更的說明：移除簽核鎖位址時附的備註（常是人名）不進呼叫紀錄。 */
+export function maskChangeSummary(kind: string, summary: string): string {
+  const note = kind === 'sign-lock-key-remove' ? summary.indexOf('（') : -1
+  return note < 0 ? summary : summary.slice(0, note) + LOG_MASKED
 }
 /** 比對前正規化：去空白、轉大寫，容忍抄寫時的大小寫。 */
 export const normalizeActivationCode = (s: string) => s.replace(/\s+/g, '').toUpperCase()

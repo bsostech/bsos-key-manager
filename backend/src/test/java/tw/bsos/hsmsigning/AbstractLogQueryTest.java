@@ -207,6 +207,15 @@ abstract class AbstractLogQueryTest extends AdminTestBase {
     }
 
     @Test
+    void theListAndTheExportShowOnlyTheMaskedContent() throws Exception {
+        Seeded a = seed();
+        mvc.perform(viaGateway(get("/v1/" + a.secret()), a.secret(), a.fingerprint(), CLIENT_IP)).andReturn();
+        String list = fetch("/admin/call-logs?institutionId=" + a.institutionId()).getResponse().getContentAsString();
+        String exported = csv(mvc.perform(export("/admin/call-logs/export", "{\"institutionId\":\"" + a.institutionId() + "\"}")).andReturn());
+        for (String shown : List.of(list, exported)) assertThat(shown).contains(a.secret().substring(0, 12)).doesNotContain(a.secret());
+    }
+
+    @Test
     void theDayFilterUsesTaipeiDays() throws Exception {
         Seeded a = seed();
         String id = callLog(a.institutionId(), "GET /v1/ping", 200, null, "今天", "10.0.0.1", null);

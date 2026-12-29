@@ -150,7 +150,7 @@ paths:
           in: header
           required: false
           schema: { type: string, maxLength: 128 }
-          description: 同鍵且地址、摘要、approvals 都相同時回傳原結果（reference 不比對）；同鍵但這些內容不同回 409
+          description: 同鍵且地址、摘要、approvals 都相同時回傳原結果（reference 不比對）；同鍵但這些內容不同回 409。會留在紀錄，請勿放入姓名、電話等個人資料
       requestBody:
         required: true
         content:
@@ -161,7 +161,7 @@ paths:
               properties:
                 address: { type: string, pattern: '^0x[0-9a-fA-F]{40}$', example: '0x8c00acdc857a56a6a317ad15001dd4e33c658cab' }
                 hash: { type: string, pattern: '^0x[0-9a-fA-F]{64}$', description: keccak256 等 32 bytes 摘要（digest）；伺服器不加前綴直接簽 }
-                reference: { type: string, maxLength: 64 }
+                reference: { type: string, maxLength: 64, description: 貴公司的單號或參照；會原樣回傳並留在紀錄，請勿放入姓名、電話等個人資料 }
                 approvals:
                   type: array
                   maxItems: 10

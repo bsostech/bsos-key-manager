@@ -187,13 +187,26 @@ abstract class AbstractAccountTest extends ClientApiTestBase {
     }
 
     @Test
-    void aValidSuspendCarriesNoRateLimitHeadersAndItsCallLogKeepsOnlyTheReason() throws Exception {
+    void aValidSuspendCarriesNoRateLimitHeadersAndItsCallLogHidesTheReason() throws Exception {
         Seeded s = seed();
-        MvcResult r = mvc.perform(suspend(s, "{\"reason\":\"API Key 疑似外洩\",\"extra\":\"客戶多送的欄位\"}")).andExpect(status().isOk()).andReturn();
+        MvcResult r = mvc.perform(suspend(s, "{\"reason\":\"請聯絡王小明 0912-345-678\",\"extra\":\"客戶多送的欄位\"}")).andExpect(status().isOk()).andReturn();
         assertThat(r.getResponse().getHeader("X-RateLimit-Limit")).isNull();
         assertThat(r.getResponse().getHeader("X-RateLimit-Remaining")).isNull();
         String logged = (String) logOf(r).get("request_body");
-        assertThat(logged).contains("\"reason\"").contains("API Key 疑似外洩").doesNotContain("extra").doesNotContain("客戶多送的欄位");
+        assertThat(logged).contains("\"reason\":\"（已遮罩）\"").doesNotContain("extra").doesNotContain("客戶多送的欄位");
+        assertThat(logOf(r).get("summary")).isEqualTo("自助凍結（有填原因）");
+        assertThat(logOf(r).toString()).as("整筆紀錄都沒有原因的內容").doesNotContain("王小明").doesNotContain("0912");
+        assertThat(institution(s.institutionId()).get("suspend_reason")).as("客戶資料照樣留原文").isEqualTo("客戶自助凍結：請聯絡王小明 0912-345-678");
+
+        Seeded blank = seed();
+        MvcResult unfilled = mvc.perform(suspend(blank, "{\"reason\":\"  \"}")).andExpect(status().isOk()).andReturn();
+        assertThat((String) logOf(unfilled).get("request_body")).as("只有空白算沒填，本文與說明一致").contains("\"reason\":\"\"");
+        assertThat(logOf(unfilled).get("summary")).isEqualTo("自助凍結");
+
+        Seeded t = seed();
+        MvcResult rejected = mvc.perform(suspend(t, "{\"reason\":[\"王小明\"]}")).andReturn();
+        assertError(rejected, 400, "INVALID_REQUEST");
+        assertThat(logOf(rejected).toString()).as("被拒絕的也一樣").contains("（已遮罩）").doesNotContain("王小明");
     }
 
     @Test

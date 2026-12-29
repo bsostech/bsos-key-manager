@@ -56,6 +56,15 @@ BSOS Key Manager 每個功能的規則，以及這些規則在程式裡靠什麼
 - HSM 內**每個客戶一把獨立金鑰**（每個簽名地址各一把），不共用；金鑰標籤 `<前綴>-<客戶編號>-<序號>`，前綴預設 `KM-SIGN`，可以設定（`CUSTODY_HSM_KEYLABELPREFIX`）。HSM 對接營運單位自己的地端 HSM，HSM 介接層以 PKCS#11 對接（`Pkcs11HsmClient`），已在 Thales Luna 上驗證；金鑰以不可匯出屬性產生，備份與高可用依營運單位的 HSM 營運程序，不在本軟體範圍。
 - 管理員操作紀錄是 append-only：應用程式連資料庫的帳號對這張表只有讀取與新增（SELECT、INSERT）的權限，沒有 UPDATE／DELETE；不提供任何修改或刪除的 API；流水號由資料庫產生、不可重排；資料庫管理員直接動資料表要有資料庫層的稽核軌跡。
 - API Key 與啟用碼只存雜湊；回應中的 `secret` 不落日誌。
+- **呼叫紀錄的遮罩**：呼叫紀錄在保存期限內刪不掉，所以敏感內容在寫入前就遮掉（`CallLogMask`、`ClientApiController`），查詢、匯出與後台看到的都是遮過的。請求本文只記程式列出的欄位，客戶多送的欄位不記。遮罩的有：
+  - 啟用碼（`activationCode`）只留最後 4 碼；API Key 只記提示（`ak_live_XXXX…XXXX`），回應的 `secret` 換成固定字串。
+  - 統一編號（`taxId`）是 8 位數字才照記；格式不對的換成「…」，誤填的可能是個人的身分證字號。
+  - 凍結原因（`reason`）是自由文字，可能有人名或電話，換成「（已遮罩）」，說明只寫有填原因。原文在客戶資料的停用原因（恢復後清掉）與凍結時的通知信。
+  - 待生效變更的說明（`summary`）裡，要移除的簽核鎖位址所附的備註（常是簽核人員的姓名）換成「（已遮罩）」，位址照記。
+  - 其他有固定格式的請求欄位（`address`、`hash`、`graceHours`、`approvals`）格式對才照記，不對的換成「…」。
+  - 路徑、客戶單號、Idempotency-Key、錯誤訊息等任何文字裡出現完整的 API Key 或啟用碼（客戶填錯位置，含網址編碼過的），先遮再截短，換成 `ak_live_XXXX…`、`ACT-…`。
+
+  對帳與稽核要用的照記：客戶單號（reference）、Idempotency-Key、摘要（digest）、簽名地址、公鑰、簽名結果、簽核鎖簽名（`approvals`）與位址、憑證指紋、來源 IP。客戶單號與 Idempotency-Key 是客戶自己填的，客戶 API 文件提醒不要放個人資料。遮罩只涵蓋呼叫紀錄：簽名紀錄存的客戶單號與 Idempotency-Key，以及閘道連線日誌裡的網址，都是原文。
 - 簽名與地址推導都在後端／HSM 完成，瀏覽器端的 viem 只給示範模式用。
 - **mTLS 實作位置**：由 API 閘道（nginx，與服務跑在同一台主機的容器裡）終止 TLS，驗證客戶端憑證由信任的 CA 核發、未撤銷（撤銷清單）且未過期，再把整張客戶端憑證以內部標頭（`Client-Cert`）轉交應用程式；應用程式只信任來自閘道的標頭（來源網段加共用祕密，其他來源一律當作沒有憑證），自行計算 SHA-256 指紋，比對客戶資料登記的指紋，並依憑證本身的效期再檢查一次。這是 `deploy/` 用的 `certificate` 模式（`CUSTODY_GATEWAY_CERTSOURCE=certificate`）。閘道也可以只轉指紋：後端預設是 `custody.gateway.cert-source=fingerprint`，讀閘道算好的 SHA-256 指紋（標頭 `client_cert_sha256_fingerprint`）；這個模式下後端看不到憑證效期、不檢查，效期由閘道負責。`deploy/` 的 nginx 只算得出 SHA-1 指紋（`$ssl_client_fingerprint`），所以固定用 `certificate` 模式；`fingerprint` 模式是給換成自己 API proxy 的部署用的，proxy 要做到什麼見 `deploy/README.md`「閘道介接規格」。兩種模式的設定見 `docs/database-setup.md` 第 5 節。後台登記的到期日只用在到期標示與到期提醒信，不決定連線放不放行。客戶端憑證可以用 `deploy/pki/` 以 easy-rsa 自建的 CA 核發與撤銷，正式部署預設就是用它；部署與閘道設定見 `deploy/README.md`。
 - **時間與順序（NTP）**：操作紀錄、呼叫紀錄、簽名紀錄這三張紀錄表的時間戳以資料庫的時鐘為準，不信任應用程式或客戶端時鐘：PostgreSQL 在寫入時一律換成資料庫的時間，SQL Server 檢查送來的時間，跟資料庫差超過 5 秒就拒絕。其他資料表沒有這層保證，客戶資料、登入狀態、通知信的時間由應用程式給。時間一律存 UTC、顯示時再轉台北時間；紀錄順序以不可重排的流水號為準，不以時間判斷先後。主機與資料庫對同一個 NTP 來源校時；HSM 的時間怎麼處理見 `deploy/README.md`「校時」。

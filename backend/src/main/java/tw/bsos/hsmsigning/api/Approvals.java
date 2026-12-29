@@ -21,7 +21,7 @@ import tw.bsos.hsmsigning.signlock.SignLockStore;
  */
 final class Approvals {
     static final int MAX = SignLockStore.MAX_APPROVALS;
-    private static final Pattern SIGNATURE = Pattern.compile("^0x[0-9a-fA-F]{130}$");
+    static final Pattern SIGNATURE = Pattern.compile("^0x[0-9a-fA-F]{130}$");
     private static final HexFormat HEX = HexFormat.of();
 
     private Approvals() {}

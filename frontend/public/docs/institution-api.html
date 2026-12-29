@@ -253,7 +253,7 @@ curl https://sign-api.bank.example/v1/ping --cert client.pem --key client.key \
           <tbody>
             <tr><td><code>X-API-Key</code></td><td>是</td><td>貴公司的 API Key 明文</td></tr>
             <tr><td><code>Content-Type</code></td><td>POST</td><td>固定 <code>application/json</code></td></tr>
-            <tr><td><code>Idempotency-Key</code></td><td>建議</td><td>僅 <code>POST /v1/sign</code> 使用；同一鍵重送相同內容會拿到同一份結果，最長 128 字元，詳見<a href="#idempotency">冪等與重試</a></td></tr>
+            <tr><td><code>Idempotency-Key</code></td><td>建議</td><td>僅 <code>POST /v1/sign</code> 使用；同一鍵重送相同內容會拿到同一份結果，最長 128 字元；會留在紀錄，請勿放入姓名、電話等個人資料。詳見<a href="#idempotency">冪等與重試</a></td></tr>
           </tbody>
         </table></div>
         <p>每個回應都帶 <code>X-Request-Id</code>（<code>req_</code> 開頭）。向服務窗口反映問題時請附上此編號，雙方可在呼叫紀錄中直接比對。連線階段就被擋下的回應（客戶端憑證未通過的 403、瞬間上限或同時連線數過多的 429、421、本文超過 1 MB 的 413、<code>/v1/</code> 以外路徑的 404）不帶此標頭，本文也沒有 <code>requestId</code>。</p>
@@ -407,7 +407,7 @@ X-Request-Id: req_4t2v8x1k0m9p3q
               <tbody>
                 <tr><td><code>address</code></td><td>string</td><td><span class="pill req">必填</span></td><td>要用來簽名的地址，<code>0x</code> 加 40 個十六進位字元，格式不符回 <code>400 INVALID_REQUEST</code>；須為貴公司目前使用中的地址（即使只有一個也要明確帶入，避免日後變更地址時簽錯）</td></tr>
                 <tr><td><code>hash</code></td><td>string</td><td><span class="pill req">必填</span></td><td>32 bytes 摘要（digest），<code>0x</code> 開頭 64 個十六進位字元；伺服器不加任何前綴，直接簽</td></tr>
-                <tr><td><code>reference</code></td><td>string</td><td><span class="pill">選填</span></td><td>貴公司的單號或參照，最長 64 字元；會原樣回傳並留在呼叫紀錄，供對帳</td></tr>
+                <tr><td><code>reference</code></td><td>string</td><td><span class="pill">選填</span></td><td>貴公司的單號或參照，最長 64 字元；會原樣回傳並留在紀錄，供對帳；請勿放入姓名、電話等個人資料</td></tr>
                 <tr><td><code>approvals</code></td><td>string[]</td><td><span class="pill">選填</span></td><td>簽核鎖簽名，最多 10 個；地址要求簽核鎖時必須附上，簽法見<a href="#sign-lock">簽核鎖</a></td></tr>
               </tbody>
             </table></div>
