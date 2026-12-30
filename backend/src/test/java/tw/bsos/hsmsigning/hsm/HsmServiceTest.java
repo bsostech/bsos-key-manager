@@ -193,4 +193,44 @@ class HsmServiceTest {
             assertThatThrownBy(() -> new HsmKeyLabels(bad)).as(bad).isInstanceOf(IllegalStateException.class);
         }
     }
+
+    @Test
+    void thePairCheckPassesForAKeyThatSignsForItsPublicKey() {
+        service.generateKey("KM-SIGN-IN-0090-1");
+        service.requireKeyPair(service.getKey("KM-SIGN-IN-0090-1"));
+    }
+
+    @Test
+    void thePairCheckNamesWhyAKeyCannotBeReused() {
+        String missing = "KM-SIGN-IN-0091-1", mismatch = "KM-SIGN-IN-0092-1", unsignable = "KM-SIGN-IN-0093-1";
+        service.generateKey(missing);
+        hsm.publicKeyOnlyLabels.add(missing);
+        service.generateKey(mismatch);
+        hsm.mismatchedPublicKeys.put(mismatch, hsm.generateKey("KM-SIGN-OTHER-0092"));
+        service.generateKey(unsignable);
+        hsm.unsignableLabels.add(unsignable);
+        HsmKey mismatchKey = service.getKey(mismatch);
+        assertThatThrownBy(() -> service.requireKeyPair(mismatchKey)).hasMessage("HSM 金鑰代號 " + mismatch + " 的私鑰與公鑰不是同一對");
+        assertThat(reasonFor(missing)).isEqualTo(HsmKeyPairException.Reason.PRIVATE_KEY_MISSING);
+        assertThat(reasonFor(mismatch)).isEqualTo(HsmKeyPairException.Reason.MISMATCH);
+        assertThat(reasonFor(unsignable)).isEqualTo(HsmKeyPairException.Reason.NOT_SIGNABLE);
+    }
+
+    @Test
+    void aSignatureOutOfRangeIsAnHsmFaultNotAMismatch() {
+        service.generateKey("KM-SIGN-IN-0094-1");
+        hsm.brokenSignatureLabels.add("KM-SIGN-IN-0094-1");
+        HsmKey key = service.getKey("KM-SIGN-IN-0094-1");
+        assertThatThrownBy(() -> service.requireKeyPair(key)).isInstanceOf(HsmUnavailableException.class).hasMessageContaining("r、s");
+    }
+
+    private HsmKeyPairException.Reason reasonFor(String label) {
+        HsmKey key = service.getKey(label);
+        try {
+            service.requireKeyPair(key);
+        } catch (HsmKeyPairException e) {
+            return e.reason();
+        }
+        throw new AssertionError("沒有拒絕 " + label);
+    }
 }

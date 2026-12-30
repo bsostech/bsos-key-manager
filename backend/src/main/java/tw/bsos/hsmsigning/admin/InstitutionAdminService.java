@@ -39,6 +39,8 @@ import tw.bsos.hsmsigning.hsm.HsmKey;
 import tw.bsos.hsmsigning.hsm.HsmKeyExistsException;
 import tw.bsos.hsmsigning.hsm.HsmKeyLabels;
 import tw.bsos.hsmsigning.hsm.HsmKeyNotFoundException;
+import tw.bsos.hsmsigning.hsm.HsmKeyPairException;
+import tw.bsos.hsmsigning.hsm.HsmKeyUnusableException;
 import tw.bsos.hsmsigning.hsm.HsmService;
 import tw.bsos.hsmsigning.hsm.HsmUnavailableException;
 import tw.bsos.hsmsigning.mail.MailService;
@@ -172,7 +174,8 @@ public class InstitutionAdminService {
         // 拿到鎖之後才查：同時送出的兩筆，後到的那筆在這裡就被擋下，不會先向 HSM 要一把金鑰
         refuseTaxIdOrCertInUse(profile, cert);
         String code = store.nextCode();
-        HsmKey key = keyFor(labels.of(code, 1));
+        AllocatedKey allocated = keyFor(labels.of(code, 1));
+        HsmKey key = allocated.key();
         String activationCode = ActivationCodes.generate();
         String activationHash = hasher.hash(ActivationCodes.normalize(activationCode));
         Instant now = clock.instant();
@@ -191,6 +194,7 @@ public class InstitutionAdminService {
                 log(p, AdminAction.CUSTOMER_CREATE, "統一編號 " + profile.taxId() + "，聯絡人 " + profile.contactName(), row);
                 log(p, AdminAction.CLIENT_CERT_REGISTER, "指紋 " + shortFingerprint(cert.fingerprint()) + "…，到期 " + cert.expiresAt(), row);
                 log(p, AdminAction.ADDRESS_ADD, key.address() + "（HSM 金鑰代號 " + key.label() + "）", row);
+                if (allocated.reused()) log(p, AdminAction.HSM_KEY_REUSE, reuseDetail(key), row);
                 log(p, AdminAction.IP_ALLOWLIST_UPDATE, cidrs.isEmpty() ? "未設定（不檢查來源 IP）" : String.join("、", cidrs), row);
                 log(p, AdminAction.ACTIVATION_CODE_ISSUE, ActivationCodes.hint(activationCode) + "，" + ActivationCodes.TTL.toHours() + " 小時內有效", row);
                 mail.generate(MailType.INSTITUTION_CREATED, id, Map.of());
@@ -319,7 +323,8 @@ public class InstitutionAdminService {
     private Map<String, Object> changeAddressLocked(Principal p, String id, String why) {
         InstitutionRow before = require(id);
         int seq = before.addressSeqNext();
-        HsmKey key = keyFor(labels.of(before.code(), seq));
+        AllocatedKey allocated = keyFor(labels.of(before.code(), seq));
+        HsmKey key = allocated.key();
         Instant now = clock.instant();
         Map<String, Object>[] result = new Map[1];
         locked(() -> tx.executeWithoutResult(s -> {
@@ -333,6 +338,7 @@ public class InstitutionAdminService {
             store.setAddressSeqNext(id, seq + 1, now);
             String lockCopied = copySignLock(p, previous.address(), key.address(), now);
             log(p, AdminAction.ADDRESS_CHANGE, previous.address() + " → " + key.address() + "（HSM 金鑰代號 " + key.label() + "）；原因：" + (why == null ? "未填寫" : why) + lockCopied, cur);
+            if (allocated.reused()) log(p, AdminAction.HSM_KEY_REUSE, reuseDetail(key), cur);
             mail.generate(SecurityEvent.ADDRESS_CHANGED, id, now, Map.of("舊地址", previous.address(), "新地址", key.address(), "時間", MailService.taipeiTime(now)),
                 List.of(new Fact("舊簽名地址（已停止簽名）", previous.address()), new Fact("新簽名地址", key.address())));
             // 舊地址上還在等的簽核鎖變更不會生效，也不轉到新地址：當下結案，不留到冷卻期結束
@@ -493,20 +499,36 @@ public class InstitutionAdminService {
         return usableFrom;
     }
 
-    /** 這個代號的金鑰已經在 HSM 裡（上一次沒寫進資料庫留下的）就重用，沒有才產生。 */
-    private HsmKey keyFor(String label) {
+    /** 要綁給客戶的金鑰；reused 是沿用 HSM 裡已有的那一把（不是這次產生的）。 */
+    private record AllocatedKey(HsmKey key, boolean reused) {}
+
+    /**
+     * 這個代號的金鑰已經在 HSM 裡（上一次沒寫進資料庫留下的）就沿用，沒有才產生。沿用前確認同代號的私鑰在、而且跟公鑰是同一對，
+     * 不符合就拒絕；不看金鑰是不是 HSM 產生的（有的部署用匯入的金鑰）。
+     */
+    private AllocatedKey keyFor(String label) {
         if (hsm == null) throw hsmUnavailable();
         try {
+            HsmKey existing;
             try {
-                HsmKey existing = hsm.getKey(label);
-                // 這個代號的金鑰已經登記在別的地址（例如資料庫還原後編號重來）：不能把別人的金鑰綁給新客戶
-                if (store.addressRegistered(existing.address())) {
-                    throw new AdminException(409, "HSM_KEY_ALREADY_REGISTERED", "HSM 裡代號 " + label + " 的金鑰已經登記在別的簽名地址，請洽維運人員處理，不要重試。");
-                }
-                return existing;
+                existing = hsm.getKey(label);
             } catch (HsmKeyNotFoundException e) {
-                return hsm.generateKey(label);
+                return new AllocatedKey(hsm.generateKey(label), false);
+            } catch (HsmKeyUnusableException e) {
+                // 這個代號的公鑰不是 secp256k1（例如匯入了別條曲線的金鑰）
+                throw new HsmKeyPairException(label, HsmKeyPairException.Reason.NOT_SIGNABLE);
             }
+            // 這個代號的金鑰已經登記在別的地址（例如資料庫還原後編號重來）：不能把別人的金鑰綁給新客戶
+            if (store.addressRegistered(existing.address())) {
+                throw new AdminException(409, "HSM_KEY_ALREADY_REGISTERED", "HSM 裡代號 " + label + " 的金鑰已經登記在別的簽名地址，請洽維運人員處理，不要重試。");
+            }
+            hsm.requireKeyPair(existing);
+            LOG.info("沿用 HSM 裡已有的金鑰：HSM 金鑰代號 {}，地址 {}", label, existing.address());
+            return new AllocatedKey(existing, true);
+        } catch (HsmKeyPairException e) {
+            LOG.warn("HSM 裡已有的金鑰不能沿用：{}", e.getMessage());
+            throw new AdminException(409, "HSM_KEY_PAIR_INVALID", "HSM 裡代號 " + label
+                + " " + e.reason().text + "，不能沿用，請洽維運人員處理，不要重試。");
         } catch (HsmUnavailableException e) {
             throw hsmUnavailable();
         } catch (HsmDuplicateLabelException e) {
@@ -519,6 +541,10 @@ public class InstitutionAdminService {
             LOG.warn("新增簽名地址暫時失敗，請稍後重試：{}", e.getMessage());
             throw concurrent("HSM 裡剛好有同代號的金鑰正在建立，請稍後重試。");
         }
+    }
+
+    private static String reuseDetail(HsmKey key) {
+        return "HSM 裡已有 HSM 金鑰代號 " + key.label() + " 的金鑰（不是這次產生的），確認私鑰在且與公鑰成對後沿用，地址 " + key.address();
     }
 
     private static AdminException concurrent(String message) {

@@ -41,19 +41,34 @@ public final class Secp256k1 {
      * 兩種 v 都對不上公鑰就拋例外（HSM 或介接層回了不屬於這把金鑰的簽章）。
      */
     public static Signature encode(RawSignature raw, byte[] digest, byte[] publicKey) {
-        if (!inRange(raw.r()) || !inRange(raw.s())) throw new IllegalStateException("HSM 回傳的簽章值異常：r、s 要在 1 到 N-1 之間");
+        int recId = recoveryId(raw, digest, publicKey);
+        if (recId < 0) throw new IllegalStateException("簽章無法以登記的公鑰驗證");
         BigInteger r = raw.r();
-        BigInteger s = raw.s().compareTo(HALF_N) > 0 ? N.subtract(raw.s()) : raw.s();
+        BigInteger s = lowS(raw.s());
+        int v = 27 + recId;
+        String rHex = "0x" + pad(r);
+        String sHex = "0x" + pad(s);
+        return new Signature(rHex, sHex, v, recId, rHex + pad(s) + HEX.formatHex(new byte[] {(byte) v}));
+    }
+
+    /** 簽章是不是這把公鑰的（沿用 HSM 既有金鑰前確認成對用）。r、s 超出範圍時拋 IllegalStateException：那是 HSM 的異常，不是不成對。 */
+    public static boolean matches(RawSignature raw, byte[] digest, byte[] publicKey) {
+        return recoveryId(raw, digest, publicKey) >= 0;
+    }
+
+    private static BigInteger lowS(BigInteger s) {
+        return s.compareTo(HALF_N) > 0 ? N.subtract(s) : s;
+    }
+
+    /** 對得上公鑰的恢復碼（0 或 1），都對不上回 -1。 */
+    private static int recoveryId(RawSignature raw, byte[] digest, byte[] publicKey) {
+        if (!inRange(raw.r()) || !inRange(raw.s())) throw new IllegalStateException("HSM 回傳的簽章值異常：r、s 要在 1 到 N-1 之間");
+        BigInteger s = lowS(raw.s());
         for (int recId = 0; recId < 2; recId++) {
-            ECPoint q = recover(recId, digest, r, s);
-            if (q != null && Arrays.equals(q.getEncoded(false), publicKey)) {
-                int v = 27 + recId;
-                String rHex = "0x" + pad(r);
-                String sHex = "0x" + pad(s);
-                return new Signature(rHex, sHex, v, recId, rHex + pad(s) + HEX.formatHex(new byte[] {(byte) v}));
-            }
+            ECPoint q = recover(recId, digest, raw.r(), s);
+            if (q != null && Arrays.equals(q.getEncoded(false), publicKey)) return recId;
         }
-        throw new IllegalStateException("簽章無法以登記的公鑰驗證");
+        return -1;
     }
 
     /** 由摘要與簽章還原簽名者的地址（等同 viem 的 recoverAddress）。 */

@@ -1,5 +1,6 @@
 package tw.bsos.hsmsigning.hsm;
 
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
@@ -24,6 +25,8 @@ public class HsmService implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(HsmService.class);
     /** 一般簽名只要幾十毫秒，超過 5 秒已屬異常；要比 Luna 客戶端自己的接收逾時（預設 20 秒）短，失敗時間才由本服務掌控。 */
     public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(5);
+
+    private static final SecureRandom RANDOM = new SecureRandom();
 
     private final HsmClient client;
     private final Duration timeout;
@@ -58,6 +61,34 @@ public class HsmService implements AutoCloseable {
 
     public HsmKey getKey(String label) {
         return key(label, call(() -> client.publicKey(label)));
+    }
+
+    /**
+     * 沿用 HSM 裡已有的金鑰之前，確認同代號的私鑰在、而且跟 {@link #getKey} 拿到的公鑰是同一對：用私鑰簽一個隨機摘要，
+     * 再用公鑰驗。用簽章驗而不比對 CKA_ID 或私鑰的 CKA_EC_POINT：本服務產生金鑰時不設 CKA_ID，匯入的金鑰也不一定有；
+     * 私鑰上的 CKA_EC_POINT 不是 PKCS#11 標準屬性，各家 HSM 不一定有。簽得出來、驗得過才證明這把私鑰真的能替這個地址簽名。
+     * 不看金鑰是不是 HSM 產生的（CKA_LOCAL 等）：有的部署用匯入的金鑰簽名。不符合拋 {@link HsmKeyPairException}。
+     */
+    public void requireKeyPair(HsmKey key) {
+        byte[] digest = new byte[32];
+        RANDOM.nextBytes(digest);
+        RawSignature raw;
+        try {
+            raw = call(() -> client.sign(key.label(), digest));
+        } catch (HsmKeyNotFoundException e) {
+            throw new HsmKeyPairException(key.label(), HsmKeyPairException.Reason.PRIVATE_KEY_MISSING);
+        } catch (HsmKeyUnusableException e) {
+            throw new HsmKeyPairException(key.label(), HsmKeyPairException.Reason.NOT_SIGNABLE);
+        }
+        boolean pair;
+        try {
+            pair = Secp256k1.matches(raw, digest, Secp256k1.fromHex(key.publicKey()));
+        } catch (IllegalStateException e) {
+            // r、s 超出範圍是 HSM 或介接層的異常，不是這組金鑰的問題；呼叫端只回 503，原因要留在日誌
+            LOG.warn("沿用前試簽 HSM 金鑰代號 {}：{}", key.label(), e.getMessage());
+            throw new HsmUnavailableException(e.getMessage(), e);
+        }
+        if (!pair) throw new HsmKeyPairException(key.label(), HsmKeyPairException.Reason.MISMATCH);
     }
 
     /** 對 32 bytes 摘要簽名。publicKey 是這把金鑰已登記的公鑰（0x 十六進位），用來算恢復碼並確認簽章屬於這把金鑰。 */
