@@ -1,10 +1,15 @@
 # 自建 CA 操作手冊
 
-客戶端憑證與「用 IP 連」的伺服器憑證，可以用 easy-rsa 自己建 CA 來發。這是正式部署預設的做法，不是只給測試用。`pki.sh` 把下面的手動步驟串起來；腳本不能用時，照這份手冊一步一步做。
+客戶端憑證與「用 IP 連」的伺服器憑證，正式環境建議由營運單位自有的 CA 發：
+
+- 伺服器憑證與私鑰放成主機上的 `tls/server-ip.crt` 與 `tls-keys/server-ip.key`（SAN 列主機的 IP，私鑰不加密；權限與指令見「手動操作」最後的放檔步驟）。
+- 客戶端憑證的 CA 與它的撤銷清單照「只信任行內或客戶的 CA」放進 `extra/`，用 `pki.sh self-ca off` 與 `pki.sh push` 整理並放上主機，不用 `init`。
+
+沒有可用的 CA 時，可以用 easy-rsa 自己建 CA 來發，就是這份手冊其餘的做法。`pki.sh` 把下面的手動步驟串起來；腳本不能用時，照這份手冊一步一步做。
 
 ## 前提
 
-- 維運人員的電腦安裝 easy-rsa 3.2 以上：Ubuntu `apt install easy-rsa`、RHEL `dnf install easy-rsa`（EPEL）、macOS `brew install easy-rsa`。easy-rsa 是 GPLv2，不放進 repo，`pki.sh` 只以指令呼叫它。
+- 發證用的機器（不是跑服務的那一台）安裝 easy-rsa 3.2 以上：Ubuntu `apt install easy-rsa`、RHEL `dnf install easy-rsa`（EPEL）、macOS `brew install easy-rsa`。easy-rsa 是 GPLv2，不放進 repo，`pki.sh` 只以指令呼叫它。
 - CA 資料夾預設 `~/hsm-pki`（環境變數 `HSM_PKI_DIR` 可改），裡面有 CA 私鑰與發證清單（`index.txt`），**不進 repo、不放主機**。
 - CA 名稱預設是 `BSOS Key Manager client-ca`、`BSOS Key Manager server-ca`，環境變數 `HSM_PKI_CA_NAME` 可改前半段（例如填你們公司或服務的名稱）。名稱寫進 CA 憑證，管理員與客戶匯入、檢視憑證時會看到；建立後不能改，要改只能整套 CA 重建、所有憑證重發。
 - 會改東西的指令（`status`、`push --out` 以外）先列出要做什麼、做完要接著做什麼，輸入 `yes` 才執行；腳本自動呼叫時設 `HSM_PKI_YES=1` 略過。
@@ -171,14 +176,14 @@ deploy/pki/pki.sh self-ca on      # 改回信任自建 client-ca
 - `push` 的信任清單 `client-ca.pem` 只有 `extra/*.pem`，撤銷清單 `client-ca.crl` 只有 `extra/*.crl`，不再需要自建的 client-ca（沒跑過 `init` 也能 push）。自建 client-ca 發的憑證都連不進來。
 - `push` 對 `extra/` 的檢查跟上一節相同，但有任何一個不合格就拒絕執行、主機不動，也至少要有一個 `.pem`：信任清單全靠 `extra/`，不能少推一個。
 - `issue-client`、`revoke`、`crl` 拒絕執行並說明原因：客戶端憑證由 `extra/` 的 CA 發，撤銷也由那個 CA 做，拿到新的撤銷清單放進 `extra/` 再 `push`。
-- `init` 只建 `server-ca`；`server-ip` 的伺服器憑證照常由 `server-ca` 發。
+- `init` 只建 `server-ca`；`server-ip` 的伺服器憑證可以照常由 `server-ca` 發。伺服器憑證也由自有的 CA 發時不用 `init`，自己放好 `server-ip.crt` 與 `server-ip.key` 即可：沒有 `server-ca` 發的 `server-ip` 時，`push` 不會帶伺服器憑證，不會蓋掉放好的那一份。
 - 確認畫面與 `status` 列出 `extra/` 每一份撤銷清單的下次更新。它們由對方 CA 簽，到期前要向對方拿新的。
 
 改回 `self-ca on` 時要注意：自建 client-ca 以前發的、沒撤銷也還沒過期的憑證，push 之後又連得進來，不該再用的先 `revoke`。停用期間不能跑 `crl`，自建的撤銷清單可能快過期或已經過期，先 `crl` 重簽再 `push`。
 
 ## 測試
 
-`deploy/pki/test.sh`（pki.sh 的離線測試）在暫存資料夾建 CA 跑一遍，只要 easy-rsa 3.2 以上與 openssl，不連主機、不用 ssh。範圍是在維運人員電腦上做的事：效期設定、發伺服器憑證、整理信任清單（含 `extra/` 與 `self-ca`），以及後台憑證的檢查（`host/check-admin-cert.sh`，`push`、`revoke` 的部分用假的 ssh）。全部通過回 0，失敗的項目印 `FAIL`。
+`deploy/pki/test.sh`（pki.sh 的離線測試）在暫存資料夾建 CA 跑一遍，只要 easy-rsa 3.2 以上與 openssl，不連主機、不用 ssh。範圍是在發證用的機器上做的事：效期設定、發伺服器憑證、整理信任清單（含 `extra/` 與 `self-ca`），以及後台憑證的檢查（`host/check-admin-cert.sh`，`push`、`revoke` 的部分用假的 ssh）。全部通過回 0，失敗的項目印 `FAIL`。
 
 ```bash
 deploy/pki/test.sh

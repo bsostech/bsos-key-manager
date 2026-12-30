@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 自建 CA 的操作。只是把 deploy/pki/README.md 的手動步驟串起來；腳本不能用時照手冊做。
-# 以指令呼叫 easy-rsa（GPLv2，維運人員的電腦用 apt／EPEL／Homebrew 安裝），不複製、不 source 它的程式碼。
+# 以指令呼叫 easy-rsa（GPLv2，發證用的機器用 apt／EPEL／Homebrew 安裝），不複製、不 source 它的程式碼。
 #
 # 兩個 CA 分開：client-ca 發客戶的客戶端憑證（nginx 只信任它），server-ca 發用 IP 連時的伺服器憑證。
 # CA 資料夾（含 CA 私鑰）預設在 ~/hsm-pki，不進 repo、不放主機。

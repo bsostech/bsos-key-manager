@@ -115,7 +115,7 @@ HSM_NET_PREFIX=172.31 HSM_API_PORT=20443 HSM_ADMIN_PORT=28443 HSM_ACME_PORT=8081
 - **一個映像檔**：後端，含後台頁面；migration 也用它跑（`migrate` 指令）。目前沒有公開發布的映像檔，兩種做法擇一：
   - **從原始碼建**（預設的做法）：`.env` 的 `COMPOSE_FILE` 加上 `compose.build.yaml`、`HSM_SRC` 填 repo 的絕對路徑，啟動時用 `docker compose up -d --build`。Podman 改用 `deploy/build.sh`（照 `.env` 的 `HSM_CLI` 以 `podman build` 建映像檔，標籤是 `HSM_VERSION`），再 `podman compose up -d`：Docker Compose 透過 Podman 的 API 建置時用不到 BuildKit，後端的映像檔建不起來。建置要連外，見最上面的表；Docker 要有 buildx（Ubuntu 是 `docker-buildx` 套件）。
   - **自己建好放進內部的映像檔倉庫**：在能連外的電腦建好、推到倉庫，跑服務的機器只要 `deploy/` 這個資料夾，`.env` 的 `HSM_IMAGE_PREFIX` 填倉庫位置、`HSM_VERSION` 填版本，並把 `COMPOSE_FILE` 裡的 `compose.build.yaml` 拿掉。
-- **維運人員的電腦**（發憑證用，不是跑服務的那一台）：easy-rsa 3.2 以上、openssl。CA 的私鑰留在這台，不放到跑服務的機器上。
+- **發證用的機器**（跑 `pki.sh` 的那一台，不是跑服務的機器）：easy-rsa 3.2 以上、openssl。自建 CA 的私鑰留在這台，不放到跑服務的機器上。
 
 #### 離線主機
 
@@ -191,7 +191,7 @@ printf 'proxy_set_header X-Gateway-Secret "%s";\n' "$(cat "$D/CUSTODY_GATEWAY_SH
 
 ### 4. 放憑證
 
-客戶端憑證與「用 IP 連」的伺服器憑證由 `pki.sh` 建的 CA 發（或放自有 CA 發的，見 [`deploy/pki/README.md`](pki/README.md)）。在維運人員的電腦：
+客戶端憑證與「用 IP 連」的伺服器憑證，正式環境建議由營運單位自有的 CA 發：伺服器憑證與私鑰放成 `tls/server-ip.crt`（644）與 `tls-keys/server-ip.key`（600、擁有者 uid 101；SAN 列主機的 IP，私鑰不加密）；客戶端憑證的 CA 與它的撤銷清單放進 `extra/`，用 `pki.sh self-ca off` 與 `pki.sh push` 整理並放上主機，不用 `init`（見 [`deploy/pki/README.md`](pki/README.md)「只信任行內或客戶的 CA」）。沒有可用的 CA 時，照下面用 `pki.sh` 自己建 CA 來發，在發證用的機器上：
 
 ```bash
 deploy/pki/pki.sh init
@@ -304,7 +304,7 @@ getent group hsmusers | cut -d: -f3                            # 安裝時建的
 
 後端第一次啟動時，用 `CUSTODY_ADMIN_INITIAL_PASSWORD` 建立管理員 `admin`，初始密碼 **24 小時內有效**。誰先登入，誰就綁定驗證器、拿到救援信封，所以要讓實際當管理員的人自己做。
 
-1. 把 `server-ca` 的 CA 憑證匯入管理員的電腦信任。檔案在維運人員電腦的 `~/hsm-pki/server-ca/ca.crt`（`HSM_PKI_DIR` 改過就在那個資料夾底下），由維運人員交給管理員；它是公開的憑證，不是祕密。
+1. 把發伺服器憑證的那個 CA 的憑證匯入管理員的電腦信任：用營運單位自有的 CA 時就是那個 CA 的憑證；用 `pki.sh` 自建時，檔案在發證用的機器上的 `~/hsm-pki/server-ca/ca.crt`（`HSM_PKI_DIR` 改過就在那個資料夾底下），由維運人員交給管理員。它是公開的憑證，不是祕密。
 2. 瀏覽器開 `https://<主機 IP>:8443/`，帳號 `admin`，密碼是初始密碼。
 3. 綁定驗證器、列印救援信封、設定新密碼。救援信封是之後忘記密碼或換手機時唯一的辦法，要收好。
 
@@ -591,7 +591,7 @@ journalctl -u rsyslog --since -10min          # 不應該有 cannot connect、su
 | 環節 | 預設 | 可以換成 |
 |---|---|---|
 | 祕密 | 維運人員依這份文件放進 `HSM_SECRETS_DIR`（硬碟） | 祕密管理工具（例如 Vault 的 Agent）寫進記憶體資料夾，`HSM_SECRETS_DIR` 改成那個資料夾 |
-| 憑證 | 自建 CA（`pki.sh`）、Let's Encrypt | 自有 CA 發的放進 `tls/`，私鑰放 `tls-keys/` |
+| 憑證 | 自建 CA（`pki.sh`）、Let's Encrypt | 營運單位自有的 CA 發的（正式環境建議，見第 4 步）放進 `tls/`，私鑰放 `tls-keys/` |
 | 閘道 | nginx | 自己的 API proxy（照下方「閘道介接規格」） |
 | 日誌 | journald 本機保存 | 有日誌伺服器時打開外拋 |
 | 備份 | `HSM_DATA` 所在儲存的快照或主機備份 | 同左，要包含 `HSM_DATA` |
@@ -673,7 +673,7 @@ journalctl -u rsyslog --since -10min          # 不應該有 cannot connect、su
 
 檔案都是 `root:<群組>`、440。資料庫與 migration、資料庫與後端共用的兩個密碼，群組設成資料庫的 999，migration 與後端在 `compose.yaml` 以 `group_add` 加入群組 999。反過來讓資料庫加入 10001 不行：資料庫的映像檔以 root 啟動後用 gosu 換成 999，換的時候只保留映像檔裡登記的群組，`group_add` 加的會掉。每個容器只掛得到自己用的祕密，加入 999 不會多讀到別的檔案。祕密不進映像檔、compose 檔、repo。
 
-不放在這裡的：自建 CA 的私鑰（維運人員的電腦）、伺服器憑證私鑰（`/opt/hsm/config/tls-keys/`）、簽名私鑰（永遠在 HSM 裡）。
+不放在這裡的：自建 CA 的私鑰（發證用的機器）、伺服器憑證私鑰（`/opt/hsm/config/tls-keys/`）、簽名私鑰（永遠在 HSM 裡）。
 
 #### 換祕密
 
