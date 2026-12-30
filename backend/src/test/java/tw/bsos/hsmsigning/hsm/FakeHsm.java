@@ -38,6 +38,12 @@ public class FakeHsm implements HsmClient {
     public final Set<String> publicKeyOnlyLabels = ConcurrentHashMap.newKeySet();
     /** 這些代號的公鑰換成另一把的：查到的公鑰跟同代號的私鑰不是同一對。 */
     public final Map<String, byte[]> mismatchedPublicKeys = new ConcurrentHashMap<>();
+    /** 這些代號的私鑰在，但不能簽名（像匯入時沒設 CKA_SIGN）。 */
+    public final Set<String> unsignableLabels = ConcurrentHashMap.newKeySet();
+    /** 這些代號簽名時回 r 為 0 的簽章（HSM 或介接層異常）。 */
+    public final Set<String> brokenSignatureLabels = ConcurrentHashMap.newKeySet();
+    /** 這些代號的公鑰不是 secp256k1 的點（像匯入了別條曲線的金鑰），真的 HSM 介接層會拋 HsmKeyUnusableException。 */
+    public final Set<String> wrongCurveLabels = ConcurrentHashMap.newKeySet();
 
     @Override
     public HsmInfo health() {
@@ -76,6 +82,7 @@ public class FakeHsm implements HsmClient {
         rejectDuplicate(label);
         BigInteger d = keys.get(label);
         if (d == null || privateKeyOnlyLabels.contains(label)) throw new HsmKeyNotFoundException(label);
+        if (wrongCurveLabels.contains(label)) throw new HsmKeyUnusableException(label, "公鑰不是 secp256k1 的點（測試）");
         byte[] other = mismatchedPublicKeys.get(label);
         return other != null ? other.clone() : CURVE.getG().multiply(d).getEncoded(false);
     }
@@ -83,8 +90,13 @@ public class FakeHsm implements HsmClient {
     /** 測試用：把這個代號的金鑰與特殊狀態都清掉，後面的測試用到同一個代號時從頭來。 */
     public void forget(String label) {
         keys.remove(label);
+        duplicateLabels.remove(label);
+        privateKeyOnlyLabels.remove(label);
         publicKeyOnlyLabels.remove(label);
         mismatchedPublicKeys.remove(label);
+        unsignableLabels.remove(label);
+        brokenSignatureLabels.remove(label);
+        wrongCurveLabels.remove(label);
     }
 
     @Override
@@ -94,6 +106,8 @@ public class FakeHsm implements HsmClient {
         health();
         BigInteger d = keys.get(label);
         if (d == null || publicKeyOnlyLabels.contains(label)) throw new HsmKeyNotFoundException(label);
+        if (unsignableLabels.contains(label)) throw new HsmKeyUnusableException(label, "CKR_KEY_FUNCTION_NOT_PERMITTED（測試）");
+        if (brokenSignatureLabels.contains(label)) return new RawSignature(BigInteger.ZERO, BigInteger.ONE);
         ECDSASigner signer = new ECDSASigner(new HMacDSAKCalculator(new SHA256Digest()));
         signer.init(true, new ECPrivateKeyParameters(d, DOMAIN));
         BigInteger[] rs = signer.generateSignature(digest);

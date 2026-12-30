@@ -151,7 +151,15 @@ public class Pkcs11HsmClient implements HsmClient, AutoCloseable {
 
     @Override
     public byte[] publicKey(String label) {
-        return run(s -> ecPoint(s, required(s, CKO_PUBLIC_KEY, label)));
+        return run(s -> {
+            long publicKey = required(s, CKO_PUBLIC_KEY, label);
+            try {
+                return ecPoint(s, publicKey);
+            } catch (HsmUnavailableException e) {
+                // 已經在 HSM 裡的金鑰，公鑰不是 secp256k1 的點（別條曲線）：是這把金鑰的問題，不是 HSM 暫時不能用
+                throw unusable(label, e.getMessage());
+            }
+        });
     }
 
     @Override
@@ -159,7 +167,13 @@ public class Pkcs11HsmClient implements HsmClient, AutoCloseable {
         return run(s -> {
             long key = required(s, CKO_PRIVATE_KEY, label);
             checkNotCancelled();
-            p11.C_SignInit(s, new CK_MECHANISM(CKM_ECDSA), key);
+            try {
+                p11.C_SignInit(s, new CK_MECHANISM(CKM_ECDSA), key);
+            } catch (PKCS11Exception e) {
+                // 私鑰在但不能簽：沒有簽名權限、不是 EC 金鑰。重試也不會好，跟 HSM 暫時不能用分開
+                if (e.match(RV.CKR_KEY_FUNCTION_NOT_PERMITTED) || e.match(RV.CKR_KEY_TYPE_INCONSISTENT)) throw unusable(label, e.getMessage());
+                throw e;
+            }
             byte[] rs = p11.C_Sign(s, digest);
             if (rs.length != 64) throw new HsmUnavailableException("HSM 回傳的簽章長度 " + rs.length + "，應為 64 bytes");
             return new RawSignature(new BigInteger(1, Arrays.copyOfRange(rs, 0, 32)), new BigInteger(1, Arrays.copyOfRange(rs, 32, 64)));
@@ -368,6 +382,13 @@ public class Pkcs11HsmClient implements HsmClient, AutoCloseable {
         if (v.length == 67 && v[0] == 0x04 && v[1] == 0x41 && v[2] == 0x04) return Arrays.copyOfRange(v, 2, 67);
         if (v.length == 65 && v[0] == 0x04) return v.clone();
         throw new HsmUnavailableException("HSM 回傳的公鑰格式不是未壓縮的 secp256k1 點（" + v.length + " bytes）");
+    }
+
+    /** 金鑰不能用的原因留在日誌：一般簽名的呼叫端只回 503，看不到原因。 */
+    private static HsmKeyUnusableException unusable(String label, String reason) {
+        HsmKeyUnusableException e = new HsmKeyUnusableException(label, reason);
+        LOG.warn(e.getMessage());
+        return e;
     }
 
     private static HsmUnavailableException unavailable(PKCS11Exception e) {

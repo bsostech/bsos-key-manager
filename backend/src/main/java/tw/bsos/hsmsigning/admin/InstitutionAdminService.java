@@ -40,6 +40,7 @@ import tw.bsos.hsmsigning.hsm.HsmKeyExistsException;
 import tw.bsos.hsmsigning.hsm.HsmKeyLabels;
 import tw.bsos.hsmsigning.hsm.HsmKeyNotFoundException;
 import tw.bsos.hsmsigning.hsm.HsmKeyPairException;
+import tw.bsos.hsmsigning.hsm.HsmKeyUnusableException;
 import tw.bsos.hsmsigning.hsm.HsmService;
 import tw.bsos.hsmsigning.hsm.HsmUnavailableException;
 import tw.bsos.hsmsigning.mail.MailService;
@@ -513,6 +514,9 @@ public class InstitutionAdminService {
                 existing = hsm.getKey(label);
             } catch (HsmKeyNotFoundException e) {
                 return new AllocatedKey(hsm.generateKey(label), false);
+            } catch (HsmKeyUnusableException e) {
+                // 這個代號的公鑰不是 secp256k1（例如匯入了別條曲線的金鑰）
+                throw new HsmKeyPairException(label, HsmKeyPairException.Reason.NOT_SIGNABLE);
             }
             // 這個代號的金鑰已經登記在別的地址（例如資料庫還原後編號重來）：不能把別人的金鑰綁給新客戶
             if (store.addressRegistered(existing.address())) {
@@ -524,7 +528,7 @@ public class InstitutionAdminService {
         } catch (HsmKeyPairException e) {
             LOG.warn("HSM 裡已有的金鑰不能沿用：{}", e.getMessage());
             throw new AdminException(409, "HSM_KEY_PAIR_INVALID", "HSM 裡代號 " + label
-                + (e.privateKeyMissing() ? " 只有公鑰、找不到私鑰" : " 的私鑰與公鑰不是同一對") + "，不能沿用，請洽維運人員處理，不要重試。");
+                + " " + e.reason().text + "，不能沿用，請洽維運人員處理，不要重試。");
         } catch (HsmUnavailableException e) {
             throw hsmUnavailable();
         } catch (HsmDuplicateLabelException e) {

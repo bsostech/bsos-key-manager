@@ -183,7 +183,7 @@ class Pkcs11HsmClientTest {
         onObject(CKO_PRIVATE_KEY, label, (p, s, h) -> p.C_DestroyObject(s, h));
         HsmKey key = hsm.getKey(label);
         assertThatThrownBy(() -> hsm.requireKeyPair(key)).isInstanceOfSatisfying(HsmKeyPairException.class,
-            e -> assertThat(e.privateKeyMissing()).isTrue());
+            e -> assertThat(e.reason()).isEqualTo(HsmKeyPairException.Reason.PRIVATE_KEY_MISSING));
     }
 
     @Test
@@ -197,7 +197,48 @@ class Pkcs11HsmClientTest {
         HsmKey key = hsm.getKey(label);
         assertThat(key.address()).isEqualTo(Secp256k1.address(other));
         assertThatThrownBy(() -> hsm.requireKeyPair(key)).isInstanceOfSatisfying(HsmKeyPairException.class,
-            e -> assertThat(e.privateKeyMissing()).isFalse());
+            e -> assertThat(e.reason()).isEqualTo(HsmKeyPairException.Reason.MISMATCH));
+    }
+
+    @Test
+    void 沿用前確認成對_私鑰不能簽名就拒絕_不當成HSM暫時不能用() throws Exception {
+        // 像匯入時沒給簽名權限：真的 HSM 在 C_SignInit 回 CKR_KEY_FUNCTION_NOT_PERMITTED
+        String label = "KM-SIGN-IN-0024-1";
+        BigInteger d = new BigInteger(1, HexFormat.of().parseHex("8da4ef21b864d2cc526dbdb2a120bd2874c36c9d0a1fb7f8c63d7f7a8b41de8f"));
+        byte[] pub = FakeHsm.CURVE.getG().multiply(d).getEncoded(false);
+        withLogin((p, s, h) -> {
+            p.C_CreateObject(s, new CK_ATTRIBUTE[] {
+                new CK_ATTRIBUTE(CKA_CLASS, CKO_PRIVATE_KEY), new CK_ATTRIBUTE(CKA_KEY_TYPE, CKK_EC), new CK_ATTRIBUTE(CKA_TOKEN, true),
+                new CK_ATTRIBUTE(CKA_PRIVATE, true), new CK_ATTRIBUTE(CKA_SENSITIVE, true), new CK_ATTRIBUTE(CKA_SIGN, false),
+                new CK_ATTRIBUTE(CKA_EC_PARAMS, SECP256K1), new CK_ATTRIBUTE(CKA_VALUE, unsigned32(d)),
+                new CK_ATTRIBUTE(CKA_LABEL, label.getBytes(StandardCharsets.UTF_8))});
+            p.C_CreateObject(s, publicKeyTemplate(label, pub));
+        });
+        HsmService hsm = new HsmService(client);
+        HsmKey key = hsm.getKey(label);
+        assertThatThrownBy(() -> hsm.requireKeyPair(key)).isInstanceOfSatisfying(HsmKeyPairException.class,
+            e -> assertThat(e.reason()).isEqualTo(HsmKeyPairException.Reason.NOT_SIGNABLE));
+        // 一般簽名照舊當成 HSM 不能用（子類別），呼叫端不受影響
+        assertThatThrownBy(() -> hsm.sign(label, new byte[32], key.publicKey())).isInstanceOf(HsmUnavailableException.class)
+            .isInstanceOf(HsmKeyUnusableException.class);
+    }
+
+    @Test
+    void 公鑰不是secp256k1的點_當成這把金鑰不能用_不是HSM暫時不能用() throws Exception {
+        // 匯入了別條曲線（P-384）的公鑰：CKA_EC_POINT 是 97 bytes 的點
+        String label = "KM-SIGN-IN-0025-1";
+        byte[] p384 = {0x06, 0x05, 0x2B, (byte) 0x81, 0x04, 0x00, 0x22};
+        byte[] der = new byte[99];
+        der[0] = 0x04;
+        der[1] = 0x61;
+        der[2] = 0x04;
+        for (int i = 3; i < der.length; i++) der[i] = (byte) i;
+        withLogin((p, s, h) -> p.C_CreateObject(s, new CK_ATTRIBUTE[] {
+            new CK_ATTRIBUTE(CKA_CLASS, CKO_PUBLIC_KEY), new CK_ATTRIBUTE(CKA_KEY_TYPE, CKK_EC), new CK_ATTRIBUTE(CKA_TOKEN, true),
+            new CK_ATTRIBUTE(CKA_VERIFY, true), new CK_ATTRIBUTE(CKA_EC_PARAMS, p384), new CK_ATTRIBUTE(CKA_EC_POINT, der),
+            new CK_ATTRIBUTE(CKA_LABEL, label.getBytes(StandardCharsets.UTF_8))}));
+        HsmService hsm = new HsmService(client);
+        assertThatThrownBy(() -> hsm.getKey(label)).isInstanceOf(HsmKeyUnusableException.class).hasMessageContaining(label);
     }
 
     @Test

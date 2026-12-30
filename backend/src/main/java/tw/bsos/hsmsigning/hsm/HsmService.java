@@ -76,13 +76,18 @@ public class HsmService implements AutoCloseable {
         try {
             raw = call(() -> client.sign(key.label(), digest));
         } catch (HsmKeyNotFoundException e) {
-            throw new HsmKeyPairException(key.label(), true);
+            throw new HsmKeyPairException(key.label(), HsmKeyPairException.Reason.PRIVATE_KEY_MISSING);
+        } catch (HsmKeyUnusableException e) {
+            throw new HsmKeyPairException(key.label(), HsmKeyPairException.Reason.NOT_SIGNABLE);
         }
+        boolean pair;
         try {
-            Secp256k1.encode(raw, digest, Secp256k1.fromHex(key.publicKey()));
+            pair = Secp256k1.matches(raw, digest, Secp256k1.fromHex(key.publicKey()));
         } catch (IllegalStateException e) {
-            throw new HsmKeyPairException(key.label(), false);
+            // r、s 超出範圍是 HSM 或介接層的異常，不是這組金鑰的問題
+            throw new HsmUnavailableException(e.getMessage(), e);
         }
+        if (!pair) throw new HsmKeyPairException(key.label(), HsmKeyPairException.Reason.MISMATCH);
     }
 
     /** 對 32 bytes 摘要簽名。publicKey 是這把金鑰已登記的公鑰（0x 十六進位），用來算恢復碼並確認簽章屬於這把金鑰。 */

@@ -1,18 +1,30 @@
 package tw.bsos.hsmsigning.hsm;
 
 /**
- * HSM 裡這個代號的公鑰在，但沒有同代號的私鑰，或私鑰跟公鑰不是同一對：這組金鑰不能沿用，重試也不會好，要維運人員處理。
+ * HSM 裡這個代號的公鑰在，但私鑰不能沿用：找不到私鑰、私鑰跟公鑰不是同一對，或私鑰不能用來簽名。重試也不會好，要維運人員處理。
  */
 public class HsmKeyPairException extends RuntimeException {
-    private final boolean privateKeyMissing;
+    /** 不能沿用的原因，{@link #text} 接在「HSM 金鑰代號 X 」後面。 */
+    public enum Reason {
+        PRIVATE_KEY_MISSING("只有公鑰、找不到私鑰"),
+        MISMATCH("的私鑰與公鑰不是同一對"),
+        NOT_SIGNABLE("的私鑰不能用來簽名（沒有簽名權限，或金鑰類型、曲線不對）");
 
-    public HsmKeyPairException(String label, boolean privateKeyMissing) {
-        super(privateKeyMissing ? "HSM 金鑰代號 " + label + " 只有公鑰，找不到私鑰" : "HSM 金鑰代號 " + label + " 的私鑰與公鑰不是同一對");
-        this.privateKeyMissing = privateKeyMissing;
+        public final String text;
+
+        Reason(String text) {
+            this.text = text;
+        }
     }
 
-    /** true：只有公鑰、找不到私鑰；false：私鑰在，但跟公鑰不是同一對。 */
-    public boolean privateKeyMissing() {
-        return privateKeyMissing;
+    private final Reason reason;
+
+    public HsmKeyPairException(String label, Reason reason) {
+        super("HSM 金鑰代號 " + label + " " + reason.text);
+        this.reason = reason;
+    }
+
+    public Reason reason() {
+        return reason;
     }
 }
