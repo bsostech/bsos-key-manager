@@ -1,4 +1,4 @@
-# 用 IP 連（一定有）：模擬內網沒有 DNS 的情況。伺服器憑證用 server-ca 發的 server-ip.crt（SAN 列主機 IP）。
+# 用 IP 連（一定有）：模擬內網沒有 DNS 的情況。伺服器憑證是 server-ip.crt（營運單位自有的 CA 或 server-ca 發，SAN 列主機 IP）。
 # 啟動時由映像檔代入 HSM_ 開頭的環境變數，寫到 /etc/nginx/rendered/。
 
 # 後端（含後台頁面）：容器的固定 IP 與 compose.yaml 的網段一致；不用容器名稱，容器重建後不必重新解析。
