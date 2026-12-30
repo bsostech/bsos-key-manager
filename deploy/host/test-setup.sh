@@ -171,6 +171,20 @@ dir_case ".env 指到的資料夾其他人可寫" /srv/env 0 777
 reset 'touch /tmp/sourced'; mkdir -p /opt/hsm/src; mv "$D" /opt/hsm/src/deploy; ln -s src/deploy "$D"
 dir_case "部署資料夾是符號連結，實際的資料夾擁有者不是 root" /opt/hsm/src/deploy 1000 755
 
+echo "== 後台另用一張憑證（HSM_ADMIN_CERT）不能用時，install.sh 在改主機之前停下"
+# 這裡的 openssl 是假的，只測得到名稱與檔案在不在；成不成對、效期由 deploy/pki/test.sh 測 check-admin-cert.sh 本身
+admin_case() {  # admin_case <說明> <.env 那一行> <輸出要包含的字>
+  reset "$2"
+  expect "install.sh：$1" 1 "$3" install_sh
+  check "install.sh：$1，沒有改主機" test ! -e "$RULES" -a ! -e /opt/hsm/config/tls-keys
+}
+admin_case "名稱有空白" 'HSM_ADMIN_CERT="a b"' "名稱只能用英數與 . _ -"
+admin_case "名稱是 .." "HSM_ADMIN_CERT=.." "名稱只能用英數與 . _ -"
+admin_case "憑證沒放" "HSM_ADMIN_CERT=admin-bank" "找不到憑證 /opt/hsm/config/tls/admin-bank.crt"
+reset HSM_ADMIN_CERT=admin-bank; mkdir -p /opt/hsm/config/tls; echo x > /opt/hsm/config/tls/admin-bank.crt
+expect "install.sh：私鑰沒放" 1 "找不到私鑰 /opt/hsm/config/tls-keys/admin-bank.key" install_sh
+check "install.sh：私鑰沒放，沒有改主機" test ! -e "$RULES" -a ! -e /opt/hsm/config/tls-keys
+
 reset; mv "$ENV" /srv/real.env; ln -s /srv/real.env "$ENV"
 expect "install.sh：.env 是符號連結，看它指到的檔案" 0 "" install_sh
 chmod 666 /srv/real.env

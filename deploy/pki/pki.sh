@@ -379,11 +379,11 @@ extra_usable() {
 # 推送前逐一檢查 extra/，要推的放進 EXTRA_PEMS、EXTRA_CRLS。有不合格的（含對不上 .pem 的 .crl）：
 # 只信任 extra/ 時信任清單全靠它，拒絕推送，也不能一個 CA 都沒有。信任自建 client-ca 時：閘道收得下的照舊放進去、記在 EXTRA_WARNED，
 # 不然推出去就把連得進來的客戶斷線；閘道本來就會擋的略過、記在 EXTRA_SKIPPED。其他照推：一家客戶的撤銷清單過期，不能擋住別家的撤銷
-EXTRA_PEMS=() EXTRA_CRLS=() EXTRA_SKIPPED=() EXTRA_WARNED=()
+EXTRA_PEMS=() EXTRA_CRLS=() EXTRA_SKIPPED=() EXTRA_SKIPPED_FILES=() EXTRA_WARNED=()
 add_crl() { local c; for c in ${EXTRA_CRLS[@]+"${EXTRA_CRLS[@]}"}; do [[ "$c" != "$1" ]] || return 0; done; EXTRA_CRLS+=("$1"); }
 check_extra() {
   local f c why
-  EXTRA_PEMS=() EXTRA_CRLS=() EXTRA_SKIPPED=() EXTRA_WARNED=()
+  EXTRA_PEMS=() EXTRA_CRLS=() EXTRA_SKIPPED=() EXTRA_SKIPPED_FILES=() EXTRA_WARNED=()
   if self_ca_off; then
     compgen -G "$ROOT/extra/*.pem" >/dev/null || die "已設定不信任自建 client-ca，但 ${ROOT}/extra/ 沒有任何 .pem，信任清單會是空的，拒絕推送"
   fi
@@ -399,7 +399,7 @@ check_extra() {
       EXTRA_WARNED+=("$why")
       for c in ${USABLE_LACKING[@]+"${USABLE_LACKING[@]}"}; do EXTRA_WARNED+=("  其中「${c}」沒有可用的撤銷清單（沒有或已過期），閘道會擋下經過它的憑證"); done
     else
-      EXTRA_SKIPPED+=("$why")
+      EXTRA_SKIPPED+=("$why") EXTRA_SKIPPED_FILES+=("$(basename "$f")")
     fi
   done
   # 對不上 .pem 的 .crl；上面的合併檔用到的不算
@@ -408,9 +408,11 @@ check_extra() {
     for c in ${EXTRA_CRLS[@]+"${EXTRA_CRLS[@]}"}; do [[ "$c" != "$f" ]] || continue 2; done
     why="${f} 沒有同名的 CA 憑證 $(basename "${f%.crl}").pem"
     if self_ca_off; then die "${why}，拒絕推送"; fi
-    EXTRA_SKIPPED+=("$why")
+    EXTRA_SKIPPED+=("$why") EXTRA_SKIPPED_FILES+=("$(basename "$f")")
   done
 }
+# 稽核紀錄的推送那一行加上 extra/ 略過的檔名：HSM_PKI_YES=1 自動跑時警告只在 stderr，事後要查得到哪一次少了哪家
+skipped_note() { (( ${#EXTRA_SKIPPED_FILES[@]} )) || return 0; local IFS=,; printf ' skipped=%s' "${EXTRA_SKIPPED_FILES[*]}"; }
 # 確認畫面與推送結果共用：extra/ 略過了哪些、照舊放進去但要拆檔的，以及後台憑證的問題
 warning_lines() {
   if (( ${#EXTRA_SKIPPED[@]} )); then
@@ -490,6 +492,7 @@ check_remote_admin() {
   ADMIN_CHECKED=1
   [[ "$REMOTE_ENV" == 1 && "$REMOTE_ADMIN" != server-ip ]] || return 0
   local why rc=0
+  # 名稱要放進遠端指令的引號裡，先擋掉英數與 . _ - 以外的字元；其他規則（. 與 ..）由 check-admin-cert.sh 自己檢查
   if [[ "$REMOTE_ADMIN" =~ ^[A-Za-z0-9._-]+$ ]]; then
     why="$(ssh "${SO[@]}" "$1" "sudo -n bash -s -- '${REMOTE_CONFIG}' '${REMOTE_ADMIN}'" 2>&1 < "$HERE/../host/check-admin-cert.sh")" || rc=$?
     why="${why#錯誤：}"
@@ -545,7 +548,7 @@ cmd_push() {
   if [[ -n "$out" ]]; then
     mkdir -p "$out/tls" "$out/tls-keys"; cp -p "$stage"/tls/* "$out/tls/"
     if (( has_key )); then cp -p "$stage"/tls-keys/* "$out/tls-keys/"; fi
-    audit "push --out $out"
+    audit "push --out ${out}$(skipped_note)"
     warning_lines >&2
     echo "已整理到 ${out}/tls 與 ${out}/tls-keys，交給有主機權限的維運人員放進主機設定資料夾（.env 的 HSM_CONFIG，預設 /opt/hsm/config）底下同名的資料夾（步驟見 deploy/pki/README.md）"
     return
@@ -632,7 +635,7 @@ REMOTE
   # 主機上的檔案可能已經換了，不管結果如何都記一筆
   local result
   case $rc in 0) result=ok ;; 2) result=gateway-not-running ;; *) result="failed(exit $rc)" ;; esac
-  audit "push $host config=$C result=$result crl-sha256=$crl_sha crl-next-update=$(crl_summary | paste -sd ' ' -)"
+  audit "push $host config=$C result=$result crl-sha256=$crl_sha crl-next-update=$(crl_summary | paste -sd ' ' -)$(skipped_note)"
   warning_lines >&2
   case $rc in
     0) echo "已放上 ${host} 的 ${C}；撤銷清單下次更新："; crl_summary | sed 's/^/  /' ;;
