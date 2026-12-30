@@ -338,7 +338,8 @@ abstract class AbstractInstitutionAdminTest extends AdminTestBase {
     }
 
     @Test
-    void aSignatureOutOfRangeDuringThePairCheckIsAnHsmFaultNotAMismatch() throws Exception {
+    @ExtendWith(OutputCaptureExtension.class)
+    void aSignatureOutOfRangeDuringThePairCheckIsAnHsmFaultNotAMismatch(CapturedOutput output) throws Exception {
         // HSM 回了 r 為 0 的簽章：是 HSM 的異常（503），不是「不是同一對」
         String label = nextLabel();
         hsm.generateKey(label);
@@ -350,6 +351,7 @@ abstract class AbstractInstitutionAdminTest extends AdminTestBase {
         } finally {
             hsm.forget(label);
         }
+        assertThat(output).as("管理員只看到 503，原因要在日誌查得到").contains("沿用前試簽 HSM 金鑰代號 " + label, "r、s 要在 1 到 N-1 之間");
     }
 
     @Test

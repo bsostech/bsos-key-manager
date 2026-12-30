@@ -84,7 +84,8 @@ public class HsmService implements AutoCloseable {
         try {
             pair = Secp256k1.matches(raw, digest, Secp256k1.fromHex(key.publicKey()));
         } catch (IllegalStateException e) {
-            // r、s 超出範圍是 HSM 或介接層的異常，不是這組金鑰的問題
+            // r、s 超出範圍是 HSM 或介接層的異常，不是這組金鑰的問題；呼叫端只回 503，原因要留在日誌
+            LOG.warn("沿用前試簽 HSM 金鑰代號 {}：{}", key.label(), e.getMessage());
             throw new HsmUnavailableException(e.getMessage(), e);
         }
         if (!pair) throw new HsmKeyPairException(key.label(), HsmKeyPairException.Reason.MISMATCH);
