@@ -3,6 +3,6 @@ CREATE VIEW custody.v_api_key AS
   FROM custody.api_key;
 GO
 CREATE VIEW custody.v_activation_code AS
-  SELECT id, institution_id, hint, status, created_by, created_at, activated_at, activated_ip, api_key_id
+  SELECT id, institution_id, hint, status, created_by, created_at, activated_at, activated_ip, api_key_id, usable_from
   FROM custody.activation_code;
 GO

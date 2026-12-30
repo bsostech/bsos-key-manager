@@ -40,6 +40,16 @@ create table institution_ip_allowlist (
   primary key (institution_id, cidr)
 );
 
+-- 改掉的聯絡 Email：notify_until 之前，安全相關的信也寄給它（冷卻期）。只新增、不改不刪，順便留下聯絡 Email 的異動歷史
+create table institution_previous_contact (
+  institution_id  varchar(40)   not null references institution (id),
+  email           varchar(254)  not null,
+  changed_at      timestamptz   not null,
+  notify_until    timestamptz   not null,
+  changed_by      varchar(64)   not null,
+  constraint pk_institution_previous_contact primary key (institution_id, changed_at, email)
+);
+
 create table signing_address (
   id              varchar(40)   primary key,
   institution_id  varchar(40)   not null references institution (id),
@@ -89,7 +99,10 @@ create table activation_code (
   hint            varchar(24)   not null,
   status          varchar(16)   not null,
   created_by      varchar(64)   not null,
-  created_at      timestamptz   not null default now(),  -- 到期 = created_at + 72h，不另存
+  created_at      timestamptz   not null default now(),
+  -- 重發的啟用碼在冷卻期過了才能用（null＝產生當下就能用，新增客戶時的啟用碼）。
+  -- 到期 = 能用的時間（usable_from，沒有就是 created_at）+ 72h，不另存
+  usable_from     timestamptz,
   activated_at    timestamptz,
   activated_ip    varchar(45),
   api_key_id      varchar(40)   references api_key (id),
@@ -233,6 +246,29 @@ create table mail_message_recipient (
   primary key (message_id, email)
 );
 
+-- 內建寄送通知信（SMTP）：每封信的每個收件人一列，記寄送狀態。
+-- 只在寄信功能開啟時，跟 mail_message 在同一個交易寫入；關閉期間產生的信沒有這一列，永遠不寄。
+-- 寄送程式用短交易認領（attempts 加 1、lease_until 設成認領到期時間），在交易外寄 SMTP，寄完寫回結果；
+-- 認領逾期（寄的那個實例掛了）可以再被認領。created_at 照抄 mail_message.created_at，24 小時寄送期限從這裡算。
+create table mail_delivery (
+  message_id       varchar(40)   not null,
+  email            varchar(254)  not null,
+  status           varchar(10)   not null,
+  attempts         integer       not null,
+  next_attempt_at  timestamptz   not null,
+  lease_until      timestamptz,
+  last_error       varchar(500),   -- 500 字；SQL Server 版以 UTF-8 位元組計，寫 1500
+  sent_at          timestamptz,
+  failed_at        timestamptz,
+  created_at       timestamptz   not null,
+  primary key (message_id, email),
+  foreign key (message_id, email) references mail_message_recipient (message_id, email),
+  constraint ck_mail_delivery_status check (status in ('pending', 'sent', 'failed'))
+);
+create index ix_mail_delivery_due on mail_delivery (status, next_attempt_at);  -- 認領：還沒寄出、時間到了的
+create index ix_mail_delivery_created_at on mail_delivery (created_at);        -- 後台寄送紀錄依日期篩選、寄送狀態算最舊的未寄出
+create index ix_mail_delivery_failed_at on mail_delivery (failed_at);          -- 失敗數（最近 24 小時、最近 7 天）
+
 -- 速率限制的計數：每家客戶每個 UTC 整分鐘一列，兩把 API Key 共用；舊窗口由呼叫時順便清掉
 create table rate_limit_counter (
   institution_id  varchar(40)  not null,
@@ -316,17 +352,15 @@ create table system_health_level (
   updated_at  timestamptz  not null
 );
 
--- 簽核鎖：一個簽名地址一套，設定只在後台由人工操作（要求與否、門檻、簽核鎖位址）。
+-- 簽核鎖：一個簽名地址一套，設定只在後台由人工操作（要求與否、簽核鎖位址）。要求時，登記的（未移除的）簽核鎖位址每一個都要簽。
 -- 簽名請求附的簽核鎖簽名在送 HSM 之前驗證；放行的簽核鎖位址記在 sign_request_approval，只能新增。
--- 每個簽名地址的設定。沒有這一列＝不要求、門檻 1。新增或移除簽核鎖位址也會更新 updated_at／updated_by（後台的「最近變更」）。
+-- 每個簽名地址的設定。沒有這一列＝不要求。新增或移除簽核鎖位址也會更新 updated_at／updated_by（後台的「最近變更」）。
 -- 變更簽名地址時整列複製到新地址，舊地址的這一列保留供查詢。
 create table address_sign_lock (
   address     varchar(42)  primary key references signing_address (address),
   required    boolean      not null,
-  threshold   integer      not null,
   updated_at  timestamptz  not null,
-  updated_by  varchar(64)  not null,
-  constraint ck_address_sign_lock_threshold check (threshold between 1 and 10)
+  updated_by  varchar(64)  not null
 );
 
 -- 簽核鎖位址（公開識別，小寫）。移除只填 removed_at，不刪列；同一個簽名地址底下未移除的位址不重複。
@@ -352,3 +386,50 @@ create table sign_request_approval (
   lock_address     varchar(42)  not null,
   primary key (sign_request_id, lock_address)
 );
+
+-- 冷卻期：換客戶端憑證、重發啟用碼、關閉簽核鎖、移除簽核鎖位址，先通知客戶，冷卻期過了才生效；客戶可以用 API 提早同意，
+-- 管理員可以在後台取消。一列是一筆待生效的變更。kind：
+--   cert-replace          換客戶端憑證（cert_* 是新憑證）
+--   activation-reissue    重發啟用碼（target_id 是新的啟用碼；舊 API Key 當下就撤銷，冷卻期只管新啟用碼什麼時候能用）
+--   sign-lock-disable     關閉簽核鎖（address 是簽名地址）
+--   sign-lock-key-remove  移除簽核鎖位址（address 是簽名地址，target_id 是 sign_lock_key.id）
+-- status：pending 等生效；applied 已生效（closed_by 是 system＝冷卻期到了、institution＝客戶提早同意）；
+-- cancelled 管理員取消或被新的啟用碼取代；failed 到期時條件已不成立（例如簽名地址已變更），沒有生效。
+-- close_reason 是結案的原因代碼，與後端 PendingChangeService 的 REASON_* 與 Failure 相同：
+--   生效    cooldown-elapsed（冷卻期到期）、institution-approved（客戶提早同意）
+--   取消    admin-cancelled（管理員取消）、superseded（被新的啟用碼取代）
+--   沒有生效（套用時條件不成立）
+--           address-changed（簽名地址已變更）、cert-fingerprint-in-use（新憑證的指紋已登記在另一家客戶）、
+--           activation-code-unusable（啟用碼已作廢或已使用）、lock-key-already-removed（簽核鎖位址已移除）、
+--           lock-key-last-required（簽名地址要求簽核鎖，至少要留一個簽核鎖位址）
+create table pending_change (
+  id               varchar(40)   primary key,
+  institution_id   varchar(40)   not null references institution (id),
+  kind             varchar(32)   not null,
+  status           varchar(16)   not null,
+  summary          varchar(300)  not null,
+  address          varchar(42),
+  target_id        varchar(40),
+  cert_fingerprint varchar(64),
+  cert_subject     varchar(500),
+  cert_expires_at  timestamptz,
+  requested_by     varchar(64)   not null,
+  requested_at     timestamptz   not null,
+  effective_at     timestamptz   not null,
+  closed_at        timestamptz,
+  closed_by        varchar(64),
+  close_note       varchar(300),
+  close_reason     varchar(32),
+  -- 客戶提早同意時簽核鎖要簽的文字（含變更內容），登記時算好、之後不改
+  approval_message varchar(1000)  not null,
+  constraint ck_pending_change_kind check (kind in ('cert-replace', 'activation-reissue', 'sign-lock-disable', 'sign-lock-key-remove')),
+  constraint ck_pending_change_status check (status in ('pending', 'applied', 'cancelled', 'failed')),
+  constraint ck_pending_change_close_reason check (close_reason in (
+    'cooldown-elapsed', 'institution-approved', 'admin-cancelled', 'superseded',
+    'address-changed', 'cert-fingerprint-in-use', 'activation-code-unusable', 'lock-key-already-removed', 'lock-key-last-required')),
+  constraint ck_pending_change_closed check (
+       (status = 'pending' and closed_at is null and closed_by is null and close_reason is null)
+    or (status <> 'pending' and closed_at is not null and closed_by is not null and close_reason is not null))
+);
+create index ix_pending_change_due on pending_change (status, effective_at);
+create index ix_pending_change_inst on pending_change (institution_id, status);
