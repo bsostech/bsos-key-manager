@@ -7,6 +7,11 @@ grant select, insert, update on institution, signing_address, api_key, activatio
 grant select, insert, update, delete on institution_ip_allowlist, mail_notification_recipient, rate_limit_counter to custody_app;
 -- 產生出來的通知信：只能新增
 grant select, insert on mail_message, mail_message_recipient to custody_app;
+-- 寄送狀態：新增，UPDATE 只開放寄送狀態的欄位；不能改是哪封信、寄給誰，也不能刪
+grant select, insert on mail_delivery to custody_app;
+grant update (status, attempts, next_attempt_at, lease_until, last_error, sent_at, failed_at) on mail_delivery to custody_app;
+-- 改掉的聯絡 Email：只新增
+grant select, insert on institution_previous_contact to custody_app;
 -- 管理員帳號與登入狀態：唯讀帳號不給（有密碼雜湊與驗證器密文）
 grant select, insert, update on admin_account to custody_app;
 grant select, insert, update, delete on admin_session, admin_rescue_code to custody_app;
@@ -31,9 +36,12 @@ grant select, insert on sign_lock_key to custody_app;
 grant update (removed_at) on sign_lock_key to custody_app;
 grant select on sign_request_approval to custody_app;
 grant insert (sign_request_id, lock_address) on sign_request_approval to custody_app;
+-- 待生效的變更：新增，UPDATE 只開放結案的欄位；不能改變更的內容與生效時間，也不能刪
+grant select, insert on pending_change to custody_app;
+grant update (status, closed_at, closed_by, close_note, close_reason) on pending_change to custody_app;
 
 -- 唯讀帳號：白名單。api_key、activation_code 的基底表不開放，只給去掉雜湊欄位的 view
 grant usage on schema custody to custody_readonly;
-grant select on institution, institution_ip_allowlist, signing_address, sign_request, call_log, admin_log,
-  mail_notification, mail_notification_recipient, mail_message, mail_message_recipient, v_api_key, v_activation_code,
-  system_health_level, address_sign_lock, sign_lock_key, sign_request_approval, call_log_retention, call_log_purge_log to custody_readonly;
+grant select on institution, institution_ip_allowlist, institution_previous_contact, signing_address, sign_request, call_log, admin_log,
+  mail_notification, mail_notification_recipient, mail_message, mail_message_recipient, mail_delivery, v_api_key, v_activation_code,
+  system_health_level, address_sign_lock, sign_lock_key, sign_request_approval, pending_change, call_log_retention, call_log_purge_log to custody_readonly;

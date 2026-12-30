@@ -42,9 +42,9 @@ abstract class AbstractSchemaTest {
             "select lower(TABLE_NAME) from INFORMATION_SCHEMA.TABLES where lower(TABLE_SCHEMA) = 'custody' and TABLE_TYPE = 'BASE TABLE'",
             String.class);
         assertThat(tables).contains(
-            "institution", "institution_ip_allowlist", "signing_address", "activation_code", "api_key",
+            "institution", "institution_ip_allowlist", "institution_previous_contact", "signing_address", "activation_code", "api_key",
             "sign_request", "call_log", "admin_log", "mail_notification", "mail_notification_recipient", "mail_message", "mail_message_recipient", "mail_delivery", "system_health_level",
-            "address_sign_lock", "sign_lock_key", "sign_request_approval", "call_log_retention", "call_log_purge_log");
+            "address_sign_lock", "sign_lock_key", "sign_request_approval", "pending_change", "call_log_retention", "call_log_purge_log");
     }
 
     @Test
@@ -231,7 +231,7 @@ abstract class AbstractSchemaTest {
 
     @Test
     void theSignLockSettingIsOnlyWhetherItIsRequired() {
-        // 登記的簽核鎖每一個都要簽，設定只剩要求與否（V3 拿掉 threshold 欄位）
+        // 登記的簽核鎖每一個都要簽，設定只有要求與否（沒有門檻欄位）
         List<String> columns = as(TestDb.OWNER).queryForList(
             "select lower(COLUMN_NAME) from INFORMATION_SCHEMA.COLUMNS where lower(TABLE_SCHEMA) = 'custody' and lower(TABLE_NAME) = 'address_sign_lock'", String.class);
         assertThat(columns).containsExactlyInAnyOrder("address", "required", "updated_at", "updated_by");

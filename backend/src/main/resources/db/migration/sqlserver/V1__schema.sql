@@ -42,6 +42,16 @@ CREATE TABLE custody.institution_ip_allowlist (
   PRIMARY KEY (institution_id, cidr)
 );
 
+-- 改掉的聯絡 Email：notify_until 之前，安全相關的信也寄給它（冷卻期）。只新增、不改不刪，順便留下聯絡 Email 的異動歷史
+CREATE TABLE custody.institution_previous_contact (
+  institution_id  varchar(40)       NOT NULL REFERENCES custody.institution (id),
+  email           varchar(254)      NOT NULL,
+  changed_at      datetimeoffset(6) NOT NULL,
+  notify_until    datetimeoffset(6) NOT NULL,
+  changed_by      varchar(64)       NOT NULL,
+  CONSTRAINT pk_institution_previous_contact PRIMARY KEY (institution_id, changed_at, email)
+);
+
 CREATE TABLE custody.signing_address (
   id              varchar(40)       NOT NULL PRIMARY KEY,
   institution_id  varchar(40)       NOT NULL REFERENCES custody.institution (id),
@@ -93,7 +103,10 @@ CREATE TABLE custody.activation_code (
   hint            varchar(24)       NOT NULL,
   status          varchar(16)       NOT NULL,
   created_by      varchar(192)      NOT NULL,
-  created_at      datetimeoffset(6) NOT NULL CONSTRAINT df_activation_code_created DEFAULT SYSDATETIMEOFFSET(),  -- 到期 = created_at + 72h，不另存
+  created_at      datetimeoffset(6) NOT NULL CONSTRAINT df_activation_code_created DEFAULT SYSDATETIMEOFFSET(),
+  -- 重發的啟用碼在冷卻期過了才能用（NULL＝產生當下就能用，新增客戶時的啟用碼）。
+  -- 到期 = 能用的時間（usable_from，沒有就是 created_at）+ 72h，不另存
+  usable_from     datetimeoffset(6),
   activated_at    datetimeoffset(6),
   activated_ip    varchar(45),
   api_key_id      varchar(40)       REFERENCES custody.api_key (id),
@@ -241,6 +254,30 @@ CREATE TABLE custody.mail_message_recipient (
   email       varchar(254) NOT NULL,
   PRIMARY KEY (message_id, email)
 );
+
+-- 內建寄送通知信（SMTP）：每封信的每個收件人一列，記寄送狀態。
+-- 只在寄信功能開啟時，跟 mail_message 在同一個交易寫入；關閉期間產生的信沒有這一列，永遠不寄。
+-- 寄送程式用短交易認領（attempts 加 1、lease_until 設成認領到期時間），在交易外寄 SMTP，寄完寫回結果；
+-- 認領逾期（寄的那個實例掛了）可以再被認領。created_at 照抄 mail_message.created_at，24 小時寄送期限從這裡算。
+-- 認領用 updlock＋readpast＋rowlock：資料庫開了 READ_COMMITTED_SNAPSHOT，readpast 要搭配 updlock 才能用。
+CREATE TABLE custody.mail_delivery (
+  message_id       varchar(40)       NOT NULL,
+  email            varchar(254)      NOT NULL,
+  status           varchar(10)       NOT NULL,
+  attempts         int               NOT NULL,
+  next_attempt_at  datetimeoffset(6) NOT NULL,
+  lease_until      datetimeoffset(6) NULL,
+  last_error       varchar(1500)     NULL,   -- UTF-8 定序的長度是位元組：500 字 × 3
+  sent_at          datetimeoffset(6) NULL,
+  failed_at        datetimeoffset(6) NULL,
+  created_at       datetimeoffset(6) NOT NULL,
+  CONSTRAINT pk_mail_delivery PRIMARY KEY (message_id, email),
+  CONSTRAINT fk_mail_delivery_recipient FOREIGN KEY (message_id, email) REFERENCES custody.mail_message_recipient (message_id, email),
+  CONSTRAINT ck_mail_delivery_status CHECK (status IN ('pending', 'sent', 'failed'))
+);
+CREATE INDEX ix_mail_delivery_due ON custody.mail_delivery (status, next_attempt_at);  -- 認領：還沒寄出、時間到了的
+CREATE INDEX ix_mail_delivery_created_at ON custody.mail_delivery (created_at);        -- 後台寄送紀錄依日期篩選、寄送狀態算最舊的未寄出
+CREATE INDEX ix_mail_delivery_failed_at ON custody.mail_delivery (failed_at);          -- 失敗數（最近 24 小時、最近 7 天）
 GO
 
 -- 速率限制的計數：每家客戶每個 UTC 整分鐘一列，兩把 API Key 共用；舊窗口由呼叫時順便清掉
@@ -332,18 +369,16 @@ CREATE TABLE custody.system_health_level (
 );
 GO
 
--- 簽核鎖：一個簽名地址一套，設定只在後台由人工操作（要求與否、門檻、簽核鎖位址）。
+-- 簽核鎖：一個簽名地址一套，設定只在後台由人工操作（要求與否、簽核鎖位址）。要求時，登記的（未移除的）簽核鎖位址每一個都要簽。
 -- 簽名請求附的簽核鎖簽名在送 HSM 之前驗證；放行的簽核鎖位址記在 sign_request_approval，只能新增。
 
--- 每個簽名地址的設定。沒有這一列＝不要求、門檻 1。新增或移除簽核鎖位址也會更新 updated_at／updated_by（後台的「最近變更」）。
+-- 每個簽名地址的設定。沒有這一列＝不要求。新增或移除簽核鎖位址也會更新 updated_at／updated_by（後台的「最近變更」）。
 -- 變更簽名地址時整列複製到新地址，舊地址的這一列保留供查詢。
 CREATE TABLE custody.address_sign_lock (
   address     varchar(42)       NOT NULL PRIMARY KEY REFERENCES custody.signing_address (address),
   required    bit               NOT NULL,
-  threshold   int               NOT NULL,
   updated_at  datetimeoffset(6) NOT NULL,
-  updated_by  varchar(192)      NOT NULL,
-  CONSTRAINT ck_address_sign_lock_threshold CHECK (threshold BETWEEN 1 AND 10)
+  updated_by  varchar(192)      NOT NULL
 );
 GO
 
@@ -374,4 +409,38 @@ CREATE TABLE custody.sign_request_approval (
   lock_address     varchar(42)  NOT NULL,
   CONSTRAINT pk_sign_request_approval PRIMARY KEY (sign_request_id, lock_address)
 );
+GO
+
+-- 冷卻期：換客戶端憑證、重發啟用碼、關閉簽核鎖、移除簽核鎖位址，先通知客戶，冷卻期過了才生效；客戶可以用 API 提早同意，
+-- 管理員可以在後台取消。kind、status 與 close_reason 的意思見 PostgreSQL 版 V1__schema.sql 的同一張表。
+CREATE TABLE custody.pending_change (
+  id               varchar(40)       NOT NULL PRIMARY KEY,
+  institution_id   varchar(40)       NOT NULL REFERENCES custody.institution (id),
+  kind             varchar(32)       NOT NULL,
+  status           varchar(16)       NOT NULL,
+  summary          varchar(900)      NOT NULL,
+  address          varchar(42)       NULL,
+  target_id        varchar(40)       NULL,
+  cert_fingerprint varchar(64)       NULL,
+  cert_subject     varchar(1500)     NULL,
+  cert_expires_at  datetimeoffset(6) NULL,
+  requested_by     varchar(64)       NOT NULL,
+  requested_at     datetimeoffset(6) NOT NULL,
+  effective_at     datetimeoffset(6) NOT NULL,
+  closed_at        datetimeoffset(6) NULL,
+  closed_by        varchar(64)       NULL,
+  close_note       varchar(900)      NULL,
+  close_reason     varchar(32)       NULL,
+  approval_message varchar(1000)     NOT NULL,
+  CONSTRAINT ck_pending_change_kind CHECK (kind IN ('cert-replace', 'activation-reissue', 'sign-lock-disable', 'sign-lock-key-remove')),
+  CONSTRAINT ck_pending_change_status CHECK (status IN ('pending', 'applied', 'cancelled', 'failed')),
+  CONSTRAINT ck_pending_change_close_reason CHECK (close_reason IN (
+    'cooldown-elapsed', 'institution-approved', 'admin-cancelled', 'superseded',
+    'address-changed', 'cert-fingerprint-in-use', 'activation-code-unusable', 'lock-key-already-removed', 'lock-key-last-required')),
+  CONSTRAINT ck_pending_change_closed CHECK (
+       (status = 'pending' AND closed_at IS NULL AND closed_by IS NULL AND close_reason IS NULL)
+    OR (status <> 'pending' AND closed_at IS NOT NULL AND closed_by IS NOT NULL AND close_reason IS NOT NULL))
+);
+CREATE INDEX ix_pending_change_due ON custody.pending_change (status, effective_at);
+CREATE INDEX ix_pending_change_inst ON custody.pending_change (institution_id, status);
 GO
