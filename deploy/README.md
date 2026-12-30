@@ -736,7 +736,7 @@ docker compose exec gateway nginx -t && docker compose exec gateway nginx -s rel
 sudo /opt/hsm/deploy/host/check-admin-cert.sh && docker compose up -d
 ```
 
-`check-admin-cert.sh` 看兩個檔都在、閘道讀得到、憑證與私鑰成對、在效期內，不符合就印出原因；它只讀檔案，不動閘道。結束碼 1 是閘道會起不來，2 是只有效期不對（過期或還沒生效）：閘道照常運作，但瀏覽器會擋後台。其他腳本也會先跑同一個檢查：
+`check-admin-cert.sh` 看名稱只有英數與 `. _ -`、兩個檔都在、閘道讀得到、憑證與私鑰成對、在效期內，不符合就印出原因；它只讀檔案，不動閘道。結束碼 1 是閘道會起不來，2 是只有效期不對（過期或還沒生效）：閘道照常運作，但瀏覽器會擋後台。其他腳本也會先跑同一個檢查：
 
 | 腳本 | 閘道會起不來 | 只有效期不對 |
 |---|---|---|

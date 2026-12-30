@@ -63,7 +63,7 @@ deploy/pki/pki.sh self-ca off                   # 信任清單不放自建 clien
 | 2 | 有 `.env`，但閘道沒有在執行（compose 列不出 `gateway` 容器）：檔案已放好，閘道啟動時讀到。改了 `HSM_CONFIG`、第一次啟動之前 push 就是這個情況 |
 | 1 | 失敗，不印「已放上」：照 `HSM_COMPOSE` 跑不了 compose（`HSM_COMPOSE` 填錯、compose 檔有問題）或進不了 `gateway` 容器；`nginx -t` 沒過（已把換掉的檔案換回 `.bak` 的那一份，閘道照舊用已經載入的那一份）；閘道讀到的撤銷清單跟剛放上的不同（多半是改了 `.env` 的 `HSM_CONFIG` 之後閘道沒有重建，還掛著舊的資料夾，`compose up -d` 重建後再 push 一次） |
 
-不管結果如何，只要動到主機就在 `audit.log` 記一筆（含結果與撤銷清單的 SHA-256）；主機上舊私鑰的備份 `server-ip.key.bak` 都用覆寫刪除，不留在主機上。
+不管結果如何，只要動到主機就在 `audit.log` 記一筆（含結果與撤銷清單的 SHA-256；`extra/` 有略過的檔案時加上 `skipped=` 與檔名，`push --out` 也是）；主機上舊私鑰的備份 `server-ip.key.bak` 都用覆寫刪除，不留在主機上。
 
 `issue-client` 會先檢查 CSR：簽名正確、金鑰是 EC P-256 或 RSA 2048 以上、沒有要求 CA 權限。客戶自己產生私鑰，私鑰不經營運單位的手；測試程式（`tools/example-client/`）用的私鑰自己產生。
 

@@ -125,7 +125,11 @@ skip() {
   [[ "$2" == *bank.* ]] || want+=",bank CA"
   [[ "$2" == *other.* ]] || want+=",other CA"
   pushed "$1" "$2" "不放進信任清單" "$want"
+  last_audit | grep -q " skipped=" && ok "預設模式，${1}：稽核紀錄有略過的檔名" || bad "預設模式，${1}：稽核紀錄沒有 skipped=：$(last_audit)"
 }
+last_audit() { tail -n 1 "$HSM_PKI_DIR/audit.log"; }
+# 照舊放進去（只警告）的不算略過
+not_skipped() { last_audit | grep -q " skipped=" && bad "預設模式，${1}：照舊放進去卻記成略過：$(last_audit)" || ok "預設模式，${1}：稽核紀錄沒有記成略過"; }
 # pushed <說明> <原因要包含的字> <怎麼處理> <信任清單的 CA，逗號分隔> [撤銷清單份數，預設跟 CA 一樣多]
 pushed() {
   local want="$4" got n
@@ -141,8 +145,13 @@ merged() {
     *.pem*) pushed "$1" "$2" "照舊放進信任清單" "pki test client-ca,bank CA,other CA,other CA" 3 ;;
     *) pushed "$1" "$2" "照舊放進信任清單" "pki test client-ca,bank CA,other CA" 4 ;;
   esac
+  not_skipped "$1"
 }
 each_merged_extra merged
+# 稽核紀錄寫的是略過的檔名
+skip_named() { "$PKI" push --out "$T/out3" >/dev/null 2>&1; last_audit | grep -q " skipped=$2$" && ok "$1" || bad "${1}：$(last_audit)"; }
+with_extra skip_named "稽核紀錄寫出略過的是 other.pem" "other.pem" rm "$X/other.crl"
+with_extra skip_named "稽核紀錄寫出多出來的 orphan.crl" "orphan.crl" cp "$T/ext-bank/ca.crl" "$X/orphan.crl"
 # 根 CA＋中繼 CA：放同一個 .pem，撤銷清單放同一個 .crl，或各放一個（其中一個沒有同名的 .pem）
 ext_ca root; ext_ca sub
 openssl req -new -key "$T/ext-sub/ca.key" -subj "/CN=sub CA" -out "$T/ext-sub/ca.csr" 2>/dev/null
@@ -151,7 +160,7 @@ openssl x509 -req -in "$T/ext-sub/ca.csr" -CA "$T/ext-root/ca.pem" -CAkey "$T/ex
 openssl ca -batch -config "$T/ext-sub/ca.cnf" -keyfile "$T/ext-sub/ca.key" -cert "$T/ext-sub/ca.pem" -gencrl -out "$T/ext-sub/ca.crl" -crldays 30 2>/dev/null
 CHAIN="cat '$T/ext-root/ca.pem' '$T/ext-sub/ca.pem' > '$X/chain.pem'"
 ALL="pki test client-ca,bank CA,root CA,sub CA,other CA"
-chain() { pushed "$1" "$2" "照舊放進信任清單" "$ALL" "${N:-5}"; }
+chain() { pushed "$1" "$2" "照舊放進信任清單" "$ALL" "${N:-5}"; not_skipped "$1"; }
 with_extra chain "根＋中繼合併檔" "chain.pem 要剛好一張 CA 憑證" sh -c "$CHAIN; cat '$T/ext-root/ca.crl' '$T/ext-sub/ca.crl' > '$X/chain.crl'"
 with_extra chain "根＋中繼合併檔、撤銷清單分開放" "chain.pem 要剛好一張 CA 憑證" sh -c "$CHAIN; cp '$T/ext-root/ca.crl' '$X/chain.crl'; cp '$T/ext-sub/ca.crl' '$X/chain-sub.crl'"
 N=4 with_extra chain "合併檔缺中繼 CA 的撤銷清單" "sub CA」沒有可用的撤銷清單" sh -c "$CHAIN; cp '$T/ext-root/ca.crl' '$X/chain.crl'"
@@ -242,6 +251,9 @@ for t in pkcs8 traditional; do
 done
 expect "名稱打錯" 1 "找不到憑證 $H/config/tls/typo.crt" "$CHECK" "$H/config" typo
 expect "私鑰沒放" 1 "找不到私鑰 $H/config/tls-keys/nokey.key" "$CHECK" "$H/config" nokey
+# 名稱有怪字元：檔案在也擋（nginx 設定會壞，或閘道與後端看的不是同一個檔）
+pair "a b"; pair "x;y"
+for n in "a b" "x;y" "sub/x" "." ".."; do expect "名稱不合格：${n}" 1 "名稱只能用英數與 . _ -" "$CHECK" "$H/config" "$n"; done
 expect "私鑰閘道讀不到" 1 "讀不到" "$CHECK" "$H/config" locked
 expect "私鑰有密碼" 1 "不能有密碼" "$CHECK" "$H/config" pass
 expect "憑證是 DER" 1 "要是 PEM 格式" "$CHECK" "$H/config" der
