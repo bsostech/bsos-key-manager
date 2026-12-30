@@ -192,7 +192,8 @@ if [[ " $mgroups " == *" 999 "* ]]; then echo "ok    migrate 的群組有 999（
 echo "== migration 由 migrate 容器用後端的映像檔跑，後端拿不到擁有者密碼"
 mstate="$("$HERE/compose.sh" ps -a --format '{{.State}} {{.ExitCode}}' migrate 2>/dev/null)"
 if [[ "$mstate" == "exited 0" ]]; then echo "ok    migrate 跑完以 0 結束"; else echo "FAIL  migrate 的狀態：${mstate:-compose ps 沒有輸出}"; fail=1; fi
-mimage="$("$HERE/compose.sh" config --format json 2>/dev/null | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; print(s["migrate"]["image"] == s["backend"]["image"], s["migrate"].get("command"))')"
+# SoftHSM 模式的後端是 backend-softhsm（普通的後端映像檔再疊 SoftHSM），migrate 不連 HSM，照樣用普通的 backend
+mimage="$("$HERE/compose.sh" config --format json 2>/dev/null | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]; print(s["migrate"]["image"] == s["backend"]["image"].replace("/backend-softhsm:", "/backend:"), s["migrate"].get("command"))')"
 if [[ "$mimage" == "True ['migrate']" ]]; then echo "ok    migrate 用後端的映像檔，指令是 migrate"; else echo "FAIL  migrate 的映像檔或指令不對：${mimage:-compose config 沒有輸出}"; fail=1; fi
 # 同時列出應用程式帳號的密碼檔，確定真的看到了後端的祕密資料夾（exec 失敗時輸出是空的，不能算通過）
 bnames="$("$HERE/compose.sh" exec -T backend sh -c 'ls /run/secrets; env | cut -d= -f1' 2>/dev/null)"
