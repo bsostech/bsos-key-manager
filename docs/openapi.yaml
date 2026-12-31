@@ -193,7 +193,7 @@ paths:
       parameters:
         - { name: from, in: query, schema: { type: string }, description: 日期（台北整日）或帶時區的 ISO 8601 時間戳（如 2026-09-30T16:00:00Z）；時間戳沒帶時區回 400 INVALID_REQUEST }
         - { name: to, in: query, schema: { type: string }, description: 格式同 from }
-        - { name: address, in: query, schema: { type: string } }
+        - { name: address, in: query, schema: { type: string }, description: 含 NUL 字元回 400 INVALID_REQUEST }
         - { name: status, in: query, schema: { type: string, enum: [signed, rejected] } }
         - { name: reference, in: query, schema: { type: string }, description: 完全比對；含 NUL 字元回 400 INVALID_REQUEST }
         - { $ref: '#/components/parameters/Page' }

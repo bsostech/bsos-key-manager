@@ -39,5 +39,10 @@ export function profileProblems(p: Profile, takenTaxIds: readonly string[]): Par
   else if (p.contactEmail.length > 254) out.contactEmail = 'Email 最多 254 個字'
   if (p.contactPhone && !PHONE.test(p.contactPhone)) out.contactPhone = '格式不符，例：02-2345-6789 #123'
   if (p.note.length > 1000) out.note = '備註最多 1000 個字'
+  // 與後端相同：資料庫的文字欄位存不了 NUL 字元
+  if (p.name.includes('\0')) out.name = '公司名稱不可含 NUL 字元'
+  if (p.contactName.includes('\0')) out.contactName = '聯絡人不可含 NUL 字元'
+  if (p.contactEmail.includes('\0')) out.contactEmail = 'Email 不可含 NUL 字元'
+  if (p.note.includes('\0')) out.note = '備註不可含 NUL 字元'
   return out
 }

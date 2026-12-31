@@ -1028,6 +1028,20 @@ abstract class AbstractInstitutionAdminTest extends AdminTestBase {
         MvcResult suspend = send(body(post("/admin/institutions/" + id + "/suspend"), "{\"password\":\"" + PASSWORD + "\",\"reason\":\"a\\u0000b\"}"));
         assertThat(status(suspend)).isEqualTo(400);
         assertThat(body(suspend).get("error").get("message").asString()).isEqualTo("原因不可含 NUL 字元。");
+        int keys = hsm.generateCalls.get();
+        MvcResult address = send(body(post("/admin/institutions/" + id + "/address"), "{\"password\":\"" + PASSWORD + "\",\"reason\":\"a\\u0000b\",\"assetsMigrated\":true}"));
+        assertThat(status(address)).isEqualTo(400);
+        assertThat(body(address).get("error").get("message").asString()).isEqualTo("原因不可含 NUL 字元。");
+        MvcResult cert = send(body(post("/admin/institutions/" + id + "/client-cert"),
+            "{\"password\":\"" + PASSWORD + "\",\"fingerprint\":\"" + hex(64).toUpperCase() + "\",\"expiresAt\":\"" + expiry() + "\",\"subject\":\"CN=a\\u0000b\"}"));
+        assertThat(status(cert)).isEqualTo(400);
+        assertThat(body(cert).get("error").get("message").asString()).isEqualTo("憑證主體不可含 NUL 字元。");
+        MvcResult created = send(body(post("/admin/institutions"), createJson("星河", newTaxId(), hex(64).toUpperCase(), expiry(), "[]").replace("CN=xinghe", "CN=a\\u0000b")));
+        assertThat(status(created)).isEqualTo(400);
+        assertThat(body(created).get("error").get("message").asString()).isEqualTo("憑證主體不可含 NUL 字元。");
+        assertThat(hsm.generateCalls.get()).as("驗證沒過就不碰 HSM").isEqualTo(keys);
+        assertThat(count("select count(*) from custody.pending_change where institution_id = ?", id)).as("沒有登記待生效的憑證更換").isZero();
+        assertThat(count("select count(*) from custody.signing_address where institution_id = ?", id)).isEqualTo(1);
         Map<String, Object> row = app().queryForMap("select name, status from custody.institution where id = ?", id);
         assertThat(row).containsEntry("name", before).containsEntry("status", "active");
     }
