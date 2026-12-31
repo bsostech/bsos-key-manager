@@ -82,6 +82,7 @@ public class SignLockAdminService {
         lockAddress = lockAddress.toLowerCase();
         String note = noteIn == null || noteIn.isBlank() ? null : noteIn.strip();
         if (note != null && note.length() > NOTE_MAX) throw new AdminException(400, "INVALID_REQUEST", "備註最多 " + NOTE_MAX + " 字。");
+        if (note != null && note.indexOf('\0') >= 0) throw new AdminException(400, "INVALID_REQUEST", "備註不可含 NUL 字元。");   // PostgreSQL 的文字欄位不收
         String address = activeAddress(id);
         verifyBinding(challenge, signature, before.code(), address, lockAddress);
         gate.requirePassword(p, password, AdminAction.SIGN_LOCK_KEY_ADD, id, before.name());

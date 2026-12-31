@@ -364,6 +364,52 @@ abstract class AbstractSigningTest extends ClientApiTestBase {
     }
 
     @Test
+    void aReferenceWithANulCharacterIsRejectedBeforeSigningAndStillLogged() throws Exception {
+        Signer g = signer();
+        String code = "ACT-7K3M-9QWE-2XRT-5BNV";
+        for (String[] c : new String[][] {
+            {"ORD\\u0000-7", "ORD␀-7"},
+            {"\\u0000", "␀"},
+            {"\\u0000" + code, "␀ACT-…"},
+            {"r".repeat(50) + "\\u0000" + code, "r".repeat(50) + "␀ACT-…"}}) {   // 超過 64 字：先遮再截短，不會留下半組啟用碼
+            MvcResult r = mvc.perform(sign(g, g.address(), digest("nul"), "k-nul", c[0])).andReturn();
+            assertError(r, 400, "INVALID_REQUEST");
+            assertThat(json(r).get("error").get("message").asString()).startsWith("reference ");
+            Map<String, Object> log = logOf(r);
+            assertThat(((Number) log.get("http_status")).intValue()).isEqualTo(400);
+            assertThat(log.get("institution_id")).isEqualTo(g.seeded().institutionId());
+            assertThat(log.get("reference")).isEqualTo(c[1]);
+            assertThat((String) log.get("request_body")).contains("\"reference\":\"" + c[1] + "\"").doesNotContain("7K3M");
+        }
+        MvcResult r = mvc.perform(sign(g, g.address(), digest("nul"), "k-nul", "ORD\\u0000-7")).andReturn();
+        assertThat(json(r).get("error").get("message").asString()).isEqualTo("reference 不可含 NUL 字元");
+        assertThat(hsm.signCalls.get()).as("沒有進到簽名").isZero();
+        assertThat(count("select count(*) from custody.sign_request where institution_id = ?", g.seeded().institutionId())).isZero();
+        mvc.perform(sign(g, g.address(), digest("nul"), "k-nul", "ORD-7")).andExpect(status().isOk());   // 冪等代號沒有被占住
+    }
+
+    @Test
+    void anIdempotencyKeyWithANulCharacterIsRejectedAndStillLogged() throws Exception {
+        Signer g = signer();
+        MvcResult r = mvc.perform(signOk(g, digest("nul-key"), "k\0-1")).andReturn();
+        assertError(r, 400, "INVALID_REQUEST");
+        assertThat(json(r).get("error").get("message").asString()).isEqualTo("Idempotency-Key 不可含 NUL 字元");
+        assertThat((String) logOf(r).get("request_body")).contains("\"Idempotency-Key\":\"k␀-1\"");
+        assertThat(hsm.signCalls.get()).isZero();
+    }
+
+    @Test
+    void listFiltersWithANulCharacterAreRejectedAndStillLogged() throws Exception {
+        Signer g = signer();
+        for (String field : List.of("reference", "address")) {
+            MvcResult r = mvc.perform(getAs(g, "/v1/sign-requests").param(field, "a\0b")).andReturn();
+            assertError(r, 400, "INVALID_REQUEST");
+            assertThat(json(r).get("error").get("message").asString()).isEqualTo(field + " 不可含 NUL 字元");
+            assertThat(((Number) logOf(r).get("http_status")).intValue()).isEqualTo(400);
+        }
+    }
+
+    @Test
     void listFiltersPagesAndOnlyShowsOwnRecords() throws Exception {
         Signer g = signer(), other = signer();
         mvc.perform(sign(g, g.address(), digest("1"), null, "ORD-1")).andExpect(status().isOk());

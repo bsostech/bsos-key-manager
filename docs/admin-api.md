@@ -99,6 +99,7 @@
 
 - **統一編號**：8 碼且通過檢核；不能與其他客戶重複（`409 TAX_ID_IN_USE`）。
 - **Email**：符合格式，只收半形字元。
+- **文字欄位**：公司名稱、聯絡人、Email、備註、憑證主體，以及停用與變更地址的原因，不可含 NUL 字元（U+0000），否則回 `400 INVALID_REQUEST`。
 - **聯絡電話**：選填。去掉前後空白後 7 到 30 個字，只收半形數字、加號、減號、括號、空白（U+0020）與 `#`，其中數字至少 7 個，不合回 `400 INVALID_REQUEST`。tab、換行、全形字元都不收；不換行空白（U+00A0）不算空白，夾在頭尾也不收。空字串或全是空白視同沒填，存成空值。
 - **憑證指紋**：64 碼十六進位的 SHA-256，可含冒號，大小寫不拘；不能與其他客戶重複。
 - **憑證到期日**（`clientCert.expiresAt`）：`YYYY-MM-DD`，不可早於今天（台北時間），算到當天最後一刻。它只用在後台的到期標示與到期提醒信；客戶 API 放不放行看憑證本身的效期，不看這個日期（`deploy/README.md`「閘道介接規格」）。
@@ -203,7 +204,7 @@ Nonce: <16 碼小寫十六進位>
 |---|---|---|
 | 400 | `INVALID_LOCK_ADDRESS` | `lockAddress` 不是 `0x` 加 40 碼十六進位 |
 | 400 | `LOCK_PROOF_INVALID` | 綁定文字格式或欄位不符、已經用過，或簽名還原不出 `lockAddress` |
-| 400 | `INVALID_REQUEST` | `required` 不是布林、`note` 太長等 |
+| 400 | `INVALID_REQUEST` | `required` 不是布林、`note` 太長或含 NUL 字元等 |
 | 404 | `LOCK_KEY_NOT_FOUND` | 簽核鎖位址不存在或已移除 |
 | 409 | `LOCK_KEY_ALREADY_REGISTERED` | 這個位址已登記在這個簽名地址底下 |
 | 409 | `LOCK_KEY_COUNT_INVALID` | 沒有位址時開啟、要求簽核鎖時移除最後一個、位址已達 10 個 |

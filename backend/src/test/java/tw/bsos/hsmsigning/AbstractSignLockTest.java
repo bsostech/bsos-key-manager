@@ -460,6 +460,9 @@ abstract class AbstractSignLockTest extends AdminTestBase {
         String sig = B.signText(fresh);
         assertAdminError(addLock(c, addJson(PASSWORD, "0x1234", null, fresh, sig)), 400, "INVALID_LOCK_ADDRESS");
         assertAdminError(addLock(c, addJson(PASSWORD, B.address(), "備".repeat(41), fresh, sig)), 400, "INVALID_REQUEST");
+        MvcResult nul = addLock(c, addJson(PASSWORD, B.address(), "覆核\0", fresh, sig));
+        assertAdminError(nul, 400, "INVALID_REQUEST");
+        assertThat(body(nul).get("error").get("message").asString()).isEqualTo("備註不可含 NUL 字元。");
         assertAdminError(addLock(c, addJson(PASSWORD, B.address(), null, fresh, OUTSIDER.signText(fresh))), 400, "LOCK_PROOF_INVALID");
         assertAdminError(addLock(c, addJson(PASSWORD, C.address(), null, fresh, sig)), 400, "LOCK_PROOF_INVALID");   // Lock 那一行不是這次要新增的
         assertAdminError(addLock(c, addJson(PASSWORD, B.address(), null, fresh + "\n", B.signText(fresh + "\n"))), 400, "LOCK_PROOF_INVALID");

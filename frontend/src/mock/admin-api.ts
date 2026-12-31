@@ -620,6 +620,7 @@ export async function addSignLockKey(session: AdminSession, institutionId: strin
   const note = input.note?.trim() || undefined
   if (!LOCK_ADDRESS_RE.test(lockAddress)) throw new PasswordError('簽核鎖位址需為 0x 加 40 碼十六進位')
   if (note && note.length > LOCK_NOTE_MAX) throw new PasswordError(`備註最多 ${LOCK_NOTE_MAX} 字`)
+  if (note?.includes('\0')) throw new PasswordError('備註不可含 NUL 字元')
   // 綁定文字與持有證明在密碼閘門之前驗（與後端相同）：驗不過不計入密碼鎖定
   const problem = bindingProblem(input.challenge, { customerCode: t.code, address: activeAddressOf(institutionId).address, lockAddress })
   if (problem) throw new PasswordError(problem)

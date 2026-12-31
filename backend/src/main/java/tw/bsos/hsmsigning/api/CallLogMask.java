@@ -27,10 +27,13 @@ final class CallLogMask {
 
     private CallLogMask() {}
 
-    /** 任何文字裡的 API Key 與啟用碼明文（客戶誤填在網址、客戶單號、Idempotency-Key 等處）。API Key 留前 4 碼，看得出是哪一把。 */
+    /**
+     * 任何文字裡的 API Key 與啟用碼明文（客戶誤填在網址、客戶單號、Idempotency-Key 等處）。API Key 留前 4 碼，看得出是哪一把。
+     * NUL 字元也在這裡換掉，紀錄才寫得進資料庫（{@link NulChar}）。
+     */
     static String secrets(String text) {
         if (text == null) return null;
-        return ACTIVATION_CODE.matcher(API_KEY.matcher(text).replaceAll("$1…")).replaceAll("ACT-…");
+        return ACTIVATION_CODE.matcher(API_KEY.matcher(NulChar.visible(text)).replaceAll("$1…")).replaceAll("ACT-…");
     }
 
     /** 待生效變更的說明：移除簽核鎖位址的說明帶著管理員填的備註（常是簽核人員的姓名），只留位址；其他種類沒有自由文字。 */

@@ -50,6 +50,7 @@ export const LOG_MASKED = '（已遮罩）'
 /** 任何文字裡的 API Key 與啟用碼明文（填錯位置）都遮掉，網址裡編碼過的也算，規則與後端 CallLogMask.secrets 相同。 */
 export function maskSecrets(text: string): string {
   return text
+    .replaceAll('\0', '␀') // 與後端相同：NUL 字元換成看得見的字，一個換一個
     .replace(/(ak(?:_|%(?:25)*5[Ff])live(?:_|%(?:25)*5[Ff])[0-9A-Za-z]{4})[0-9A-Za-z]+/g, '$1…')
     .replace(/(?:(?<![0-9A-Za-z])|(?<=\\[nrtbf])|(?<=\\u[0-9a-f]{4})|(?<=%(?:25){0,3}[0-9a-f]{2}))ACT(?:(?:-|%(?:25)*2D)[A-HJ-NP-Z2-9]{4}){4}(?![0-9A-Za-z])/gi, 'ACT-…')
 }
