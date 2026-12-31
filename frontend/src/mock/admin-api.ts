@@ -381,6 +381,11 @@ function refuseExpiredCert(expiresAt: string) {
   if (expiresAt < todayTpe()) throw new PasswordError('憑證到期日不可早於今天。')
 }
 
+/** 與後端相同（400 INVALID_REQUEST）：文字不可含 NUL 字元；在密碼閘門之前檢查。 */
+function refuseNul(value: string | undefined, label: string) {
+  if (value?.includes('\0')) throw new PasswordError(`${label}不可含 NUL 字元`)
+}
+
 /** 與後端相同（409 CERT_FINGERPRINT_IN_USE）：一張憑證只能登記在一家客戶；institutionId 是要登記的那家，新增時為 null。 */
 function refuseCertInUse(fingerprint: string, institutionId: string | null) {
   const fp = normalizeFingerprint(fingerprint)
@@ -405,6 +410,7 @@ async function issueActivation(institutionId: string, session: AdminSession): Pr
 export async function createInstitution(session: AdminSession, input: NewInstitutionInput): Promise<{ institution: Institution; address: SigningAddress; activationCode: string; expiresAt: string }> {
   const profile = validProfile(input, null)
   refuseExpiredCert(input.clientCert.expiresAt)
+  refuseNul(input.clientCert.subject, '憑證主體')
   refuseCertInUse(input.clientCert.fingerprint, null)
   await sleep(400)
   const code = nextInstitutionCode(getState().institutions)
@@ -467,6 +473,7 @@ export async function updateInstitution(session: AdminSession, id: string, input
 export async function suspendInstitution(session: AdminSession, id: string, reason: string, password: string) {
   const t = getState().institutions.find((x) => x.id === id)
   if (!t) return
+  refuseNul(reason, '原因')
   await requirePassword(session, password, '停用客戶', { id, name: t.name })
   setState((s) => ({ ...s, institutions: s.institutions.map((x) => (x.id === id ? { ...x, status: 'suspended', suspendedAt: now(), suspendReason: reason.trim() || undefined, suspendedBy: 'admin', updatedAt: now() } : x)) }))
   log(session, '停用客戶', reason.trim() ? `原因：${reason.trim()}` : '未填寫原因', { id, name: t.name })
@@ -495,6 +502,7 @@ export async function changeAddress(session: AdminSession, institutionId: string
   const t = getState().institutions.find((x) => x.id === institutionId)
   if (!t) throw new Error('客戶不存在')
   const target = { id: institutionId, name: t.name }
+  refuseNul(reason, '原因')
   await requirePassword(session, password, '變更簽名地址', target)
   const previous = getState().addresses.find((a) => a.institutionId === institutionId && a.status === 'active')
   if (!previous) throw new Error('找不到目前的簽名地址')
@@ -525,6 +533,7 @@ export async function replaceClientCert(session: AdminSession, institutionId: st
   if (!t) throw new Error('客戶不存在')
   const target = { id: institutionId, name: t.name }
   refuseExpiredCert(cert.expiresAt)
+  refuseNul(cert.subject, '憑證主體')
   await requirePassword(session, password, '更換客戶端憑證', target)
   refuseCertInUse(cert.fingerprint, institutionId)
   const fingerprint = normalizeFingerprint(cert.fingerprint)
@@ -620,6 +629,7 @@ export async function addSignLockKey(session: AdminSession, institutionId: strin
   const note = input.note?.trim() || undefined
   if (!LOCK_ADDRESS_RE.test(lockAddress)) throw new PasswordError('簽核鎖位址需為 0x 加 40 碼十六進位')
   if (note && note.length > LOCK_NOTE_MAX) throw new PasswordError(`備註最多 ${LOCK_NOTE_MAX} 字`)
+  refuseNul(note, '備註')
   // 綁定文字與持有證明在密碼閘門之前驗（與後端相同）：驗不過不計入密碼鎖定
   const problem = bindingProblem(input.challenge, { customerCode: t.code, address: activeAddressOf(institutionId).address, lockAddress })
   if (problem) throw new PasswordError(problem)

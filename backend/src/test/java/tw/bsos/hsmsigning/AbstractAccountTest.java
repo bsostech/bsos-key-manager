@@ -128,6 +128,16 @@ abstract class AbstractAccountTest extends ClientApiTestBase {
     }
 
     @Test
+    void aReasonWithANulCharacterIsRejectedAndStillLogged() throws Exception {
+        Seeded s = seed();
+        MvcResult r = mvc.perform(suspend(s, "{\"reason\":\"外洩\\u0000\"}")).andReturn();
+        assertError(r, 400, "INVALID_REQUEST");
+        assertThat(json(r).get("error").get("message").asString()).isEqualTo("reason 不可含 NUL 字元");
+        assertThat((String) logOf(r).get("request_body")).contains("\"reason\":\"（已遮罩）\"");
+        assertThat(institution(s.institutionId()).get("status")).isEqualTo("active");
+    }
+
+    @Test
     void suspendingOneInstitutionDoesNotAffectAnother() throws Exception {
         Seeded a = seed(), b = seed();
         mvc.perform(suspend(a, null)).andExpect(status().isOk());

@@ -103,6 +103,7 @@ public class SigningService {
         String hashText = text(request, "hash", 66, true);
         String reference = text(request, "reference", 64, false);
         if (idempotencyKey != null && idempotencyKey.length() > 128) throw new ApiException(400, "INVALID_REQUEST", "Idempotency-Key 長度不可超過 128");
+        NulChar.reject(idempotencyKey, "Idempotency-Key");
         String key = idempotencyKey == null || idempotencyKey.isBlank() ? null : idempotencyKey;
         if (!ADDRESS.matcher(addressText).matches()) throw new ApiException(400, "INVALID_REQUEST", "address 需為 0x 開頭、40 位十六進位的地址");
         String address = addressText.toLowerCase();
@@ -264,10 +265,12 @@ public class SigningService {
         Instant from = instant(query.get("from"), false), to = instant(query.get("to"), true);
         String status = blankToNull(query.get("status"));
         if (status != null && !status.equals("signed") && !status.equals("rejected")) throw new ApiException(400, "INVALID_REQUEST", "status 需為 signed 或 rejected");
-        String address = blankToNull(query.get("address"));
+        String address = blankToNull(query.get("address")), reference = blankToNull(query.get("reference"));
+        NulChar.reject(address, "address");
+        NulChar.reject(reference, "reference");
         int page = clamp(query.get("page"), 1, 100_000), size = clamp(query.get("pageSize"), 20, 100);
         Page result = store.list(auth.institutionId(), new Filters(from, to, address == null ? null : address.toLowerCase(), status,
-            blankToNull(query.get("reference"))), page, size);
+            reference), page, size);
 
         Map<String, List<String>> approvals = signLocks.approvalsOf(result.rows().stream().map(SignRow::id).toList());
         List<Map<String, Object>> data = new ArrayList<>();
@@ -377,6 +380,7 @@ public class SigningService {
         }
         if (!n.isString()) throw new ApiException(400, "INVALID_REQUEST", field + " 需為字串");
         if (n.asString().length() > max) throw new ApiException(400, "INVALID_REQUEST", field + " 長度不可超過 " + max);
+        NulChar.reject(n.asString(), field);
         return n.asString();
     }
 

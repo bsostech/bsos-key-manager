@@ -1013,6 +1013,39 @@ abstract class AbstractInstitutionAdminTest extends AdminTestBase {
         assertThat(status(send(body(post("/admin/institutions"), createJson("星河", taxId, fp, expiry(), "[]").replace("02-2345-6789", "+886 2 2345-6789 #12"))))).isEqualTo(200);
     }
 
+    @Test
+    void customerTextWithANulCharacterIsRejectedAndNothingIsStored() throws Exception {
+        String id = create().get("id").asString();
+        String before = app().queryForObject("select name from custody.institution where id = ?", String.class, id);
+        for (String[] c : new String[][] {{"name", "公司名稱"}, {"contactName", "聯絡人"}, {"contactEmail", "聯絡 Email "}, {"note", "備註"}}) {
+            ObjectNode n = (ObjectNode) JSON.readTree(profile());
+            n.put(c[0], "a\0" + n.get(c[0]).asString());
+            n.put("password", PASSWORD);
+            MvcResult r = send(body(patch("/admin/institutions/" + id), JSON.writeValueAsString(n)));
+            assertThat(status(r)).as(c[0]).isEqualTo(400);
+            assertThat(body(r).get("error").get("message").asString()).isEqualTo(c[1] + "不可含 NUL 字元。");
+        }
+        MvcResult suspend = send(body(post("/admin/institutions/" + id + "/suspend"), "{\"password\":\"" + PASSWORD + "\",\"reason\":\"a\\u0000b\"}"));
+        assertThat(status(suspend)).isEqualTo(400);
+        assertThat(body(suspend).get("error").get("message").asString()).isEqualTo("原因不可含 NUL 字元。");
+        int keys = hsm.generateCalls.get();
+        MvcResult address = send(body(post("/admin/institutions/" + id + "/address"), "{\"password\":\"" + PASSWORD + "\",\"reason\":\"a\\u0000b\",\"assetsMigrated\":true}"));
+        assertThat(status(address)).isEqualTo(400);
+        assertThat(body(address).get("error").get("message").asString()).isEqualTo("原因不可含 NUL 字元。");
+        MvcResult cert = send(body(post("/admin/institutions/" + id + "/client-cert"),
+            "{\"password\":\"" + PASSWORD + "\",\"fingerprint\":\"" + hex(64).toUpperCase() + "\",\"expiresAt\":\"" + expiry() + "\",\"subject\":\"CN=a\\u0000b\"}"));
+        assertThat(status(cert)).isEqualTo(400);
+        assertThat(body(cert).get("error").get("message").asString()).isEqualTo("憑證主體不可含 NUL 字元。");
+        MvcResult created = send(body(post("/admin/institutions"), createJson("星河", newTaxId(), hex(64).toUpperCase(), expiry(), "[]").replace("CN=xinghe", "CN=a\\u0000b")));
+        assertThat(status(created)).isEqualTo(400);
+        assertThat(body(created).get("error").get("message").asString()).isEqualTo("憑證主體不可含 NUL 字元。");
+        assertThat(hsm.generateCalls.get()).as("驗證沒過就不碰 HSM").isEqualTo(keys);
+        assertThat(count("select count(*) from custody.pending_change where institution_id = ?", id)).as("沒有登記待生效的憑證更換").isZero();
+        assertThat(count("select count(*) from custody.signing_address where institution_id = ?", id)).isEqualTo(1);
+        Map<String, Object> row = app().queryForMap("select name, status from custody.institution where id = ?", id);
+        assertThat(row).containsEntry("name", before).containsEntry("status", "active");
+    }
+
     // 例子放在 src/test/resources/phone-examples.json，前端用 `npm run check:phone` 拿同一份檔案驗它的 PHONE；改規則時改那個檔。
     static final List<String> PHONES_OK = phoneExamples("accept");
     static final List<String> PHONES_BAD = phoneExamples("reject");

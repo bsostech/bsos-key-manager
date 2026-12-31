@@ -106,6 +106,7 @@ public class AccountService {
         if (!n.isString()) throw new ApiException(400, "INVALID_REQUEST", "reason 需為字串");
         String v = n.asString().strip();
         if (v.length() > 200) throw new ApiException(400, "INVALID_REQUEST", "reason 長度不可超過 200");
+        NulChar.reject(v, "reason");
         return v.isEmpty() ? null : v;
     }
 }

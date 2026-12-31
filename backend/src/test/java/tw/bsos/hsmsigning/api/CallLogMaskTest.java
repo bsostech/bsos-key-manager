@@ -31,6 +31,13 @@ class CallLogMaskTest {
     }
 
     @Test
+    void nulCharactersAreMadeVisibleWithoutHidingASecretFromTheMask() {
+        assertThat(CallLogMask.secrets("ORD\0-7")).isEqualTo("ORD␀-7");
+        assertThat(CallLogMask.secrets("\0" + CODE + "\0")).isEqualTo("␀ACT-…␀");
+        assertThat(CallLogMask.secrets("x\0" + KEY + "\0")).isEqualTo("x␀ak_live_4yw6…␀");
+    }
+
+    @Test
     void hintsAndOrdinaryReferencesAreLeftAlone() {
         for (String s : new String[] {"ak_live_4yw6…3kvj", "ACT-…5BNV", "ACT-2026-0001-0002-0003", "CONTRACT-7K3M-9QWE-2XRT-5BNV", "ORD-20260930-001", "0x" + "ab".repeat(65)}) {
             assertThat(CallLogMask.secrets(s)).isEqualTo(s);

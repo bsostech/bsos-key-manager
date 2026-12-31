@@ -274,6 +274,7 @@ curl https://sign-api.bank.example/v1/ping --cert client.pem --key client.key \
         <ul>
           <li><b>編碼</b>：請求與回應皆為 UTF-8 JSON。請求本文上限 64 KB，超過回 <code>400 INVALID_REQUEST</code>；超過 1 MB 的在連線階段就被擋下，回 <code>413</code>，不是 JSON。</li>
           <li><b>時間</b>：ISO 8601、UTC（如 <code>2026-10-24T08:12:30.102Z</code>）。回應裡秒的小數位數不固定，請以標準 ISO 8601 解析，不要假設固定三位。查詢參數的 <code>from</code>／<code>to</code> 可給日期（<code>2026-10-01</code>，以台北時間整日計）或帶時區的完整時間戳（如 <code>2026-09-30T16:00:00Z</code>）；時間戳沒帶時區回 <code>400 INVALID_REQUEST</code>。用 <code>+08:00</code> 這類寫法時，網址裡的 <code>+</code> 要編碼成 <code>%2B</code>。</li>
+          <li><b>文字欄位</b>：<code>reference</code>、<code>reason</code>、<code>Idempotency-Key</code>，以及 <code>GET /v1/sign-requests</code> 的查詢參數 <code>address</code>、<code>reference</code>，不可含 NUL 字元（U+0000，JSON 寫成 <code>\u0000</code>），否則回 <code>400 INVALID_REQUEST</code>。</li>
           <li><b>十六進位</b>：地址、摘要（digest）、簽章皆為 <code>0x</code> 開頭小寫字串；地址與摘要比對不分大小寫。</li>
           <li><b>分頁</b>：<code>GET /v1/sign-requests</code> 接受 <code>page</code>（預設 1）與 <code>pageSize</code>（預設 20，最大 100）；超出範圍或不是數字時不回錯誤，改用最接近的合法值或預設值，實際套用的值看回應的 <code>page</code>。回應附 <code>page: { page, pageSize, total }</code>，依時間新到舊排序。</li>
           <li><b>識別碼</b>：客戶編號 <code>IN-0001</code>（本服務與貴公司共用的固定編號）、簽名地址 <code>adr_</code>、簽名紀錄 <code>sr_</code>、API Key <code>key_</code>、HTTP 請求 <code>req_</code>。</li>

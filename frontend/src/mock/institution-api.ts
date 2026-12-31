@@ -144,7 +144,13 @@ function str(v: unknown, name: string, max: number, required: boolean): string |
   }
   if (typeof v !== 'string') throw new ApiError('INVALID_REQUEST', `${name} 需為字串`)
   if (v.length > max) throw new ApiError('INVALID_REQUEST', `${name} 長度不可超過 ${max}`)
+  rejectNul(v, name)
   return v
+}
+
+/** 後端的資料庫存不了 NUL 字元，有就拒絕。 */
+function rejectNul(v: string | undefined, name: string) {
+  if (v?.includes('\0')) throw new ApiError('INVALID_REQUEST', `${name} 不可含 NUL 字元`)
 }
 
 /** 寬限期已過的 Key 顯示為已撤銷，撤銷時間是寬限到期的時間（跟後端相同）。 */
@@ -199,6 +205,7 @@ const handlers: Record<string, (ctx: Ctx) => Promise<unknown>> = {
     const reference = str(ctx.body.reference, 'reference', 64, false)
     const givenKey = header(ctx.headers, 'Idempotency-Key')
     if (givenKey !== undefined && givenKey.length > 128) throw new ApiError('INVALID_REQUEST', 'Idempotency-Key 長度不可超過 128')
+    rejectNul(givenKey, 'Idempotency-Key')
     // 只有空白的 Idempotency-Key 當成沒帶
     const idempotencyKey = givenKey !== undefined && givenKey.trim() ? givenKey : undefined
     ctx.reference = reference
@@ -269,6 +276,8 @@ const handlers: Record<string, (ctx: Ctx) => Promise<unknown>> = {
     const { from, to } = dateRange(ctx.query)
     const status = ctx.query.status
     if (status && status !== 'signed' && status !== 'rejected') throw new ApiError('INVALID_REQUEST', 'status 需為 signed 或 rejected')
+    rejectNul(ctx.query.address, 'address')
+    rejectNul(ctx.query.reference, 'reference')
     let list = getState().signRequests.filter((r) => r.institutionId === ctx.institution.id)
     if (from) list = list.filter((r) => r.createdAt >= from)
     if (to) list = list.filter((r) => r.createdAt <= to)
@@ -594,7 +603,7 @@ export async function handleInstitutionRequest(req: ApiRequest): Promise<ApiResp
     request: {
       headers: {
         ...(route?.def.public ? {} : { 'X-API-Key': apiKeyHeader ? (apiKey ? apiKey.hint : '（無效的 API Key）') : '（未提供）' }),
-        ...(route?.def.name === 'POST /v1/sign' && header(req.headers, 'Idempotency-Key') ? { 'Idempotency-Key': header(req.headers, 'Idempotency-Key') } : {}),
+        ...(route?.def.name === 'POST /v1/sign' && header(req.headers, 'Idempotency-Key') ? { 'Idempotency-Key': maskSecrets(header(req.headers, 'Idempotency-Key')!) } : {}),
       },
       body: parsedBody ?? null,
     },

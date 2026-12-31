@@ -592,14 +592,18 @@ public class InstitutionAdminService {
 
     private static String trimmedLimited(String s, int max, String field) {
         String v = blank(s);
-        if (v != null && v.length() > max) throw tooLong(field, max);
+        if (v != null) checkText(v, max, field);
         return v;
     }
 
-    /** 欄位名稱以英文結尾（聯絡 Email）時與後面的中文隔一個空白，其他直接接上，與其他訊息的寫法相同。 */
-    private static AdminException tooLong(String field, int max) {
+    /**
+     * 檢查長度，以及不可含 NUL 字元（PostgreSQL 的文字欄位不收）。
+     * 欄位名稱以英文結尾（聯絡 Email）時與後面的中文隔一個空白，其他直接接上，與其他訊息的寫法相同。
+     */
+    private static void checkText(String v, int max, String field) {
         String gap = field.charAt(field.length() - 1) < 128 ? " " : "";
-        return new AdminException(400, "INVALID_REQUEST", field + gap + "長度不可超過 " + max + "。");
+        if (v.length() > max) throw new AdminException(400, "INVALID_REQUEST", field + gap + "長度不可超過 " + max + "。");
+        if (v.indexOf('\0') >= 0) throw new AdminException(400, "INVALID_REQUEST", field + gap + "不可含 NUL 字元。");
     }
 
     static Profile validProfile(Profile in) {
@@ -618,7 +622,7 @@ public class InstitutionAdminService {
     private static String required(String v, int max, String field) {
         String s = blank(v);
         if (s == null) throw new AdminException(400, "INVALID_REQUEST", "缺少" + field + "。");
-        if (s.length() > max) throw tooLong(field, max);
+        checkText(s, max, field);
         return s;
     }
 
