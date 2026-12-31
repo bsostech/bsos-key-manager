@@ -282,6 +282,31 @@ abstract class AbstractAdminAuthTest extends AdminTestBase {
         assertThat(String.valueOf(row.get("detail"))).doesNotContain("nobody");
     }
 
+    /** 含 NUL 字元的帳號當成不存在的帳號：回應、紀錄都相同，不算到相近的真實帳號頭上，密碼或重設碼正確也不放行。 */
+    @Test
+    void anAccountNameWithANulCharacterIsTreatedAsAnUnknownAccount() throws Exception {
+        String resetCode = enrollWithKit().kit().get("resetCode").asString();
+        for (String[] c : new String[][] {
+            {"/admin/login", "\"password\":\"" + NEW_PASSWORD + "\"", "INVALID_CREDENTIALS"},
+            {"/admin/password-reset", "\"resetCode\":\"" + resetCode + "\"", "INVALID_RESET_CODE"}}) {
+            JsonNode unknown = body(mvc.perform(json(c[0], "{\"username\":\"nobody\"," + c[1] + "}", null)).andReturn()).get("error");
+            assertThat(unknown.get("code").asString()).isEqualTo(c[2]);
+            long before = app().queryForObject("select max(seq) from custody.admin_log", Long.class);
+            List<String> names = List.of("admin\\u0000", "\\u0000admin", "ad\\u0000min", "nobody\\u0000", "\\u0000", "admin\\u0000");   // 超過鎖定的 5 次
+            for (String name : names) {
+                MvcResult r = mvc.perform(json(c[0], "{\"username\":\"" + name + "\"," + c[1] + "}", null)).andReturn();
+                assertThat(status(r)).as(c[0] + " " + name).isEqualTo(401);
+                assertThat(body(r).get("error")).as("跟不存在的帳號同一個回應").isEqualTo(unknown);
+                assertThat(cookieOf(r)).isNull();
+            }
+            List<Map<String, Object>> rows = app().queryForList("select admin, action, result, detail from custody.admin_log where seq >= ? order by seq", before);
+            assertThat(rows).as("每次各留一筆，內容跟不存在的帳號相同").hasSize(names.size() + 1);
+            assertThat(rows).allSatisfy(row -> assertThat(row).isEqualTo(rows.get(0)));
+        }
+        assertThat(app().queryForObject("select failure_count from custody.admin_account where username = 'admin'", Integer.class)).as("不計入 admin 的失敗次數").isZero();
+        assertThat(status(login(NEW_PASSWORD))).as("admin 沒有被鎖住").isEqualTo(200);
+    }
+
     @Test
     void logoutEndsTheSession() throws Exception {
         seedBound();

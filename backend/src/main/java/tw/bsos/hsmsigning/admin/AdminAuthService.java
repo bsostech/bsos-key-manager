@@ -76,7 +76,7 @@ public class AdminAuthService {
     }
 
     public LoginStep login(String username, String password, String ip) {
-        AccountRow account = username == null ? null : store.findAccount(username.strip());
+        AccountRow account = findByInput(username);
         if (account == null) {
             lockout.checkPassword(password, dummyHash);   // 帳號不存在也花一樣的時間
             store.insertAdminLog("（未知帳號）", "—", AdminAction.LOGIN_FAILED, null, null, "帳號或密碼錯誤", ip, "failed");
@@ -213,7 +213,7 @@ public class AdminAuthService {
 
     /** 忘記密碼第一步：輸入密碼重設碼。對了就發一個暫時的登入狀態，下一步要第二道驗證與新密碼（走 {@link #verify}）。 */
     public String startPasswordReset(String username, String resetCode, String ip) {
-        AccountRow account = username == null ? null : store.findAccount(username.strip());
+        AccountRow account = findByInput(username);
         if (account == null) {
             lockout.checkPassword(resetCode, dummyHash);   // 帳號不存在也花一樣的時間
             store.insertAdminLog("（未知帳號）", "—", AdminAction.LOGIN_FAILED, null, null, "忘記密碼：密碼重設碼錯誤", ip, "failed");
@@ -385,6 +385,11 @@ public class AdminAuthService {
             throw new AdminException(401, "UNAUTHENTICATED", "登入已逾時，請從密碼那一步重新開始。");
         }
         return s;
+    }
+
+    /** 還沒登入的人填的帳號；沒填、含 NUL 字元（PostgreSQL 的文字參數不收，查了會變成 500）都當成不存在的帳號。 */
+    private AccountRow findByInput(String username) {
+        return username == null || username.indexOf('\0') >= 0 ? null : store.findAccount(username.strip());
     }
 
     private AccountRow requireAccount(String username) {

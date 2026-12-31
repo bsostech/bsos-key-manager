@@ -53,7 +53,7 @@
 |---|---|---|
 | 400 | `INVALID_REQUEST`、`INVALID_JSON` | 缺欄位（包括沒有輸入密碼，或只輸入密碼、沒有第二道驗證；都不計入鎖定）、驗證碼與備援碼同時輸入、本文不是合法 JSON |
 | 400 | `INVALID_PASSWORD` | 新密碼不符規則 |
-| 401 | `INVALID_CREDENTIALS` | 帳號或密碼錯誤 |
+| 401 | `INVALID_CREDENTIALS` | 帳號或密碼錯誤；帳號含 NUL 字元（U+0000）時當成不存在的帳號，回應相同（忘記密碼則是 `INVALID_RESET_CODE`） |
 | 401 | `INVALID_CODE` | 6 位數或備援碼錯誤，或這一組已經用過 |
 | 401 | `INVALID_RESET_CODE` | 密碼重設碼錯誤、已使用，或信封已換新使得這個流程失效 |
 | 401 | `PASSWORD_INVALID` | 改密碼或高風險操作時，再驗的密碼錯誤 |
