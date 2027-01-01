@@ -25,6 +25,8 @@ import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import tw.bsos.hsmsigning.support.TestDb;
 
 abstract class AbstractSchemaTest {
+    /** 應用程式試著指定的紀錄時間：明顯不是現在，存進去的如果是它就看得出來 */
+    static final OffsetDateTime FORGED_TIME = OffsetDateTime.of(2001, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC);
 
     abstract TestDb db();
 
@@ -118,11 +120,13 @@ abstract class AbstractSchemaTest {
         assertThatThrownBy(() -> app().update(
             "insert into custody.admin_log (seq, admin, admin_name, action, detail, ip, result) values (999999, 'admin', 'n', 'T', 'd', '127.0.0.1', 'ok')"))
             .isInstanceOf(DataAccessException.class);
-        assertThatThrownBy(() -> app().update(
-            "insert into custody.admin_log (logged_at, admin, admin_name, action, detail, ip, result) values (?, 'admin', 'n', 'T', 'd', '127.0.0.1', 'ok')",
-            OffsetDateTime.of(2001, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC)))
-            .isInstanceOf(DataAccessException.class);
+        String detail = "forged-" + shortId();
+        assertSuppliedLogTimestampIsNotKept("insert into custody.admin_log (logged_at, admin, admin_name, action, detail, ip, result) values (?, 'admin', 'n', 'T', '" + detail + "', '127.0.0.1', 'ok')",
+            "select logged_at from custody.admin_log where detail = '" + detail + "'");
     }
+
+    /** 應用程式送了紀錄表的時間戳：PostgreSQL 沒有那個欄位的 INSERT 權限，直接拒絕；SQL Server 沒有欄位層權限，寫得進去但換成資料庫的時間。 */
+    abstract void assertSuppliedLogTimestampIsNotKept(String insertWithTimestamp, String selectStoredTimestamp);
 
     @Test
     void readonlyAccountSeesNoHashes() {
