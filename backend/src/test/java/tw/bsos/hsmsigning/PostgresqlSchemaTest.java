@@ -31,6 +31,12 @@ class PostgresqlSchemaTest extends AbstractSchemaTest {
         return DB;
     }
 
+    @Override
+    void assertSuppliedLogTimestampIsNotKept(String insertWithTimestamp, String selectStoredTimestamp) {
+        assertThatThrownBy(() -> app().update(insertWithTimestamp, FORGED_TIME))
+            .isInstanceOf(DataAccessException.class);
+    }
+
     @Test
     void ownerCannotTruncateLogTables() {
         for (String table : List.of("admin_log", "call_log", "sign_request", "call_log_retention", "call_log_purge_log")) {

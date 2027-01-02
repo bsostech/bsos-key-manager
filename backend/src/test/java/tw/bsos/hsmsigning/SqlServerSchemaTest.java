@@ -3,8 +3,11 @@ package tw.bsos.hsmsigning;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.sql.Connection;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -34,13 +37,106 @@ class SqlServerSchemaTest extends AbstractSchemaTest {
         return DB;
     }
 
-    /** SQL Server 沒有欄位層 INSERT 權限，時間戳只能用觸發器檢查偏差：5 秒內可以被指定，超過就拒絕。 */
+    @Override
+    void assertSuppliedLogTimestampIsNotKept(String insertWithTimestamp, String selectStoredTimestamp) {
+        app().update(insertWithTimestamp, FORGED_TIME);
+        assertIsDatabaseTimeNow(app().queryForObject(selectStoredTimestamp, OffsetDateTime.class));
+    }
+
+    /** 四張表送來的時間都不算數，一律換成資料庫的時間（SQL Server 沒有欄位層 INSERT 權限，由 INSTEAD OF INSERT 觸發器自己寫入）。 */
     @Test
-    void timestampToleranceIsFiveSeconds() {
-        String sql = "insert into custody.admin_log (logged_at, admin, admin_name, action, detail, ip, result) values (?, 'admin', 'n', 'T', 'd', '127.0.0.1', 'ok')";
-        app().update(sql, OffsetDateTime.now(ZoneOffset.UTC).minusSeconds(2));
-        assertThatThrownBy(() -> app().update(sql, OffsetDateTime.now(ZoneOffset.UTC).minusSeconds(30)))
-            .isInstanceOf(DataAccessException.class);
+    void suppliedTimestampsAreReplacedByTheDatabaseClock() {
+        String requestId = "req_" + shortId();
+        app().update("""
+            insert into custody.call_log (request_id, method, path, endpoint, http_status, latency_ms, ip, summary, logged_at)
+            values (?, 'GET', '/v1/ping', 'ping', 200, 3, '127.0.0.1', 'ping', ?)""", requestId, FORGED_TIME);
+        assertIsDatabaseTimeNow(app().queryForObject("select logged_at from custody.call_log where request_id = ?", OffsetDateTime.class, requestId));
+
+        String id = newSignRequest();
+        String institutionId = app().queryForObject("select institution_id from custody.sign_request where id = ?", String.class, id);
+        Map<String, Object> row = app().queryForMap("select api_key_id, address from custody.sign_request where id = ?", id);
+        String forgedId = "sr_" + shortId();
+        app().update("""
+            insert into custody.sign_request (id, request_id, institution_id, api_key_id, address, digest, status, signature_hex, latency_ms, created_at)
+            values (?, ?, ?, ?, ?, ?, 'signed', ?, 5, ?)""",
+            forgedId, "req_" + shortId(), institutionId, row.get("api_key_id"), row.get("address"), "0x" + "00".repeat(32), "0x" + "11".repeat(65), FORGED_TIME);
+        assertIsDatabaseTimeNow(app().queryForObject("select created_at from custody.sign_request where id = ?", OffsetDateTime.class, forgedId));
+
+        JdbcTemplate owner = as(TestDb.OWNER);
+        int months = owner.queryForObject("select max(months) from custody.call_log_retention", Integer.class);   // 同樣的月數：不改變生效的保存期限
+        owner.update("insert into custody.call_log_retention (months, note, set_at, set_by) values (?, 'forged time', ?, 'someone-else')", months, FORGED_TIME);
+        assertIsDatabaseTimeNow(owner.queryForObject("select set_at from custody.call_log_retention where note = 'forged time'", OffsetDateTime.class));
+        assertThat(owner.queryForObject("select set_by from custody.call_log_retention where note = 'forged time'", String.class)).isEqualTo(TestDb.OWNER);
+    }
+
+    /**
+     * 寫入時外鍵檢查等別人的鎖超過 5 秒，仍然寫得進去。預設值在 INSERT 開始時就算好，以前用「跟資料庫差超過 5 秒就拒絕」檢查時，
+     * 這種正常的寫入會被當成偽造的時間擋下。
+     */
+    @Test
+    void aWriteThatWaitsLongOnAForeignKeyLockIsNotRejected() throws Exception {
+        String id = newSignRequest();
+        Map<String, Object> row = app().queryForMap("select institution_id, api_key_id, address from custody.sign_request where id = ?", id);
+        try (Connection c = db().dataSource(TestDb.OWNER).getConnection()) {
+            c.setAutoCommit(false);
+            try (var st = c.prepareStatement("update custody.institution set updated_at = sysdatetimeoffset() where id = ?")) {
+                st.setString(1, (String) row.get("institution_id"));
+                st.executeUpdate();
+            }
+            Thread release = new Thread(() -> {
+                try {
+                    Thread.sleep(7_000);
+                    c.commit();
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            release.start();
+            String waited = "sr_" + shortId();
+            Instant started = Instant.now();
+            app().update("""
+                insert into custody.sign_request (id, request_id, institution_id, api_key_id, address, digest, status, signature_hex, latency_ms)
+                values (?, ?, ?, ?, ?, ?, 'signed', ?, 5)""",
+                waited, "req_" + shortId(), row.get("institution_id"), row.get("api_key_id"), row.get("address"), "0x" + "00".repeat(32), "0x" + "11".repeat(65));
+            release.join();
+            Instant finished = Instant.now();
+            assertThat(Duration.between(started, finished)).isGreaterThan(Duration.ofSeconds(6));
+            // 時間是開始寫入的那一刻（等鎖之前），跟 PostgreSQL 一樣；兩邊時鐘可能差一點，前後各放 2 秒
+            Instant createdAt = app().queryForObject("select created_at from custody.sign_request where id = ?", OffsetDateTime.class, waited).toInstant();
+            assertThat(createdAt).isBetween(started.minusSeconds(2), finished.plusSeconds(2));
+        }
+    }
+
+    /**
+     * 紀錄表的 INSTEAD OF INSERT 觸發器要列出每個欄位：表加了欄位、觸發器沒跟著改，那個欄位的值會被丟掉。
+     * 寫入的欄位清單要是除了自動編號以外的每一欄；SELECT 清單同一個位置要是同名欄位，只有資料庫填的欄位換成函式。
+     */
+    @Test
+    void insertTriggersCopyEveryColumnToItself() {
+        JdbcTemplate owner = as(TestDb.OWNER);
+        for (String[] t : new String[][] {{"admin_log", "trg_admin_log_force"}, {"call_log", "trg_call_log_force"},
+                                          {"sign_request", "trg_sign_request_force"}, {"call_log_retention", "trg_call_log_retention_extend_only"}}) {
+            String body = owner.queryForObject("select lower(definition) from sys.sql_modules where object_id = object_id(?)", String.class, "custody." + t[1]);
+            String insert = body.substring(body.indexOf("insert into custody." + t[0] + " ("));
+            List<String> targets = split(insert.substring(insert.indexOf('(') + 1, insert.indexOf(')')));
+            List<String> sources = split(insert.substring(insert.indexOf("select ") + 7, insert.indexOf(" from inserted")));
+            List<String> columns = owner.queryForList("""
+                select lower(name) from sys.columns where object_id = object_id(?) and is_identity = 0 order by column_id""", String.class, "custody." + t[0]);
+            assertThat(targets).as(t[1]).containsExactlyInAnyOrderElementsOf(columns);
+            assertThat(sources).as(t[1]).hasSameSizeAs(targets);
+            for (int i = 0; i < targets.size(); i++) {
+                if (!sources.get(i).endsWith("()")) assertThat(sources.get(i)).as(t[1] + " 第 " + (i + 1) + " 欄").isEqualTo(targets.get(i));
+            }
+        }
+    }
+
+    private static List<String> split(String list) {
+        return Arrays.stream(list.split(",")).map(String::strip).toList();
+    }
+
+    /** 存進去的是資料庫填的時間，不是送來的 FORGED_TIME。兩邊的時鐘與測試的快慢都不影響：只比到分鐘級。 */
+    private static void assertIsDatabaseTimeNow(OffsetDateTime stored) {
+        assertThat(Duration.between(stored.toInstant(), Instant.now()).abs()).isLessThan(Duration.ofMinutes(10));
     }
 
     @Override
